@@ -188,18 +188,31 @@ priv fn solve_shared(lines: [f32], bins: [Bin], sh: Sheet, rule: Rule, mut s: Sc
         if flags[r] == 0 { continue }
         let o = r * sh.stride
         let sum: f32 = 0.0
-        for i in o..o + sh.w {
-            sum += acc[i]
-            acc[i] = sum
+        // Where no edge passes the sum stays the same: `emit_row` only looks at the first of those pixels.
+        let bits: [u64] = s.bits[r * sh.words..(r + 1) * sh.words]
+        let blocks = if sh.words == 0 { 1u64 } else { (sh.w + 7) >> 3 }
+        let b: u64 = 0
+        while b < blocks {
+            if sh.words != 0 {
+                let e = next_bit(bits, b, blocks, true)
+                if e > b { acc[o + (b << 3)] = sum }
+                b = e
+                if b >= blocks { break }
+            }
+            let f = if sh.words == 0 { blocks } else { next_bit(bits, b, blocks, false) }
+            let j = if sh.words != 0 && f << 3 < sh.w { f << 3 } else { sh.w }
+            for i in b << 3..j {
+                sum += acc[o + i]
+                acc[o + i] = sum
+                if tags[r * sh.w + i] == MANY {
+                    tags[r * sh.w + i] = SOLVE | s.heads.len().to_u32()
+                    s.heads.push(0)
+                }
+            }
+            b = f
         }
         acc[o + sh.w] = 0.0
         acc[o + sh.w + 1] = 0.0
-        for i in r * sh.w..(r + 1) * sh.w {
-            if tags[i] == MANY {
-                tags[i] = SOLVE | s.heads.len().to_u32()
-                s.heads.push(0)
-            }
-        }
     }
     let y1 = sh.y0 + sh.h.to_i32()
     if bins.len == 0 { link_edges(lines, 0, lines.len / 4, sh, tags, flags, mut s.heads, mut s.links) }
@@ -211,17 +224,29 @@ priv fn solve_shared(lines: [f32], bins: [Bin], sh: Sheet, rule: Rule, mut s: Sc
     for r in 0..sh.h {
         if flags[r] == 0 { continue }
         let py = (sh.y0 + r.to_i32()).to_f32()
-        for i in 0..sh.w {
-            let t = tags[r * sh.w + i]
-            if t < SOLVE { continue }
-            let px = (sh.x0 + i.to_i32()).to_f32()
-            s.cell.clear()
-            let k = s.heads[(t - SOLVE).to_u64()].to_u64()
-            while k != 0 {
-                s.cell.add(lines, links[k - 1].to_u64(), px, py)
-                k = links[k - 2].to_u64()
+        let bits: [u64] = s.bits[r * sh.words..(r + 1) * sh.words]
+        let blocks = if sh.words == 0 { 1u64 } else { (sh.w + 7) >> 3 }
+        let b: u64 = 0
+        while b < blocks {
+            if sh.words != 0 {
+                b = next_bit(bits, b, blocks, true)
+                if b >= blocks { break }
             }
-            acc[r * sh.stride + i] = s.cell.solve(acc[r * sh.stride + i], rule)
+            let f = if sh.words == 0 { blocks } else { b + 1 }
+            let j = if sh.words != 0 && f << 3 < sh.w { f << 3 } else { sh.w }
+            for i in b << 3..j {
+                let t = tags[r * sh.w + i]
+                if t < SOLVE { continue }
+                let px = (sh.x0 + i.to_i32()).to_f32()
+                s.cell.clear()
+                let k = s.heads[(t - SOLVE).to_u64()].to_u64()
+                while k != 0 {
+                    s.cell.add(lines, links[k - 1].to_u64(), px, py)
+                    k = links[k - 2].to_u64()
+                }
+                acc[r * sh.stride + i] = s.cell.solve(acc[r * sh.stride + i], rule)
+            }
+            b = f
         }
     }
 }

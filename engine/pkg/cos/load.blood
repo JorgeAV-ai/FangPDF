@@ -287,6 +287,8 @@ priv fn read_xref_stream(mut d: Doc, at: u64) -> Obj needs { std.tasks.Tasks } {
         runs.push((0, total))
     }
     if total > MAX_OBJ { total = MAX_OBJ }
+    // Even packed, no object takes less than half a byte of the file: rows past that are only there to fill the memory.
+    total = std.num.min(total, 1_048_576 + d.data.len() * 2)
     // A big one goes straight into a table, without its bytes ever being together.
     let (place, len, plain) = d.stream_raw(s)
     if plain && d.get_raw(dict, "DecodeParms") is .Null && d.get_raw(dict, "DP") is .Null {

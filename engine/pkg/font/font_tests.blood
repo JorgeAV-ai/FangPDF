@@ -378,3 +378,18 @@ test "CID-keyed CFF: CIDs go through the charset and the matrix of the font dict
     assert f.gid_by_cid(5) == 1 && f.gid_by_cid(9) == 2 && f.gid_by_cid(1) == 0 && f.gid_by_cid(0) == 0
     assert f.gid_by_name("A") is .None
 }
+
+test "one font of a collection stands alone" {
+    let head: Vec<u8> = []
+    for x in [TAG_TTCF, 0x10000, 2, 100, 200] { push_word(mut head, x) }
+    assert collection(head) == [100, 200] && collection(b"OTTO").is_empty()
+    // DSIG is not worth taking along.
+    let dir: Vec<u8> = []
+    for x in [TAG_OTTO, 0x00030000, 0, 0x44534947, 0, 900, 7, 0x68656164, 0, 5000, 54, 0x6E616D65, 0, 3000, 20] { push_word(mut dir, x) }
+    assert names_place(dir) == (3000, 20)
+    let (made, parts) = lone_font(dir)
+    assert parts == [(5000, 54), (3000, 20)] && made.len() == 44 && rd16(made, 4) == 2
+    assert table_entry(made, 0) == (0x68656164, 44, 54) && table_entry(made, 1) == (0x6E616D65, 98, 20)
+}
+priv fn table_entry(d: [u8], i: u64) -> (u32, u32, u32) { (rd32(d, 12 + i * 16), rd32(d, 20 + i * 16), rd32(d, 24 + i * 16)) }
+priv fn push_word(mut v: Vec<u8>, x: u32) { for k in 0..4u32 { v.push(((x >> (24 - k * 8)) & 255).to_u8()) } }

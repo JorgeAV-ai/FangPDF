@@ -206,10 +206,44 @@ fn system_face(list: Vec<font.SystemFont>) -> Option<font.Face> needs { std.sys.
     out
 }
 fn file_face(s: font.SystemFont) -> Option<font.Face> needs { std.sys.Fs } {
-    let r = try std.sys.Fs.read(s.path)
-    let .Ok(b) = move r else { return .None }
+    let one = if s.name.is_empty() { Option<Vec<u8>>.None } else { file_member(s) }
+    if one is .None { let r = try std.sys.Fs.read(s.path); one = r.ok() }
+    let .Some(b) = move one else { return .None }
     let q = try font.Face.parse_named(move b, s.name)
     q.ok()
+}
+
+/// The bytes of one font of a collection, which has many in tens of megabytes. None when the file is not one.
+fn file_member(s: font.SystemFont) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let r = try std.sys.Fs.open(s.path, .Read)
+    let .Ok(fd) = move r else { return .None }
+    let out: Option<Vec<u8>> = .None
+    let dirs = font.collection(file_part(fd, 0, 12 + 256 * 4))
+    if !dirs.is_empty() {
+        let dir = file_part(fd, dirs[0], 12 + 64 * 16)
+        for i in 0..dirs.len() {
+            let own = file_part(fd, dirs[i], 12 + 64 * 16)
+            let (at, len) = font.names_place(own)
+            if font.names_match(file_part(fd, at, std.num.min(len, 1_048_576)), s.name) { dir = move own; break }
+        }
+        let (all, parts) = font.lone_font(dir)
+        let size = all.len()
+        for p in parts { size += p.1 }
+        if size < 0x1000_0000 {
+            let b = std.bytes.Bytes.with_capacity(size)
+            b.push_bytes(all)
+            let good = true
+            for p in parts { let n = try std.sys.Fs.read_at(fd, p.0, p.1, mut b); if (n.ok() ?? 0) != p.1 { good = false; break } }
+            if good { out = .Some(b.into_vec()) }
+        }
+    }
+    let _ = try std.sys.Fs.close(move fd)
+    out
+}
+fn file_part(fd: std.os.Fd, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let b = std.bytes.Bytes.new()
+    let _ = try std.sys.Fs.read_at(fd, at, len, mut b)
+    b.into_vec()
 }
 
 fn load_composite(mut d: cos.Doc, o: cos.Obj, name: str, mut f: Font) needs { std.tasks.Tasks, std.sys.Fs } {

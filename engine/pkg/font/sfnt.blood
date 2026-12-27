@@ -323,19 +323,23 @@ priv fn collection_member(d: [u8], want: [u8]) -> u32 {
     let n = std.num.min(rd32(d, 8), 256)
     for i in 0..n {
         let (at, len) = table(d, directory(d, i), 0x6E616D65)
-        if len < 6 { continue }
-        let count = std.num.min(rd16(d, at + 2), 1024).to_u64()
-        let text = at + rd16(d, at + 4).to_u64()
-        for k in 0..count {
-            let e = at + 6 + k * 12
-            let id = rd16(d, e + 6)
-            if id != 6 && id != 4 { continue }
-            let s = cut(d, text + rd16(d, e + 10).to_u64(), rd16(d, e + 8).to_u64())
-            if same_name(s, want, rd16(d, e) != 1) { return i }
-        }
+        if is_named(cut(d, at, len), want) { return i }
     }
     0
 }
+/// Has the `name` table `t` this PostScript name or full name?
+priv fn is_named(t: [u8], want: [u8]) -> bool {
+    if t.len() < 6 { return false }
+    let text = rd16(t, 4).to_u64()
+    for k in 0..std.num.min(rd16(t, 2), 1024).to_u64() {
+        let e = 6 + k * 12
+        let id = rd16(t, e + 6)
+        if id != 6 && id != 4 { continue }
+        if same_name(cut(t, text + rd16(t, e + 10).to_u64(), rd16(t, e + 8).to_u64()), want, rd16(t, e) != 1) { return true }
+    }
+    false
+}
+
 /// Compares a `name` record, UTF-16 when `wide`, with ASCII text.
 priv fn same_name(s: [u8], want: [u8], wide: bool) -> bool {
     if !wide { return std.bytes.eq(s, want) }
@@ -343,3 +347,40 @@ priv fn same_name(s: [u8], want: [u8], wide: bool) -> bool {
     for i in 0..want.len() { if s[i * 2] != 0 || s[i * 2 + 1] != want[i] { return false } }
     true
 }
+
+/// Where the directory of every font of a collection is, from the start of its file; none when it is not one.
+pub fn collection(head: [u8]) -> Vec<u64> {
+    if rd32(head, 0) != TAG_TTCF { return [] }
+    [rd32(head, 12 + i * 4).to_u64() for i in 0..std.num.min(rd32(head, 8), 256).to_u64()]
+}
+/// Place and length in the file of the `name` table of the font with this directory.
+pub fn names_place(dir: [u8]) -> (u64, u64) {
+    for i in 0..rd16(dir, 4).to_u64() { let e = 12 + i * 16; if rd32(dir, e) == 0x6E616D65 { return (rd32(dir, e + 8).to_u64(), rd32(dir, e + 12).to_u64()) } }
+    (0, 0)
+}
+/// Is this `name` table the one of the font that [[Face.parse_named]] would choose for `want`?
+pub fn names_match(names: [u8], want: str) -> bool { is_named(names, want) }
+/// A file with only the font of a directory: its new directory, and the pieces of the old file, by place and length, that go
+/// after it one after another. Only the tables that this package reads.
+pub fn lone_font(dir: [u8]) -> (Vec<u8>, Vec<(u64, u64)>) {
+    let parts: Vec<(u64, u64)> = []
+    let kept: Vec<u64> = []
+    for i in 0..rd16(dir, 4).to_u64() {
+        let e = 12 + i * 16
+        for t in LONE { if rd32(dir, e) == t { kept.push(e); break } }
+    }
+    let out: Vec<u8> = []
+    for k in 0..4u64 { out.push(rd8(dir, k).to_u8()) }
+    let put = [0u8, kept.len().to_u8(), 0, 0, 0, 0, 0, 0]
+    out.push_bytes(put)
+    let at = 12 + kept.len() * 16
+    for e in kept {
+        let len = rd32(dir, e + 12)
+        parts.push((rd32(dir, e + 8).to_u64(), len.to_u64()))
+        for v in [rd32(dir, e), 0u32, at.to_u32(), len] { for k in 0..4u32 { out.push(((v >> (24 - k * 8)) & 255).to_u8()) } }
+        at += len.to_u64()
+    }
+    (move out, move parts)
+}
+/// head maxp hhea hmtx loca glyf post CFF cmap GSUB name fpgm cvt prep
+priv const LONE: [u32; 14] = [0x68656164, 0x6D617870, 0x68686561, 0x686D7478, 0x6C6F6361, 0x676C7966, 0x706F7374, 0x43464620, 0x636D6170, 0x47535542, 0x6E616D65, 0x6670676D, 0x63767420, 0x70726570]

@@ -334,6 +334,9 @@ priv fn general_bytes(s: Space, src: [u8], n: u64, comps: u64, mut dst: [u8]) {
     }
 }
 
+/// Fewer colors than this are worked out one by one: the tables of [[Linear]] and [[gamma_curve]] take longer.
+priv const FEW: u64 = 512
+
 /// Converts `n` colors in floating point. `xs` holds component 0 of every color, then component 1, ...; `out` becomes every
 /// red, then every green, then every blue, in 0..1.
 pub fn Space.rgb_many(s: Space, xs: [f32], n: u64, mut out: Vec<f32>) {
@@ -362,7 +365,7 @@ pub fn Space.rgb_many(s: Space, xs: [f32], n: u64, mut out: Vec<f32>) {
                 put(mut out, n, i, icc_rgb(model, k, c))
             }
         }
-        .Lab { white, .. } => {
+        .Lab { white, .. } if n >= FEW => {
             for _ in 0..3 * n { out.push(0.0) }
             let w = white_of(white)
             let k = Linear.new(w)
@@ -375,7 +378,7 @@ pub fn Space.rgb_many(s: Space, xs: [f32], n: u64, mut out: Vec<f32>) {
                 put(mut out, n, i, k.srgb(w[0] * lab_inverse(m + a / 500.0), lab_inverse(m), w[2] * lab_inverse(m - b / 200.0)))
             }
         }
-        .CalRgb { gamma, matrix, white } if matrix.len() >= 9 => {
+        .CalRgb { gamma, matrix, white } if matrix.len() >= 9 && n >= FEW => {
             for _ in 0..3 * n { out.push(0.0) }
             let k = Linear.new(white_of(white))
             let g: [Vec<f32>; 3] = [gamma_curve(at_or(gamma, 0, 1.0)), gamma_curve(at_or(gamma, 1, 1.0)), gamma_curve(at_or(gamma, 2, 1.0))]

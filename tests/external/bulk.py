@@ -4,11 +4,12 @@
 # ///
 """The trial of run.py on thousands of PDFs, each downloaded, drawn, judged and deleted. See README.md.
 
-    uv run tests/external/bulk.py run    [crawl10k] [verapdf] [--engine PATH] [--again] [--jobs N] [--first N]
-    uv run tests/external/bulk.py report [crawl10k] [verapdf]
+    uv run tests/external/bulk.py run    [CORPUS...] [--engine PATH] [--again] [--jobs N] [--first N]
+    uv run tests/external/bulk.py report [CORPUS...]
     uv run tests/external/bulk.py get    ID...
 
-`run` goes on where it was left. Only the PDFs that come out badly, or slowly, stay in data/crawl10k; `get` brings back others.
+The corpora are crawl10k and verapdf, and stressful1 to stressful6 only when they are named. `run` goes on where it was left.
+Only the PDFs that come out badly, or slowly, stay in data; `get` brings back others of crawl10k.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import argparse
 import collections
 import gzip
 import hashlib
+import io
 import itertools
 import json
 import random
@@ -25,6 +27,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -40,6 +43,10 @@ CRAWL_LIST = HERE / "crawl10k.json.gz"
 CRAWL_SEED, CRAWL_ZIPS, PER_ZIP = "fastpdf:2", 500, 20
 VERAPDF = "bb75f4f0073d9350dfd058c0162a367e6fadf25e"
 VERAPDF_ZIP = f"https://codeload.github.com/veraPDF/veraPDF-corpus/zip/{VERAPDF}"
+
+STRESSFUL = "https://labs.pdfa.org/stressful-corpus/pdfs_202011/batch{}.tgz"
+# Bytes asked for at a time, the largest PDF tried, the room for those that are kept, and what is always left free on the disk.
+CHUNK, BIGGEST, ROOM, SPARE = 16 << 20, 200 << 20, 2 << 30, 4 << 30
 
 # What is worth keeping for a closer look, besides what is badly drawn.
 SLOW_SECONDS, SLOW_CYCLES, SLOW_TIMES, BIG = 2, 6e8, 1.5, 700
@@ -101,7 +108,64 @@ def verapdf() -> list[dict]:
             for p in sorted(folder.rglob("*.pdf"))]
 
 
+class Download(io.RawIOBase):
+    """A file read once from beginning to end, asked for in pieces so that a cut connection only costs one."""
+
+    def __init__(self, url: str):
+        self.url, self.at, self.size = url, 0, trial.ask(url, method="HEAD")
+        self.piece, self.used, self.hash = b"", 0, hashlib.sha512()
+
+    def readable(self):
+        return True
+
+    def readinto(self, into):
+        if self.used == len(self.piece):
+            if self.at == self.size:
+                return 0
+            last = min(self.at + CHUNK, self.size) - 1
+            self.piece, self.used = trial.ask(self.url, self.at, last), 0
+            if len(self.piece) != last - self.at + 1:
+                raise OSError("a piece of another size")
+            self.at = last + 1
+            self.hash.update(self.piece)
+        n = min(len(into), len(self.piece) - self.used)
+        into[:n] = self.piece[self.used : self.used + n]
+        self.used += n
+        return n
+
+
+def stressful(batch: int, done: set[str], room: threading.Semaphore, tmp: str):
+    """The PDFs of a package as they arrive. Nothing else in it is written, and names in it are never used as paths.
+    The caller frees `room` when it is done with each."""
+    source = Download(STRESSFUL.format(batch))
+    with io.BufferedReader(source, 1 << 20) as stream:
+        with tarfile.open(fileobj=stream, mode="r|gz") as tar:
+            for i, member in enumerate(tar):
+                if not member.isreg() or not member.name.lower().endswith(".pdf"):
+                    continue
+                parts = member.name[:-4].split("/")[1:]
+                entry = {"id": re.sub(r"[^\w.+-]", "_", "__".join(parts), flags=re.ASCII)[:180], "bytes": member.size}
+                if entry["id"] in done:
+                    continue
+                done.add(entry["id"])
+                if member.size > BIGGEST:
+                    yield entry | {"skipped": "too big"}
+                    continue
+                if shutil.disk_usage(tmp).free < SPARE:
+                    raise SystemExit("the disk is almost full")
+                room.acquire()
+                path = Path(tmp) / f"{i}.pdf"
+                with tar.extractfile(member) as r, path.open("wb") as w:
+                    shutil.copyfileobj(r, w, 1 << 20)
+                yield entry | {"path": path}
+        while stream.read(1 << 20):
+            pass
+    if source.hash.hexdigest() != trial.ask(STRESSFUL.format(batch) + ".sha512").decode().split()[0]:
+        raise SystemExit(f"batch{batch}.tgz is not the file that was published")
+
+
 CORPORA = {"crawl10k": crawl10k, "verapdf": verapdf}
+STREAMED = {f"stressful{n}": n for n in range(1, 7)}
 
 
 def bring(entry: dict, path: Path) -> str:
@@ -221,15 +285,75 @@ def try_all(corpus: str, engine: Path, again: bool, jobs: int, first: int | None
     print(f"{corpus}: {len(entries)} PDFs in {time.monotonic() - began:.0f} s", flush=True)
 
 
+def try_stream(corpus: str, engine: Path, again: bool, jobs: int, first: int | None) -> None:
+    """The same for a package that is read as it is downloaded."""
+    trial.build_pdfkit()
+    version = hashlib.sha256(engine.read_bytes()).hexdigest()[:16]
+    ended = DATA / f"{corpus}.ended"
+    if again:
+        notes(corpus).unlink(missing_ok=True)
+        ended.unlink(missing_ok=True)
+    known = read_notes(corpus)
+    if any(r["engine"] != version for r in known):
+        raise SystemExit(f"{corpus}: begun with another engine; --again starts over")
+    done = {r["id"] for r in known if "failed" not in r}
+    seen = {r["sha256"]: r["id"] for r in known if "sha256" in r and "same" not in r and "failed" not in r}
+    if ended.exists():
+        return
+    kept = DATA / corpus
+    kept.mkdir(parents=True, exist_ok=True)
+    room = threading.Semaphore(jobs * 3)
+    used = sum(p.stat().st_size for q in STREAMED for p in (DATA / q).glob("*.pdf"))
+    began, lock, count = time.monotonic(), threading.Lock(), 0
+
+    def one(entry: dict) -> None:
+        nonlocal used
+        pdf = entry.pop("path", None)
+        note = {**entry, "engine": version}
+        try:
+            if pdf:
+                digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
+                note["sha256"] = digest
+                with lock:
+                    twin = seen.setdefault(digest, entry["id"])
+                if twin != entry["id"]:
+                    note["same"] = twin
+                else:
+                    note |= weigh(pdf, engine)
+                    if is_bad(note) or is_slow(note):
+                        with lock:
+                            fits = used + entry["bytes"] <= ROOM
+                            used += entry["bytes"] if fits else 0
+                        note["kept"] = fits
+                        if fits:
+                            shutil.copy(pdf, kept / f"{entry['id']}.pdf")
+        except Exception as e:  # noqa: BLE001 - one PDF does not stop the others
+            note["failed"] = repr(e)[:200]
+        finally:
+            if pdf:
+                pdf.unlink(missing_ok=True)
+                room.release()
+        with lock, notes(corpus).open("a") as f:
+            f.write(json.dumps(note) + "\n")
+
+    with tempfile.TemporaryDirectory(prefix="external_") as tmp, ThreadPoolExecutor(jobs) as pool:
+        for entry in itertools.islice(stressful(STREAMED[corpus], done, room, tmp), first):
+            pool.submit(one, entry)
+            count += 1
+    if first is None:
+        ended.touch()
+    print(f"{corpus}: {count} PDFs in {time.monotonic() - began:.0f} s", flush=True)
+
+
 # ------------------------------------------------------------------------------------- the marks
 
 
 def assess(found: list[dict]) -> dict:
-    good = [r for r in found if "failed" not in r]
+    good = [r for r in found if "plan" in r]
     both = [(r["fastpdf"]["pages"][n], r["pdfium"]["pages"][n]) for r in good for n in r["fastpdf"]["pages"]]
     both = [p for p in both if "unjudged" not in p]
     out = {"engine": sorted({r["engine"] for r in found}), "documents": len(found),
-           "not_tried": sum("failed" in r for r in found),
+           "not_tried": sum("failed" in r or "skipped" in r for r in found), "copies": sum("same" in r for r in found),
            "pages": sum(len(r["plan"]["pages"]) for r in good), "judged_for_both": len(both)}
     for i, who in enumerate(WATCHED):
         out[who] = {
@@ -252,7 +376,7 @@ def report(corpus: str) -> None:
     """From the notes of the last run or, without them, from the saved results."""
     saved = RESULTS / f"{corpus}.jsonl.gz"
     found = read_notes(corpus)
-    whole = not found or len(found) >= len(CORPORA[corpus]())
+    whole = not found or ((DATA / f"{corpus}.ended").exists() if corpus in STREAMED else len(found) >= len(CORPORA[corpus]()))
     if not found:
         found = [json.loads(line) for line in unpack(saved).splitlines()]
     r = assess(found)
@@ -260,7 +384,7 @@ def report(corpus: str) -> None:
         found.sort(key=lambda r: r["id"])
         pack(saved, "".join(json.dumps(r) + "\n" for r in found))
         trial.save(RESULTS / f"{corpus}.json", json.dumps(r, indent=1) + "\n")
-    print(f"\n{corpus}: {r['documents']} PDFs, {r['pages']} pages, {r['not_tried']} not tried, engine {r['engine']}")
+    print(f"\n{corpus}: {r['documents']} PDFs, {r['pages']} pages, {r['not_tried']} not tried, {r['copies']} copies, engine {r['engine']}")
     for who in WATCHED:
         w = r[who]
         print(f"  {who:8} ends {w['ends']}  pages {w['pages']}")
@@ -294,13 +418,13 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "get":
         return get(args.what)
-    if unknown := set(args.what) - set(CORPORA):
+    if unknown := set(args.what) - set(CORPORA) - set(STREAMED):
         parser.error(f"unknown: {', '.join(sorted(unknown))}")
     if args.command == "run" and sys.platform != "darwin":
         raise SystemExit("this needs macOS: PDFKit is one of the judges, and the sandbox is its own")
     for corpus in args.what or CORPORA:
         if args.command == "run":
-            try_all(corpus, args.engine.resolve(), args.again, args.jobs, args.first)
+            (try_stream if corpus in STREAMED else try_all)(corpus, args.engine.resolve(), args.again, args.jobs, args.first)
         report(corpus)
 
 

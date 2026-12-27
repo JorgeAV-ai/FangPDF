@@ -560,3 +560,14 @@ test "objects after many streams without an end are found, and a box is only its
         assert d.resolve(Obj.Ref { num: 8, gen: 0 }) is .Null
     }
 }
+
+test "a stream that lost its end does not swallow the objects after it" {
+    let b: Vec<u8> = []
+    b.push_str("%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 9 9] >> endobj\n")
+    b.push_str("5 0 obj << /Type /Metadata >>\nstream\nlost\nendstre endobj\n3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n")
+    b.push_str("4 0 obj << >>\nstream\n0 g\nendstream endobj\ntrailer << /Root 1 0 R >>")
+    provide { std.tasks.PoolTasks } {
+        let d = Doc.open(b)?
+        assert d.page_count() == 1 && text_of(mut d, 1) == "0 g"
+    }
+}

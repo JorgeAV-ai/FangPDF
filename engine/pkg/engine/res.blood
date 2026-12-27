@@ -2,6 +2,8 @@
 namespace engine
 
 const MAX_STREAM: u64 = 1_073_741_824
+/// All that a page may say. Nobody waits for more to be drawn.
+const MAX_CONTENTS: u64 = 536_870_912
 
 /// Decodes a stream, trusting it with memory in proportion to its size in the file: no honest content packs 64 to 1 past 64 MB.
 fn read(mut d: cos.Doc, o: cos.Obj, most: u64) -> cos.Decoded needs { std.tasks.Tasks } {

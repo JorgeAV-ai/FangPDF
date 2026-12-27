@@ -28,6 +28,10 @@ Otras dos, mucho mayores, van con `bulk.py`, que baja cada PDF, lo dibuja con lo
 - `crawl10k`: otros 10.000 PDF de la misma colección de internet, de ZIP distintos. La lista, con origen y huella, es
   `crawl10k.json.gz`.
 - `verapdf`: los 2.906 PDF de [veraPDF-corpus](https://github.com/veraPDF/veraPDF-corpus), de un commit fijo.
+- `stressful1` a `stressful6`: los seis paquetes del [Stressful PDF Corpus](https://labs.pdfa.org/stressful-corpus/), unos
+  32.500 PDF adjuntos a los avisos de fallos de otros programas. Son 21 GB: cada uno se lee según baja y se comprueba su
+  SHA-512, y solo se prueban si se nombran. **Puede haber PDF maliciosos**: se abren sin red y sin poder escribir fuera de su
+  carpeta temporal. De lo que hay en los paquetes solo se usan los PDF, y se guardan hasta 2 GB de los que salen mal.
 
 ```bash
 uv run tests/external/bulk.py run          # descarga unos 10 GB, pero no los guarda; sigue donde se quedó

@@ -383,14 +383,20 @@ fn Area.means(s: Area, g: SampleGrid, levels: [f64]) -> Vec<f32> needs { std.tas
     let down = nearest(s.ys, if g.swap { w } else { g.out_h }, g.flip_y)
     let low: Vec<f64> = [levels[c * 2] for c in 0..n]
     let span: Vec<f64> = [levels[c * 2 + 1] - levels[c * 2] for c in 0..n]
-    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), w * n) { y, mut line =>
-        for x in 0..w {
-            let (i, wide) = across[if g.swap { y } else { x }]
-            let (j, high) = down[if g.swap { x } else { y }]
-            let area = wide * high * full
-            if area <= 0.0 || j < s.top || j - s.top >= have { continue }
-            let at = ((j - s.top) * cols + i) * n
-            for c in 0..n { line[x * n + c] = (low[c] + span[c] * (s.sums[at + c].to_f64() / area)).to_f32() }
+    // Enough rows at a time to be worth another thread.
+    let rows = 4096 / std.num.max(1, w) + 1
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), rows * w * n) { k, mut part =>
+        for q in 0..part.len() / (w * n) {
+            let y = k * rows + q
+            let line = q * w * n
+            for x in 0..w {
+                let (i, wide) = across[if g.swap { y } else { x }]
+                let (j, high) = down[if g.swap { x } else { y }]
+                let area = wide * high * full
+                if area <= 0.0 || j < s.top || j - s.top >= have { continue }
+                let at = ((j - s.top) * cols + i) * n
+                for c in 0..n { part[line + x * n + c] = (low[c] + span[c] * (s.sums[at + c].to_f64() / area)).to_f32() }
+            }
         }
     }
     out
@@ -404,7 +410,7 @@ fn area_rows(move proto: Area, g: SampleGrid, data: [u8], stride: u64, pad: u8) 
     let whole = std.num.min(to, data.len() / std.num.max(1, stride))
     let parts: Vec<(u64, u64)> = []
     if whole > from {
-        let step = std.num.max((whole - from) / (std.tasks.Tasks.width() * 4) + 1, 65536 / stride + 1)
+        let step = std.num.max((whole - from) / (std.tasks.Tasks.width() * 4) + 1, std.num.max(65536 / stride + 1, if is_tall(g) { 16u64 } else { 1 }))
         let y = from
         while y < whole { parts.push((y, std.num.min(whole, y + step))); y += step }
     }
