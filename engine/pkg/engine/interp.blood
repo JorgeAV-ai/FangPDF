@@ -97,6 +97,8 @@ pub struct Ctx {
     raw: Vec<u32>,
     /// Shadings already loaded, by identity.
     shadings: Map<u64, color.Shading>,
+    /// Tables of colors that several shadings have in common. None: only one so far.
+    ramps: Map<((u64, u64), ((u64, u64), u64)), Option<color.Ramp>>,
     /// Painting the pattern of a stencil, whose edge is the only one that counts.
     masked: bool = false,
     /// What is known of each form XObject, by identity.
@@ -137,7 +139,7 @@ pub struct Ctx {
 }
 fn Ctx.new() -> Ctx {
     Ctx {
-        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
+        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
         faint: Map.new(), shades: Map.new(), keep: Keep.new(), base: geo.Mat.identity(), deadline: std.perf.now_ns() + MAX_NS,
     }
 }

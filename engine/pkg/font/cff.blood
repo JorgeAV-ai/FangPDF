@@ -72,7 +72,9 @@ priv struct Dict {
 
 priv fn offset_of(v: f64) -> u64 { if v > 0.0 { v.to_u64() } else { 0 } }
 
-priv fn read_dict(d: [u8]) -> Dict {
+priv fn read_dict(d: [u8]) -> Dict { read_dict_to(d, false) }
+/// `first`: only up to where it says which its Private is.
+priv fn read_dict_to(d: [u8], first: bool) -> Dict {
     let r = Dict {}
     let s: [f64; 48] = [0.0; 48]
     let n: u64 = 0
@@ -99,6 +101,7 @@ priv fn read_dict(d: [u8]) -> Dict {
                 _ => {}
             }
             n = 0
+            if first && r.private != 0 { return r }
             continue
         }
         let v: f64 = 0.0
@@ -197,7 +200,8 @@ priv fn parse_cff(d: [u8], start: u64, len: u64, scale: f64) -> Cff {
         let (fonts, _) = read_index(d, start + top.fdarray, end)
         for i in 0..std.num.min(fonts.count, 256) {
             let (fa, fb) = index_get(fonts, d, i)
-            let f = read_dict(d[fa..fb])
+            // Old versions of cairo left the end of the last one unset: after its Private come other things.
+            let f = read_dict_to(d[fa..fb], fb - fa > 512)
             c.fds.push(read_private(d, start, end, f, top.matrix, scale))
         }
         if !c.fds.is_empty() { return c }

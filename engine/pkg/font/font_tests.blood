@@ -388,6 +388,15 @@ test "CID-keyed CFF: CIDs go through the charset and the matrix of the font dict
     let sq = charstring([0, 0, 1021, 100, 1006, 100, 1007, -100, 1006, 1014])
     let odd = Face.parse(cff_with([[14], sq.clone(), sq.clone()], true, true))?
     assert near(box(odd, 1), 0.0, 0.0, 100.0, 100.0)
+    // The end of its last font dictionary left unset, and other things after it, as old versions of cairo did.
+    let loose = cff_with([[14], sq.clone(), sq.clone()], true, false)
+    let end = loose.len() - 21 - 2
+    loose[end] = 0xe5
+    loose[end + 1] = 0xe5
+    for _ in 0..300 { for x in [139u8, 189, 18, 239, 139, 139, 239, 139, 139, 12, 7] { loose.push(x) } }
+    let g = Face.parse(loose)?
+    let tidy = Face.parse(small_cff([[14], sq.clone(), sq.clone()], true))?
+    assert box(g, 1) == box(tidy, 1) && g.advance(1) == tidy.advance(1)
     let f = Face.parse(small_cff([[14], sq.clone(), sq], true))?
     assert f.cid_keyed && f.glyphs == 3
     assert f.gid_by_cid(5) == 1 && f.gid_by_cid(9) == 2 && f.gid_by_cid(1) == 0 && f.gid_by_cid(0) == 0

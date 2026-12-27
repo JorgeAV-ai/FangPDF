@@ -57,11 +57,33 @@ priv struct FaxReader {
     width: u32
 }
 
+/// Takes the rows of an image as they come: `from` to `to`, all of them like `data`.
+pub trait Lines { fn rows(mut s: Self, from: u64, to: u64, data: [u8]); }
+priv struct Whole { out: Vec<u8> }
+impl Lines for Whole { fn rows(mut s: Self, from: u64, to: u64, data: [u8]) { for _ in from..to { s.out.push_bytes(data) } } }
+
 /// CCITTFaxDecode: packed 1-bit rows in PDF polarity (0 = black unless `black_is_1`). After a damaged
 /// Group 3 row it goes on at the next end-of-line code; the rest of that row stays white. Group 4 has nothing to go on from,
 /// so it ends there. Rows that never came are not added.
 @overflow(wrap)
 pub fn ccitt(input: [u8], p: Fax, max_out: u64, mut out: Vec<u8>) -> bool {
+    let w = Whole { out: std.mem.take(mut out) }
+    let (ok, _) = ccitt_rows(input, p, max_out, mut w)
+    out = std.mem.take(mut w.out)
+    ok
+}
+/// The same without ever holding the image. Also returns how many rows there were.
+@overflow(wrap)
+pub fn ccitt_rows<T: Lines>(input: [u8], p: Fax, max_out: u64, mut to: T) -> (bool, u64) {
+    let h = Held { line: [], from: 0, to: 0 }
+    let ok = read_rows(input, p, max_out, mut h, mut to)
+    if h.to > h.from { to.rows(h.from, h.to, h.line) }
+    (ok, h.to)
+}
+/// Rows not handed over yet, all of them alike.
+priv struct Held { line: Vec<u8>, from: u64, to: u64 }
+@overflow(wrap)
+priv fn read_rows<T: Lines>(input: [u8], p: Fax, max_out: u64, mut h: Held, mut to: T) -> bool {
     let columns: u64 = if p.columns < 1 { 1728 } else { p.columns.to_u64() }
     if columns > 0x7fff_ffff { return false }
     let row_bytes = (columns + 7) / 8
@@ -125,9 +147,14 @@ pub fn ccitt(input: [u8], p: Fax, max_out: u64, mut out: Vec<u8>) -> bool {
         let how = if p.k < 0 || two { row_2d(input, mut r) } else { row_1d(input, mut r) }
         if how is .Ended && r.row.len() == 0 { return false }
         pad_row(mut r)
-        let at = out.len()
-        out.resize_u8(at + row_bytes, white)
-        paint_row(r.row, columns, mut out.slice_mut(at, at + row_bytes))
+        if n == 0 || r.row != r.above {
+            if h.to > h.from { to.rows(h.from, h.to, h.line) }
+            h.from = n
+            h.line.clear()
+            h.line.resize_u8(row_bytes, white)
+            paint_row(r.row, columns, mut h.line.slice_mut(0, row_bytes))
+        }
+        h.to = n + 1
         left -= row_bytes
         n += 1
         std.mem.swap(mut r.above, mut r.row)

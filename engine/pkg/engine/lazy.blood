@@ -184,6 +184,45 @@ fn Ctx.bake(mut c: Ctx) needs { std.tasks.Tasks } {
     }
 }
 
+/// Shadings that differ only in where they go share their colors from the second on.
+fn Ctx.share_ramp(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, mut g: color.Shading, fwd: geo.Mat) {
+    if g.func is .Identity { return }
+    let (t0, t1) = match g.geometry { .Axial { t0, t1, .. } => (t0, t1), .Radial { t0, t1, .. } => (t0, t1), _ => { return } }
+    let dict = d.resolve(o)
+    let space = ref_key(d.get_raw(dict, "ColorSpace"))
+    let func = ref_key(d.get_raw(dict, "Function"))
+    if space == 0 || func == 0 { return }
+    let cs = d.get(dict, "ColorSpace")
+    let names = if is_whole(mut d, cs, 0) { 0u64 } else { ref_key(res) }
+    let key = ((space, func), ((t0.to_bits(), t1.to_bits()), names))
+    if c.ramps.get_cloned(key) is .Some(seen) {
+        if seen is .Some(r) { g.share(r, fwd); return }
+    } else {
+        if c.ramps.len() < RAMPS { c.ramps.insert(key, .None) }
+        return
+    }
+    let made = g.make_ramp()
+    if made is .Some(r) { g.share(r, fwd) }
+    c.ramps.insert(key, move made)
+}
+/// Is a color space the same in any resources? The names that others are made of are those of the resources.
+fn is_whole(mut d: cos.Doc, cs: cos.Obj, depth: u32) -> bool {
+    // Alone, those of devices may have others by default.
+    if cs is .Name(_) { let n = d.name(cs); return depth > 0 && (n == "DeviceGray" || n == "DeviceRGB" || n == "DeviceCMYK") }
+    if depth > 4 || !(cs is .Arr(_)) { return false }
+    let kind = d.at(cs, 0)
+    if d.is_name(kind, "ICCBased") {
+        let one = d.at(cs, 1)
+        let alt = d.get(one, "Alternate")
+        return alt is .Null || is_whole(mut d, alt, depth + 1)
+    }
+    if !(d.is_name(kind, "Separation") || d.is_name(kind, "DeviceN")) { return false }
+    let alt = d.at(cs, 2)
+    is_whole(mut d, alt, depth + 1)
+}
+/// Tables of colors to share, 13 KB each.
+const RAMPS: u64 = 1024
+
 /// A shading ready to paint under `fwd`. Those that are not meshes serve any matrix, so they are kept.
 fn Ctx.shading(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, inv: geo.Mat, fwd: geo.Mat) -> Option<color.Shading> needs { std.tasks.Tasks } {
     let id = ref_key(o)
@@ -199,6 +238,7 @@ fn Ctx.shading(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, inv: geo.Ma
     let .Some(g) = load_shading(mut d, res, o, 0.1 / std.f64.max(1.0e-12, fwd.mean_scale())) else { return .None }
     // Meshes are sorted later, for the place where they go.
     if g.geometry is .Mesh(_) { return .Some(move g) }
+    c.share_ramp(mut d, res, o, mut g, fwd)
     // The colors of one used only once are left for [[ready_shadings]], which fills many tables at a time.
     if key != 0 && c.shadings.len() < 4096 { c.shadings.insert(key, g.clone()) }
     .Some(move g)

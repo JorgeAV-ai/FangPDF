@@ -158,6 +158,34 @@ test "a shading used many times paints like as many shadings used once" {
     }
 }
 
+test "shadings that share their space and function paint like those that do not" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let tint = "/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1"
+        let ramp = "<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N"
+        // Two pairs whose numbers give the same when they are mixed carelessly, each used by three shadings.
+        let things = "10 0 obj[/Separation/X $tint[1 0 0]/N 1>>]\nendobj\n11 0 obj$ramp 1.7>>\nendobj\n12 0 obj[/Separation/Y $tint[0 .2 1]/N 1>>]\nendobj\n13 0 obj$ramp .4>>\nendobj\n"
+        let c = "q 0 0 100 15 re W n /A sh Q q 0 15 100 15 re W n /B sh Q q 0 30 100 15 re W n /C sh Q q 0 45 100 15 re W n /D sh Q q 0 60 100 15 re W n /E sh Q q 0 75 100 25 re W n /F sh Q"
+        let one = ""
+        let many = ""
+        let names = ["A", "B", "C", "D", "E", "F"]
+        for i in 0..6u64 {
+            let x = i * 9
+            let n = names[i]
+            let s: u64 = if i % 2 == 0 { 10 } else { 12 }
+            let f = s + 1
+            let own = if i % 2 == 0 { "/ColorSpace[/Separation/X $tint[1 0 0]/N 1>>]/Function$ramp 1.7>>" } else { "/ColorSpace[/Separation/Y $tint[0 .2 1]/N 1>>]/Function$ramp .4>>" }
+            let to = "/ShadingType 2/Extend[true true]/Coords[$x 0 100 0]"
+            one = "$one/$n<<$to/ColorSpace $s 0 R/Function $f 0 R>>"
+            many = "$many/$n<<$to$own>>"
+        }
+        let a = shot("", "/Shading<<$one>>", c, things)
+        let b = shot("", "/Shading<<$many>>", c, things)
+        assert a.len() == 30_000
+        assert a == b
+        assert at(a, 90, 95) != at(a, 90, 80)
+    }
+}
+
 test "fills with one shading pattern paint like fills with as many patterns" {
     provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
         let body = "<</PatternType 2/ExtGState<</ca .5>>/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Extend[true true]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 .3 1]/N 1.7>>>>>>"

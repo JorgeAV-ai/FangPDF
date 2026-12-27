@@ -34,7 +34,7 @@ test "area averages are exact however the rows are shared" {
         let .Some(g) = grid_of(Place { m: m, box: box }, w, h, w.to_f64(), h.to_f64()) else { assert false; return }
         provide { std.tasks.PoolTasks } {
             let all = Area.of(g, .Bytes, n)
-            for y in 0..h { all.rows(y, y + 1, d[y * w * n..(y + 1) * w * n]) }
+            for y in 0..h { all.add(y, y + 1, d[y * w * n..(y + 1) * w * n]) }
             all.settle()
             let a = all.means(g, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0])
             let b = area_rows(Area.of(g, .Bytes, n), g, d, w * n, 0).means(g, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0])
@@ -153,5 +153,43 @@ test "texels of one sample each are the same with opacity and without" {
             assert reduce(p, 1, 1, mut b) == (w, h)
             assert a == b
         }
+    }
+}
+
+test "a big fax read row by row gives the averages of the whole image" {
+    // Group 4: white rows, one with a black run, and then the same row again and again.
+    let w: u64 = 4000
+    let h: u64 = 1200
+    let z: Vec<u8> = []
+    let bit: u64 = 0
+    let codes: Vec<(u64, u64)> = []
+    for _ in 0..300 { codes.push((1, 1)) }
+    // Horizontal mode: 64 + 0 white, 64 + 0 black; then straight down.
+    for q in [(1u64, 3u64), (0x1b, 5), (0x35, 8), (0xf, 10), (0x37, 10), (1, 1)] { codes.push(q) }
+    for _ in 0..500 { for _ in 0..3 { codes.push((1, 1)) } }
+    for (v, n) in codes {
+        for i in 0..n {
+            if bit % 8 == 0 { z.push(0) }
+            if ((v >> (n - 1 - i).to_u32()) & 1) != 0 { let k = z.len() - 1; z[k] = z[k] | (128u8 >> (bit % 8).to_u8()) }
+            bit += 1
+        }
+    }
+    let p = codec.Fax { k: -1, columns: w.to_i64(), rows: h.to_i64() }
+    let whole: Vec<u8> = []
+    let _ = codec.ccitt(z, p, 1 << 30, mut whole)
+    assert whole.len() == 801 * 500
+    whole.resize_u8(500 * h, 255)
+    let m = geo.Mat { a: 101.3, d: -77.4, e: 2.4, f: 80.7 }
+    let .Some(g) = grid_of(Place { m: m, box: geo.IRect { x0: 1, y0: 2, x1: 105, y1: 82 } }, w, h, w.to_f64(), h.to_f64()) else { assert false; return }
+    provide { std.tasks.PoolTasks } {
+        let b = std.bytes.of_str("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>\nendobj\ntrailer<</Root 1 0 R>>\n")
+        let opened = try cos.Doc.open(b)
+        let .Ok(d) = move opened else { assert false; return }
+        let .Some(a) = area_fax(mut d, .Null, .Null, z, p, g, 2) else { assert false; return }
+        let t = area_rows(Area.of(g, .Bits, 1), g, whole, 500, 255).means(g, [1.0, 0.0])
+        assert a == t
+        let black: f32 = 0.0
+        for x in a { black += x }
+        assert black > 40.0
     }
 }

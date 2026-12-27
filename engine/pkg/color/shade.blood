@@ -19,8 +19,20 @@ pub struct Ready {
     /// The pixels in `image`: those of `box` that the domain reaches.
     priv have: geo.IRect
 }
-/// `func` is Identity when colors come straight from the geometry. Leave `ready` out.
-pub struct Shading { pub geometry: Geometry, pub space: Space, pub func: Func, pub background: Option<[f32; 3]>, pub bbox: Option<geo.Rect>, pub ready: Option<Ready> = .None }
+/// `func` is Identity when colors come straight from the geometry. Leave `ready` and `only` out: with the second, `ready` has all the colors.
+pub struct Shading { pub geometry: Geometry, pub space: Space, pub func: Func, pub background: Option<[f32; 3]>, pub bbox: Option<geo.Rect>, pub ready: Option<Ready> = .None, pub only: bool = false }
+
+/// Gives an axial or radial shading the colors of `ramp`, which [[Shading.make_ramp]] made for another with the same space,
+/// function and domain. When they are all it needs, it lets go of its space, which may hold a big table.
+pub fn Shading.share(mut s: Shading, ramp: Ramp, fwd: geo.Mat) {
+    if !(s.geometry is .Axial { .. } | .Radial { .. }) { return }
+    if ramp.is_smooth() {
+        s.space = .Gray
+        s.func = .Identity
+        s.only = true
+    }
+    s.ready = .Some(Ready { fwd: fwd, ramp: .Some(ramp.clone()), bins: .None, box: geo.IRect {}, image: [], have: geo.IRect {} })
+}
 
 /// Does the work that every band would repeat: call it once before [[Shading.paint]], with the same matrices and with all
 /// the pixels that will be painted in `box`. Bigger meshes and longer functions gain the most; without it the pixels are the
@@ -52,6 +64,7 @@ pub fn Shading.prepare_with(mut s: Shading, move ramp: Option<Ramp>, inv: geo.Ma
 }
 /// Is there nothing left for [[Shading.prepare]] to do with this matrix and these pixels?
 pub fn Shading.is_ready(s: Shading, fwd: geo.Mat, box: geo.IRect) -> bool {
+    if s.only { return true }
     if s.ready is .Some(r) { r.fwd == fwd && (!(s.geometry is .Plane { .. }) || !s.func.is_long() || r.box.meet(box) == box) } else { false }
 }
 /// The pixels of `box` that a type 1 shading can paint, or all of them for the others.

@@ -104,10 +104,14 @@ fn is_tall(g: SampleGrid) -> bool {
     g.ys[rows] - g.ys[0] >= (rows * 2) << g.bits
 }
 
+impl codec.Lines for Area {
+    @overflow(wrap)
+    fn rows(mut s: Self, from: u64, to: u64, data: [u8]) { s.add(from, to, data) }
+}
 impl codec.RowFold for Area {
     fn fresh(proto: Self) -> Self { Area { form: proto.form.clone(), n: proto.n, xs: proto.xs.clone(), ys: proto.ys.clone(), bits: proto.bits, sums: [], line: [], tall: proto.tall, pile: [] } }
     @overflow(wrap)
-    fn row(mut s: Self, y: u64, data: [u8]) { s.rows(y, y + 1, data) }
+    fn row(mut s: Self, y: u64, data: [u8]) { s.add(y, y + 1, data) }
     @overflow(wrap)
     fn join(mut s: Self, move next: Self) {
         s.settle()
@@ -126,7 +130,7 @@ impl codec.RowFold for Area {
 
 /// Adds rows `from` to `to` of the image, all of them like `data`.
 @overflow(wrap)
-fn Area.rows(mut s: Area, from: u64, to: u64, data: [u8]) {
+fn Area.add(mut s: Area, from: u64, to: u64, data: [u8]) {
     let last = s.ys.len() - 1
     let a = std.num.max(from << s.bits, s.ys[0])
     let b = std.num.min(to << s.bits, s.ys[last])
@@ -417,7 +421,7 @@ fn area_rows(move proto: Area, g: SampleGrid, data: [u8], stride: u64, pad: u8) 
     let model = codec.RowFold.fresh(proto)
     let done = std.tasks.par_map_dynamic(parts, 1) { r =>
         let a: Area = codec.RowFold.fresh(model)
-        for y in r.0..r.1 { a.rows(y, y + 1, data[y * stride..(y + 1) * stride]) }
+        for y in r.0..r.1 { a.add(y, y + 1, data[y * stride..(y + 1) * stride]) }
         a
     }
     let all: Area = move proto
@@ -427,10 +431,10 @@ fn area_rows(move proto: Area, g: SampleGrid, data: [u8], stride: u64, pad: u8) 
         if whole >= from && whole * stride < data.len() {
             let rest = data[whole * stride..data.len()].to_vec()
             rest.resize_u8(stride, pad)
-            all.rows(at, at + 1, rest)
+            all.add(at, at + 1, rest)
             at += 1
         }
-        if at < to { all.rows(at, to, Vec.filled(stride, pad)) }
+        if at < to { all.add(at, to, Vec.filled(stride, pad)) }
     }
     all.settle()
     all
@@ -508,7 +512,7 @@ fn area_stream(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, g: SampleGrid, kind: u3
     }
     let (a, seen, _) = codec.inflate_rows(d.data[from..from + len], plan, Area.of(g, move form, n))
     let all = move a
-    if seen < plan.rows { all.rows(seen, plan.rows, Vec.filled(stride, pad)) }
+    if seen < plan.rows { all.add(seen, plan.rows, Vec.filled(stride, pad)) }
     all.settle()
     let v = all.means(g, lo_hi)
     if after is .Some(s) {
@@ -581,6 +585,29 @@ fn texels_of(v: [f32], a: [f32], count: u64) -> Vec<f32> needs { std.tasks.Tasks
     out
 }
 
+/// The averages of a big fax, row by row. None when the ordinary way has to see to it.
+fn area_fax(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: [u8], p: codec.Fax, g: SampleGrid, kind: u32) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+    // As in `samples`.
+    if g.w * g.h < STREAM_MIN || g.w > MAX_PIXELS * 2 / g.h || p.columns < g.w.to_i64() || p.columns > MAX_PIXELS.to_i64() { return .None }
+    if kind != 2 {
+        if image_int(mut d, o, "BitsPerComponent", "BPC", 8) != 1 || (kind == 0 && d.get(o, "Mask") is .Arr(_)) { return .None }
+        let cs = image_key(mut d, o, "ColorSpace", "CS")
+        if !(cs is .Null) { if !(load_space(mut d, if kind == 1 { .Null } else { res }, cs, 0) is .Some(.Gray)) { return .None } }
+    }
+    let dv = image_key(mut d, o, "Decode", "D")
+    let decode = d.nums(dv)
+    let lo_hi: [f64; 2] = if kind == 2 { if decode.len() >= 2 && decode[0] > decode[1] { [0.0, 1.0] } else { [1.0, 0.0] } }
+        else if decode.len() >= 2 { [std.f64.clamp(decode[0], 0.0, 1.0), std.f64.clamp(decode[1], 0.0, 1.0)] } else { [0.0, 1.0] }
+    let need = std.num.min(g.h, (g.ys[g.ys.len() - 1] >> g.bits) + 1)
+    let q = p
+    q.rows = if p.rows > 0 { std.num.min(p.rows, need.to_i64()) } else { need.to_i64() }
+    let a = Area.of(g, .Bits, 1)
+    let (_, seen) = codec.ccitt_rows(data, q, std.u64.MAX, mut a)
+    if seen < need { a.add(seen, need, Vec.filled((g.w + 7) / 8, if q.black_is_1 { 0u8 } else { 255u8 })) }
+    a.settle()
+    .Some(a.means(g, lo_hi))
+}
+
 /// Opaque texels of colors that were mixed with `matte` (one number or three) in proportion to their opacity `a`, that is
 /// `m + (c - m) * a`, become premultiplied ones: `c * a` is that less `m * (1 - a)`, which holds for averages too.
 @overflow(wrap)
@@ -628,6 +655,7 @@ fn area_plane(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Dec
     let .Some(g) = grid_of(at, w, h, w.to_f64(), h.to_f64()) else { return .None }
     if src is .None { if area_stream(mut d, res, o, g, kind) is .Some(v) { return .Some(move v) } }
     let q = match move src { .Some(x) => move x, .None => image_data(mut d, o) }
+    if q.codec is .Fax(p) && keep.id == 0 { if area_fax(mut d, res, o, q.data, p, g, kind) is .Some(v) { return .Some(move v) } }
     let spare = std.num.min(block(w, dw), block(h, dh))
     let .Some(s) = samples(mut d, if kind == 1 { .Null } else { res }, o, move q, kind == 2, spare) else { return .None }
     if keep.id != 0 { keep.spare = spare; keep.s = .Some(s.clone()) }

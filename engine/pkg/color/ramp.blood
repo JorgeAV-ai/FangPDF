@@ -118,6 +118,8 @@ priv fn exact_color(func: Func, space: Space, t: f64) -> [f32; 3] {
     func.eval([t], mut y)
     space.rgb(y)
 }
+/// Does the table stand for the function everywhere?
+pub fn Ramp.is_smooth(r: Ramp) -> bool { !r.any }
 @inline pub fn Ramp.color(r: Ramp, func: Func, space: Space, t: f64) -> [f32; 3] {
     let p = (t - r.t0) * r.scale
     let q = if p > 0.0 { if p < RAMP.to_f64() { p } else { RAMP.to_f64() } } else { 0.0 }
