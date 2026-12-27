@@ -237,3 +237,28 @@ test "a big picture drawn again and again looks the same every time" {
         }
     }
 }
+
+test "colors mixed with a matte come out as they were, wherever and however often they are drawn" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // Half opaque (200, 100, 50), or gray 200, already mixed with white; over black.
+        let c = "0 g 0 0 100 100 re f q 40 0 0 40 0 60 cm /I Do Q q 40 0 0 40 60 60 cm /I Do Q q 28 28 -28 28 50 0 cm /I Do Q"
+        for (space, matte, one, want) in [("RGB", "1 1 1", "E3B198", [100i32, 50, 25]), ("Gray", "1", "E3", [100i32, 100, 100])] {
+            // A mask with as many samples as the image, and one with fewer.
+            for n in [20u64, 10] {
+                if n == 10 && space == "Gray" { continue }
+                let px = ""
+                for _ in 0..400u64 { px.push(one) }
+                let op = ""
+                for _ in 0..n * n { op.push("80") }
+                let image = "10 0 obj<</Type/XObject/Subtype/Image/Width 20/Height 20/BitsPerComponent 8/ColorSpace/Device$space/SMask 11 0 R/Filter/ASCIIHexDecode/Length ${px.len()}>>stream\n$px\nendstream endobj\n"
+                let mask = "11 0 obj<</Type/XObject/Subtype/Image/Width $n/Height $n/BitsPerComponent 8/ColorSpace/DeviceGray/Matte[$matte]/Filter/ASCIIHexDecode/Length ${op.len()}>>stream\n$op\nendstream endobj\n"
+                let v = shot("", "/XObject<</I 10 0 R>>", c, "$image$mask")
+                for (x, y) in [(20u64, 20u64), (80, 20), (50, 70)] {
+                    let got = at(v, x, y)
+                    for i in 0..3u64 { assert std.i32.abs(got[i].to_i32() - want[i]) <= 1 }
+                }
+                assert at(v, 50, 20) == [0u8, 0, 0]
+            }
+        }
+    }
+}

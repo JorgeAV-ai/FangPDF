@@ -374,6 +374,7 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
         let mask = if sm is .Stream(_) { sm } else if mk is .Stream(_) { mk } else { cos.Obj.Null }
         let a: Vec<f32> = []
         let grid: (u64, u64) = (0, 0)
+        let mixed: Vec<f64> = []
         if mask is .Stream(_) {
             // A /Mask that does not say it is a stencil is an opacity plane, which is how it is meant.
             let im = d.get(mask, "ImageMask")
@@ -386,9 +387,11 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
                 // An explicit mask's painted samples are the ones that show; its plane already says so.
                 let v = to_plane(mut d, mask, q.clone(), hard)
                 let matte = numbers(mut d, mask, "Matte")
-                if !hard && matte.len() == 3 && !p.gray {
-                    // Colors were mixed with the matte in proportion to the mask: undo that at full size.
-                    let k = if mw == p.w && mh == p.h { v.clone() } else { replane(v, mw, mh, p.w, p.h) }
+                // Colors were mixed with the matte in proportion to the mask: undo that in the texels or, if the mask has other
+                // samples than the image, at full size.
+                if !hard && mw == p.w && mh == p.h && p.alpha.is_empty() && matte.len() == (if p.gray { 1 } else { 3 }) { mixed = move matte }
+                else if !hard && matte.len() == 3 && !p.gray {
+                    let k = replane(v, mw, mh, p.w, p.h)
                     for i in 0..p.w * p.h {
                         let t = k[i].to_f64() / 255.0
                         if t > 0.0 { for c in 0..3u64 { let b = matte[c] * 255.0; p.rgb[i * 3 + c] = std.f64.clamp(b + (p.rgb[i * 3 + c].to_f64() - b) / t + 0.5, 0.0, 255.0).to_u8() } }
@@ -404,7 +407,8 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
             size = (w, h)
             raw = std.mem.take(mut p.rgb)
         } else { size = reduce(p, fx, fy, mut px) }
-        if !a.is_empty() { px = combine(move px, size.0, size.1, a, grid.0, grid.1, mut size) }
+        if !mixed.is_empty() && grid == size && a.len() * 4 == px.len() { unmatte(mut px, a, mixed) }
+        else if !a.is_empty() { px = combine(move px, size.0, size.1, a, grid.0, grid.1, mut size) }
     }
     let iv = image_key(mut d, o, "Interpolate", "I")
     let ratio = std.f64.max(size.0.to_f64() / std.f64.max(1.0, dw), size.1.to_f64() / std.f64.max(1.0, dh))

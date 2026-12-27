@@ -574,6 +574,20 @@ fn texels_of(v: [f32], a: [f32], count: u64) -> Vec<f32> needs { std.tasks.Tasks
     out
 }
 
+/// Opaque texels of colors that were mixed with `matte` (one number or three) in proportion to their opacity `a`, that is
+/// `m + (c - m) * a`, become premultiplied ones: `c * a` is that less `m * (1 - a)`, which holds for averages too.
+@overflow(wrap)
+fn unmatte(mut px: Vec<f32>, a: [f32], matte: [f64]) needs { std.tasks.Tasks } {
+    let one = matte.len() < 3
+    let m = [matte[0].to_f32(), matte[if one { 0 } else { 1 }].to_f32(), matte[if one { 0 } else { 2 }].to_f32()]
+    std.tasks.par_for_chunks_mut(mut px.view_of_mut(), 16384) { k, mut part =>
+        for j in 0..part.len() / 4 {
+            let t = a[k * 4096 + j]
+            for c in 0..3u64 { part[j * 4 + c] = std.f32.clamp(part[j * 4 + c] - m[c] * (1.0f32 - t), 0.0f32, t) }
+            part[j * 4 + 3] = t
+        }
+    }
+}
 /// The exact picture of an image under the page pixels of `at.box`, one texel each. `src` is decoded only when it is
 /// needed. None when the image has to go the ordinary way.
 fn area_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Decoded>, at: Place, ink: [f32; 3], dw: f64, dh: f64, stencil: bool, mut keep: Again) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
@@ -583,18 +597,23 @@ fn area_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
     // Holes and an opacity of its own go sample by sample.
     if !stencil && (mk is .Arr(_) || int_of(mut d, o, "SMaskInData", 0) != 0) { return .None }
     let mask = if stencil { cos.Obj.Null } else if sm is .Stream(_) { sm } else if mk is .Stream(_) { mk } else { cos.Obj.Null }
-    if mask is .Stream(_) && !numbers(mut d, mask, "Matte").is_empty() { return .None }
     let .Some(v) = area_plane(mut d, res, o, move src, at, if stencil { 2 } else { 0 }, dw, dh, mut keep) else { return .None }
     if stencil { return .Some(inked(v, ink)) }
     let a: Vec<f32> = []
+    let matte: Vec<f64> = []
     if mask is .Stream(_) {
         // A /Mask that does not say it is a stencil is an opacity plane, which is how it is meant.
         let im = d.get(mask, "ImageMask")
         let hard = !(sm is .Stream(_)) && im is .Bool(true)
+        if !hard { matte = numbers(mut d, mask, "Matte") }
         let none = Again {}
         if area_plane(mut d, res, mask, .None, at, if hard { 2 } else { 1 }, dw, dh, mut none) is .Some(m) { a = move m }
     }
-    .Some(texels_of(v, a, count))
+    let mixed = !matte.is_empty() && a.len() == count && v.len() == count * matte.len()
+    if !mixed { return .Some(texels_of(v, a, count)) }
+    let px = texels_of(v, [], count)
+    unmatte(mut px, a, matte)
+    .Some(move px)
 }
 fn area_plane(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Decoded>, at: Place, kind: u32, dw: f64, dh: f64, mut keep: Again) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let w = std.num.max(1, image_int(mut d, o, "Width", "W", 0)).to_u64()
