@@ -526,3 +526,21 @@ test "an EI inside the text of an inline image does not end it" {
         assert at(v, 12, 50) == [1u8, 1, 1] && at(v, 37, 50) == [85u8, 85, 85] && at(v, 62, 50) == [194u8, 194, 194] && at(v, 87, 50) == [60u8, 60, 60]
     }
 }
+
+test "filling and stroking with a blend mode touches no more than the object" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let v = shot("", "/ExtGState<</M<</BM/Multiply>>>>", "1 1 0 rg 0 0 100 100 re f /M gs 0 1 1 rg 1 0 1 RG 10 w 30 30 40 40 re B", "")
+        // The stroke takes the place of the fill under it, and only then blends.
+        assert at(v, 50, 50) == [0u8, 255, 0] && at(v, 33, 50) == [255u8, 0, 0] && at(v, 27, 50) == [255u8, 0, 0] && at(v, 20, 50) == [255u8, 255, 0]
+    }
+}
+
+test "thousands of cells seen once are drawn like any other object" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let c = "1 0 0 rg 0 0 5 5 re f"
+        let s = "/Pattern cs /P scn "
+        for _ in 0..7000 { s.push("0 0 10 10 re f ") }
+        let v = shot("", "/Pattern<</P 10 0 R>>", s, "10 0 obj<</PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 9000/YStep 9000/Resources<<>>/Length ${c.len()}>>stream\n$c\nendstream endobj\n")
+        assert at(v, 2, 97) == [255u8, 0, 0] && at(v, 7, 97) == [255u8, 255, 255] && at(v, 50, 50) == [255u8, 255, 255]
+    }
+}

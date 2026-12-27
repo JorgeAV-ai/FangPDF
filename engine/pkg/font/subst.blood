@@ -87,6 +87,8 @@ priv fn known_family(n: [u8]) -> Option<Family> {
     for w in ["courier", "mono", "consola", "typewriter", "menlo", "monaco", "fixed", "ocr", "cmtt", "lettergothic"] { if has(n, w) { return .Some(.Fixed) } }
     for w in ["sans", "arial", "helvetica", "verdana", "tahoma", "calibri", "trebuchet", "gothic", "univers", "frutiger", "futura", "myriad", "segoe", "roboto",
             "corbel", "candara", "lucida", "impact", "comic", "swiss", "avenir", "optima", "gill", "franklin", "eurostile"] { if has(n, w) { return .Some(.Sans) } }
+    // As the last word it is the upright style of any family, "ZurichBT-Roman".
+    if std.bytes.ends_with(n, b"roman") && !has(n[0..n.len() - 5], b"roman") { return if n.len() == 5 { .Some(.Serif) } else { known_family(n[0..n.len() - 5]) } }
     for w in ["times", "serif", "roman", "garamond", "georgia", "cambria", "bookman", "palatino", "schoolbook", "minion", "century", "baskerville", "caslon",
             "bodoni", "constantia", "didot", "goudy", "sabon", "utopia", "charter", "cmr", "cmbx", "cmti", "song", "ming", "mincho", "batang"] { if has(n, w) { return .Some(.Serif) } }
     .None

@@ -45,6 +45,34 @@ priv fn usable(e: Edges, clip: geo.IRect) -> geo.IRect {
     b
 }
 
+/// The columns of `box` that a shape of a few edges can touch in its rows: a slanting line crosses a band in a few pixels.
+@overflow(wrap)
+pub fn narrow(e: Edges, box: geo.IRect) -> geo.IRect {
+    let n = e.lines.len()
+    if n == 0 || n > MOST_NARROW * 4 || e.rect || e.sharded() || box.w() < 64 { return box }
+    let top = box.y0.to_f32()
+    let low = box.y1.to_f32()
+    let x0 = std.f32.INFINITY
+    let x1 = -std.f32.INFINITY
+    let i: u64 = 0
+    while i + 3 < n {
+        let (ax, ay, bx, by) = (e.lines[i], e.lines[i + 1], e.lines[i + 2], e.lines[i + 3])
+        i += 4
+        if ay > by { let (tx, ty) = (ax, ay); ax = bx; ay = by; bx = tx; by = ty }
+        if by <= top || ay >= low { continue }
+        let k = if by > ay { (bx - ax) / (by - ay) } else { 0.0f32 }
+        let p = if ay < top { ax + (top - ay) * k } else { ax }
+        let q = if by > low { ax + (low - ay) * k } else { bx }
+        x0 = std.f32.min(x0, std.f32.min(p, q))
+        x1 = std.f32.max(x1, std.f32.max(p, q))
+    }
+    if !(x0 <= x1) { return geo.IRect { x0: box.x0, y0: box.y0, x1: box.x0, y1: box.y0 } }
+    // One more on each side, for what rounding may have taken.
+    let r = geo.IRect { x0: std.num.max(box.x0, std.f32.floor(x0).to_i32() - 1), y0: box.y0, x1: std.num.min(box.x1, std.f32.ceil(x1).to_i32() + 1), y1: box.y1 }
+    if r.x0 >= r.x1 { geo.IRect { x0: box.x0, y0: box.y0, x1: box.x0, y1: box.y0 } } else { r }
+}
+const MOST_NARROW: u64 = 16
+
 fn grow<T: std.Copy>(mut v: Vec<T>, n: u64, move zero: T) {
     if v.len() < n { v = Vec.filled(n + n / 4, move zero) }
 }

@@ -323,7 +323,8 @@ fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Ite
         seen <= if dw >= 256.0 && dh >= 256.0 { 64 } else { 30 }
     }
     if few && c.direct < MAX_DIRECT && dw >= 3.0 && dh >= 3.0 {
-        c.direct += count.to_u64()
+        // One on its own, in the page's content, is no more than any other drawing.
+        if met > 1.0 || c.nest > 0 { c.direct += met.to_u64() }
         // Few enough: run the cell once per tile, exactly where it goes.
         let q = State { ctm: m, clip: s.clip, clip_box: s.clip_box }
         let e = std.mem.replace(mut c.book.edges[it.shape.to_u64()], rast.Edges { lines: [], box: geo.IRect {} })
@@ -1389,7 +1390,9 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
                     let q = f.s
                     let g = MISSING
                     if both {
-                        g = c.open_group(q, true, true, 1.0, q.clip_box)
+                        // No bigger than the object: a page may have thousands of them.
+                        let pen: Option<rast.Stroke> = .Some(rast.Stroke { width: q.width, cap: q.cap, join: q.join, miter: q.miter })
+                        g = c.open_group(q, true, true, 1.0, join_box(reach(f.path, q.ctm, .None), reach(f.path, q.ctm, pen)).meet(q.clip_box))
                         q.blend = .Normal
                         q.smask = NONE
                         q.clip = NONE

@@ -75,3 +75,8 @@ test "local names of East Asian fonts" {
     assert local_font("Süd-Grotesk") is .None && local_font("Arial") is .None
     assert system_cjk("GB1", "\u{BA}\u{DA}\u{CC}\u{E5}", 6)[0].path.ends_with("Hiragino Sans GB.ttc")
 }
+
+test "Roman at the end is a style, not a family" {
+    assert pick("ZurichBT-Roman", 32).family == .Sans && pick("HelveticaNeue-Roman", 32).family == .Sans
+    assert pick("ZurichBT-Roman", 34).family == .Serif && pick("TimesTen-Roman", 32).family == .Serif && pick("Roman", 32).family == .Serif && pick("CMRoman10", 0).family == .Serif
+}

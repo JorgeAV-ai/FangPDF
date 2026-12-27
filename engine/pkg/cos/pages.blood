@@ -246,7 +246,10 @@ priv fn box_of(mut d: Doc, o: Obj) -> Option<[f64; 4]> {
 }
 priv fn finish_page(mut d: Doc, l: Leaf) -> Page {
     let own = inherit(mut d, l.obj, l.up)
-    let media = box_of(mut d, own.media) ?? LETTER
+    // One with impossible numbers leaves it to the other.
+    let spare = LETTER
+    for x in d.nums(own.media) { if std.f64.abs(x) > 1.0e9 { spare = box_of(mut d, own.crop) ?? LETTER } }
+    let media = box_of(mut d, own.media) ?? spare
     let crop = box_of(mut d, own.crop) ?? media
     crop = [std.num.max(crop[0], media[0]), std.num.max(crop[1], media[1]), std.num.min(crop[2], media[2]), std.num.min(crop[3], media[3])]
     if crop[2] <= crop[0] || crop[3] <= crop[1] { crop = media }

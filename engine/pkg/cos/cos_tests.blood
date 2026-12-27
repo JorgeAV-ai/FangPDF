@@ -633,3 +633,37 @@ test "a page with its contents written inside is still a page" {
         assert g.media == [0.0, 0.0, 300.0, 144.0]
     }
 }
+
+test "a last update whose older table is lost sends to look for the objects, unless it has them all" {
+    provide { std.tasks.PoolTasks } {
+        let f = file_of(simple("0 g"), "/Prev 0")
+        let whole = Doc.open(f.clone())?
+        assert !whole.repaired && text_of(mut whole, 1) == "0 g"
+        let at = f.len()
+        f.push_str("1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n")
+        let x = f.len()
+        f.push_str("xref\n1 1\n")
+        push_padded(mut f, at, 10)
+        f.push_str(" 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R /Prev 0 >>\nstartxref\n$x\n%%EOF")
+        let d = Doc.open(f)?
+        assert d.repaired && text_of(mut d, 1) == "0 g"
+    }
+}
+
+test "an object head in the middle of a value does not take the place of an object" {
+    provide { std.tasks.PoolTasks } {
+        let b = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 77 99]>>endobj\n4 0 obj<</Rect[187.9 3 0 obj<</Rect[1 2 3 4]>>endobj\ntrailer<</Root 1 0 R>>"
+        let d = Doc.open(std.slice.to_vec(std.bytes.of_str(b)))?
+        let p = d.page(1)?
+        assert p.media[2] == 77.0
+    }
+}
+
+test "a MediaBox with impossible numbers leaves its place to the CropBox" {
+    provide { std.tasks.PoolTasks } {
+        let b = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 18446744075857035520]/CropBox[0 0 595 842]>>endobj\ntrailer<</Root 1 0 R>>"
+        let d = Doc.open(std.slice.to_vec(std.bytes.of_str(b)))?
+        let p = d.page(1)?
+        assert p.crop[3] == 842.0 && p.media[3] == 842.0
+    }
+}

@@ -206,6 +206,8 @@ fn annotations(mut c: Ctx, mut d: cos.Doc, page: cos.Obj, turn: i64, s: State) n
             let n = d.name(on)
             f = if n.is_empty() { cos.Obj.Null } else { d.get(f, n) }
         }
+        // A button whose states are all empty has none to choose from either.
+        if !(f is .Stream(_)) && kind == "Widget" && form.blank(mut d, a) { ap = .Null }
         let rv = numbers(mut d, a, "Rect")
         if ap is .Null && kind != "Link" || !(ap is .Null) && kind == "Widget" && form.renew(mut d, a) { c.note(mut d, mut form, a, kind, if rv.len() < 4 { geo.Rect {} } else { rect_of(rv) }, s); continue }
         if !(f is .Stream(_)) { continue }

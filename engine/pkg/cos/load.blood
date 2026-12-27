@@ -225,6 +225,13 @@ priv fn read_xrefs(mut d: Doc) -> bool needs { std.tasks.Tasks } {
         // Not resolved: an indirect /Prev is wrong, and the table to look it up in is not there yet.
         match d.get_raw(t, "Prev") {
             .Int(prev) if prev > 0 => { at = prev.to_u64() }
+            // There was an older table and its place is lost: enough only if this one has every object.
+            .Int(_) => {
+                let rows: u64 = 1
+                for s in d.xr.secs { rows += s.count }
+                if n == 1 && d.get_raw(t, "Size") is .Int(all) && all > 0 && rows < all.to_u64() { return false }
+                break
+            }
             .Ref { num, .. } => { at = num.to_u64() }
             _ => break
         }

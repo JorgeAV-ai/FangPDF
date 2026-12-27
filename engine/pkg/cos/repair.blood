@@ -54,7 +54,8 @@ priv fn scan_file(mut d: Doc) {
         let (off, num) = head_before(d.data, p)
         if num == 0 { continue }
         // Right after a control character, the number has lost digits: it does not take the place of an object.
-        let hurt = off > 0 && d.data[off - 1] < 32 && !is_ws(d.data[off - 1])
+        // So does one in the middle of a value: there a piece of the file was written over another.
+        let hurt = off > 0 && (d.data[off - 1] < 32 && !is_ws(d.data[off - 1]) || amid_value(d.data, off))
         if hurt && sparse_get(d.scan.locs, num) != 0 { continue }
         sparse_put(mut d.scan.locs, num, pack_file(off))
         d.scan.count += 1
@@ -89,6 +90,15 @@ priv fn scan_file(mut d: Doc) {
         if v is .Dict(_) { d.scan.trailers.push(v) }
     }
     scan_packs(mut d)
+}
+
+/// Does what comes before `at` in its line leave a value open, as numbers and brackets do?
+priv fn amid_value(s: [u8], at: u64) -> bool {
+    let i = at
+    while i > 0 && (s[i - 1] == ' ' || s[i - 1] == 9) { i -= 1 }
+    if i == 0 { return false }
+    let c = s[i - 1]
+    is_digit(c) || c == '.' || c == '-' || c == '[' || c == '(' || c == '/'
 }
 
 /// Is there from `from` on, past the last `startxref`, an update that only lost its end? It needs pages and a table of its own:

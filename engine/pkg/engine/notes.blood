@@ -29,6 +29,18 @@ fn NoteForm.renew(mut n: NoteForm, mut d: cos.Doc, a: cos.Obj) -> bool {
     k == "Tx" || k == "Ch"
 }
 
+/// Is `a` a button of a document that asks for its fields to be drawn, without a drawing for any of its states?
+fn NoteForm.blank(mut n: NoteForm, mut d: cos.Doc, a: cos.Obj) -> bool {
+    n.look(mut d)
+    if !n.again { return false }
+    let ft = note_value(mut d, n, a, "FT")
+    if d.name(ft) != "Btn" { return false }
+    let ap = d.get(a, "AP")
+    let states = d.get(ap, "N")
+    for i in 0..std.num.min(d.dict_len(states), 64) { let (_, raw) = d.dict_at(states, i); if d.resolve(raw) is .Stream(_) { return false } }
+    true
+}
+
 /// A number with four decimals and the space after it.
 fn note_num(mut b: std.bytes.Bytes, x: f64) {
     let v = std.f64.clamp(x, -1.0e9, 1.0e9)

@@ -264,3 +264,28 @@ fn joined(a: geo.Path, b: geo.Path) -> geo.Path {
     }
     p
 }
+
+test "the columns a slanting line can touch are all it paints" (seed: u64) {
+    let s = seed | 1
+    for _ in 0..40 {
+        let p = geo.Path.new()
+        p.move_to(rnd(mut s) * 300.0, rnd(mut s) * 100.0)
+        for _ in 0..3 { p.line_to(rnd(mut s) * 300.0, rnd(mut s) * 100.0) }
+        p.close()
+        let e = flatten(p, geo.Mat.identity(), 0.05)
+        let y0 = (rnd(mut s) * 90.0).to_i32()
+        let box = e.box.meet(geo.IRect { x0: 0, y0: y0, x1: 300, y1: y0 + 8 })
+        if box.is_empty() { continue }
+        let sc = Scratch.new()
+        let all = Mask.new()
+        let part = Mask.new()
+        fill(e, .NonZero, box, true, mut sc, mut all)
+        let n = narrow(e, box)
+        fill(e, .NonZero, n, true, mut sc, mut part)
+        for y in box.y0..box.y1 { for x in box.x0..box.x1 {
+            let a = all.data[((y - box.y0) * box.w() + x - box.x0).to_u64()].to_i32()
+            let b = if !n.is_empty() && x >= n.x0 && x < n.x1 { part.data[((y - n.y0) * n.w() + x - n.x0).to_u64()].to_i32() } else { 0i32 }
+            assert a - b <= 1 && b - a <= 1
+        } }
+    }
+}
