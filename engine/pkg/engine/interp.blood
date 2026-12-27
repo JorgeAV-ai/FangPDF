@@ -1528,6 +1528,16 @@ fn inline_span(mut d: cos.Doc, res: cos.Obj, src: [u8], p: u64, o: cos.Obj) -> (
         let bpc = if is_stencil(mut d, o) { 1u64 } else { std.num.clamp(image_int(mut d, o, "BitsPerComponent", "BPC", 8), 1, 16).to_u64() }
         i = std.num.min(src.len(), begin + (w * comps * bpc + 7) / 8 * h)
     }
+    else {
+        // Text that says itself where it ends may well have an EI inside.
+        let first = if fl is .Arr(_) { d.at(fl, 0) } else { fl }
+        let mark: u8 = match d.name(first) { "ASCII85Decode" | "A85" => '~', "ASCIIHexDecode" | "AHx" => '>', _ => 0 }
+        if mark != 0 {
+            let k = if i + 1 < src.len() && src[i] == '<' && src[i + 1] == '~' { i + 2 } else { i }
+            while k < src.len() && src[k] != mark { k += 1 }
+            if k < src.len() { i = k + 1 }
+        }
+    }
     // Some writers put EI right after the last byte.
     let due = i
     let end = src.len()

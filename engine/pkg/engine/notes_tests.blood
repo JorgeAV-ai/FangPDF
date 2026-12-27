@@ -70,3 +70,12 @@ test "text as tall as its field stands in the middle" {
         assert dark(v, 0, 0, 100, 18) == 0 && dark(v, 0, 22, 100, 24) > 0 && dark(v, 0, 74, 100, 76) > 0 && dark(v, 0, 80, 100, 100) == 0
     }
 }
+
+test "a highlight with an empty list of places marks nothing" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let v = shot("/Annots[<</Subtype/Highlight/Rect[-32768 -32768 32768 32768]/C[1 1 0]/QuadPoints[]>>]", "", "", "")
+        assert at(v, 50, 50) == [255u8, 255, 255]
+        let w = shot("/Annots[<</Subtype/Highlight/Rect[0 0 100 100]/C[1 1 0]>>]", "", "", "")
+        assert at(w, 50, 50) == [255u8, 255, 0]
+    }
+}

@@ -11,6 +11,8 @@ struct Font {
     spare: Option<font.Face> = .None,
     /// Not embedded, but `face` is the font itself: CIDs are its glyphs.
     by_glyph: bool = false,
+    /// Codes are glyph numbers whatever charset the font program has.
+    straight: bool = false,
     /// A composite font made of a simple one, which no standard allows: its codes are characters and its own widths count.
     loose: bool = false,
     bold: bool = false,
@@ -314,6 +316,8 @@ fn load_composite(mut d: cos.Doc, o: cos.Obj, name: str, mut f: Font) needs { st
     f.face = embedded(mut d, desc)
     let sub = d.get(c, "Subtype")
     f.loose = d.name(sub) == "Type1" || d.name(sub) == "TrueType"
+    // A TrueType descendant counts glyphs even when the file has CFF outlines with a charset of their own.
+    if d.name(sub) == "CIDFontType2" && f.face is .Some(_) { let own = d.get(desc, "FontFile2"); f.straight = own is .Stream(_) }
     let cg = d.get(c, "CIDToGIDMap")
     if cg is .Stream(_) { let s = read(mut d, cg, 1_048_576); f.cid_gid = std.mem.take(mut s.data) }
     if f.face is .None {
@@ -380,7 +384,7 @@ fn Font.cid_glyph(f: Font, code: u32, cid: u32) -> (u32, f64, f64) {
         let i = cid.to_u64() * 2
         return (if i + 1 < f.cid_gid.len() { f.cid_gid[i].to_u32() * 256 + f.cid_gid[i + 1].to_u32() } else { 0u32 }, w, 1.0)
     }
-    let g = face.gid_by_cid(cid)
+    let g = if f.straight { cid } else { face.gid_by_cid(cid) }
     // Glyph 0 of the font of this machine is a box that says nothing about the document.
     (if g == 0 && f.substitute { MISSING } else { g }, w, 1.0)
 }

@@ -82,8 +82,8 @@ priv fn parse_sfnt(move data: Vec<u8>, member: u32) -> Face fails { Error } {
         let c = parse_cff(d, cff, cff_len, s.scale)
         if cff_glyphs(c) > 0 { return cff_face(move data, move c, move s) }
     }
-    // Nobody draws a font without a size: the caller can still use a substitute.
-    if glyf == 0 || loca == 0 || upem == 0 { fail .Malformed }
+    // Nobody draws a font without a size, or with one that the format forbids: the caller can still use a substitute.
+    if glyf == 0 || loca == 0 || upem < 16 { fail .Malformed }
     s.glyf = glyf
     s.glyf_len = glyf_len
     s.loca = loca

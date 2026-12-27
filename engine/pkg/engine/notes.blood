@@ -74,6 +74,9 @@ fn note_pen(mut b: std.bytes.Bytes, w: f64, dash: Vec<f64>) {
 fn note_quads(mut d: cos.Doc, a: cos.Obj, r: geo.Rect) -> Vec<[f64; 8]> {
     let v = numbers(mut d, a, "QuadPoints")
     let out: Vec<[f64; 8]> = []
+    // An empty list marks nothing; only without one is it the whole rectangle.
+    let given = d.get(a, "QuadPoints")
+    if given is .Arr(_) && v.is_empty() { return out }
     let i: u64 = 0
     while i + 8 <= v.len() && out.len() < 100_000 {
         let q: [f64; 8] = [v[i], v[i + 1], v[i + 2], v[i + 3], v[i + 4], v[i + 5], v[i + 6], v[i + 7]]

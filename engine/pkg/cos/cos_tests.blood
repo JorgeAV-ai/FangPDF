@@ -621,3 +621,15 @@ test "what a first look did not find is there after looking everywhere" {
         assert text_of(mut d, 1) == "0 g"
     }
 }
+
+test "a page with its contents written inside is still a page" {
+    provide { std.tasks.PoolTasks } {
+        let b = "%PDF-1.1\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 300 144]>>\nendobj\n3 0 obj\n<</Type/Page/Parent 2 0 R/Contents<</Length 3>>\nstream\n1 g\nendstream\n>>\nendobj\ntrailer\n<</Root 1 0 R/Size 4>>\n"
+        let r = try Doc.open(std.slice.to_vec(std.bytes.of_str(b)))
+        let .Ok(d) = move r else { assert false; return }
+        assert d.page_count() == 1
+        let p = try d.page(1)
+        let .Ok(g) = move p else { assert false; return }
+        assert g.media == [0.0, 0.0, 300.0, 144.0]
+    }
+}

@@ -519,3 +519,10 @@ test "strips of a stencil painted with a pattern let nothing through" {
         assert at(v, 50, 15) == [255u8, 255, 255]
     }
 }
+
+test "an EI inside the text of an inline image does not end it" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let v = shot("", "", "q 100 0 0 100 0 0 cm BI /W 4 /H 1 /BPC 8 /CS /G /F /A85 ID\n!EI\n!!~>\nEI Q", "")
+        assert at(v, 12, 50) == [1u8, 1, 1] && at(v, 37, 50) == [85u8, 85, 85] && at(v, 62, 50) == [194u8, 194, 194] && at(v, 87, 50) == [60u8, 60, 60]
+    }
+}

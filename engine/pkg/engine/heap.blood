@@ -28,6 +28,10 @@ fn heap_twins(all: [rast.Loops], wind: bool) -> Vec<Vec<bool>> needs { std.tasks
 }
 
 fn flat_heap(p: geo.Path, m: geo.Mat, view: geo.IRect, wind: bool, apart: bool) -> rast.Edges needs { std.tasks.Tasks } {
+    if wind && p.ops.len() >= HEAP_PIECE { if rast.once(p) is .Some(q) { return flat_all(q, m, view, wind, apart) } }
+    flat_all(p, m, view, wind, apart)
+}
+fn flat_all(p: geo.Path, m: geo.Mat, view: geo.IRect, wind: bool, apart: bool) -> rast.Edges needs { std.tasks.Tasks } {
     let cuts: Vec<Cut> = [Cut { ops: 0, pts: 0 }]
     let at: u64 = 0
     let last: u64 = 0

@@ -1,0 +1,98 @@
+/// Paths that draw the same few dots over and over.
+///
+/// When every contour is convex and all turn the same way, no winding number is ever negative, so under the nonzero rule a
+/// contour that is there twice paints what it paints once. Thousands of copies are slow, and what each one rounds adds up to
+/// lines where there is nothing.
+namespace rast
+
+/// Coordinates of the longest contour looked at.
+const ONCE_POINTS: u64 = 64
+/// Different contours that are kept, and how many contours are seen before giving up on a path with few copies.
+const ONCE_KINDS: u64 = 4096
+const ONCE_HOPE: u64 = 256
+
+@derive(Copy) struct Dot { op: u64, ops: u64, pt: u64, pts: u64 }
+
+/// `p` without its repeated contours, or nothing when some contour is not convex, they turn both ways or less than half of
+/// them are copies. Only good for nonzero fills.
+@overflow(wrap)
+pub fn once(p: geo.Path) -> Option<geo.Path> {
+    let seen = Vec.filled(ONCE_KINDS * 2, 0u32)
+    let dots: Vec<Dot> = []
+    let sense: i32 = 0
+    let n = p.ops.len()
+    let total: u64 = 0
+    let i: u64 = 0
+    let at: u64 = 0
+    while i < n {
+        if p.ops[i] != geo.MOVE { return .None }
+        let d = Dot { op: i, ops: 1, pt: at, pts: 2 }
+        while i + d.ops < n && p.ops[i + d.ops] != geo.MOVE {
+            let op = p.ops[i + d.ops]
+            d.pts += if op == geo.CUBIC { 6 } else if op == geo.CLOSE { 0 } else { 2 }
+            d.ops += 1
+        }
+        i += d.ops
+        at += d.pts
+        if d.pts > ONCE_POINTS || at > p.pts.len() { return .None }
+        // A move that leads nowhere.
+        if d.pts == 2 { continue }
+        total += 1
+        let h: u64 = d.ops
+        for k in d.pt..at { h = (h ^ (p.pts[k] + 0.0).to_bits()) * 0x9e37_79b9_7f4a_7c15; h ^= h >> 29 }
+        let q = (h >> 20) & (ONCE_KINDS * 2 - 1)
+        let found = false
+        while seen[q] != 0 {
+            if once_same(p, dots[(seen[q] - 1).to_u64()], d) { found = true; break }
+            q = (q + 1) & (ONCE_KINDS * 2 - 1)
+        }
+        if found { continue }
+        let s = once_sense(p.pts[d.pt..at])
+        if s == 0 || (sense != 0 && s != sense) || dots.len() == ONCE_KINDS { return .None }
+        sense = s
+        dots.push(d)
+        seen[q] = dots.len().to_u32()
+        if total == ONCE_HOPE && dots.len() * 2 > total { return .None }
+    }
+    if dots.len() * 2 > total { return .None }
+    let out = geo.Path.new()
+    for d in dots {
+        for k in d.op..d.op + d.ops { out.ops.push(p.ops[k]) }
+        for k in d.pt..d.pt + d.pts { out.pts.push(p.pts[k]) }
+    }
+    .Some(move out)
+}
+
+priv fn once_same(p: geo.Path, a: Dot, b: Dot) -> bool {
+    if a.ops != b.ops || a.pts != b.pts { return false }
+    for k in 0..a.ops { if p.ops[a.op + k] != p.ops[b.op + k] { return false } }
+    for k in 0..a.pts { if p.pts[a.pt + k] != p.pts[b.pt + k] { return false } }
+    true
+}
+
+/// Which way a closed convex polygon turns, 1 or -1; 0 when it is not convex, goes around more than once or is flat. A curve
+/// whose control points make one is convex too.
+fn once_sense(v: [f64]) -> i32 {
+    let e: Vec<(f64, f64)> = []
+    let n = v.len / 2
+    for i in 0..n {
+        let j = (i + 1) % n
+        let x = v[j * 2] - v[i * 2]
+        let y = v[j * 2 + 1] - v[i * 2 + 1]
+        if x != 0.0 || y != 0.0 { e.push((x, y)) }
+    }
+    let sense: i32 = 0
+    // Once around, the sides change from upwards to downwards and back.
+    let turns: u64 = 0
+    for i in 0..e.len() {
+        let (ax, ay) = e[i]
+        let (bx, by) = e[(i + 1) % e.len()]
+        let z = ax * by - ay * bx
+        if (ay > 0.0 || (ay == 0.0 && ax > 0.0)) != (by > 0.0 || (by == 0.0 && bx > 0.0)) { turns += 1 }
+        if z == 0.0 { if ax * bx + ay * by < 0.0 { return 0 }; continue }
+        let s: i32 = if z > 0.0 { 1 } else if z < 0.0 { -1 } else { return 0 }
+        if sense != 0 && s != sense { return 0 }
+        sense = s
+    }
+    if turns == 2 { sense } else { 0 }
+}

@@ -68,6 +68,9 @@ priv fn parse_object(mut d: Doc, at: u64, num: u32, gen: u32) -> Obj {
     if !(v is .Dict(_)) { return v }
     let p = skip_ws(d.data, end)
     if !has_word(d.data, p, b"stream") { return v }
+    // A page is never a stream: somebody wrote its contents inside, and the dictionary was never closed.
+    let t = d.get_raw(v, "Type")
+    if d.is_name(t, "Page") { return v }
     // White space may follow the keyword before its end of line; a lone CR is wrong and common.
     let q = p + 6
     let e = q

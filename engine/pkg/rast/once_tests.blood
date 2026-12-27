@@ -1,0 +1,36 @@
+namespace rast
+
+/// A round dot of four curves; the other way around when `back`.
+priv fn dot(mut p: geo.Path, x: f64, y: f64, r: f64, back: bool) {
+    let k = r * 0.5523
+    let s = if back { -1.0 } else { 1.0 }
+    p.move_to(x - r, y)
+    p.cubic_to(x - r, y + k * s, x - k, y + r * s, x, y + r * s)
+    p.cubic_to(x + k, y + r * s, x + r, y + k * s, x + r, y)
+    p.cubic_to(x + r, y - k * s, x + k, y - r * s, x, y - r * s)
+    p.cubic_to(x - k, y - r * s, x - r, y - k * s, x - r, y)
+    p.close()
+}
+
+test "repeated dots are drawn once, unless some contour could erase" {
+    let p = geo.Path.new()
+    for i in 0..300u64 { dot(mut p, (i % 3).to_f64() * 10.0, 5.0, 2.0, false) }
+    let q = once(p)
+    let one = geo.Path.new()
+    for i in 0..3u64 { dot(mut one, i.to_f64() * 10.0, 5.0, 2.0, false) }
+    assert q is .Some(_)
+    if q is .Some(v) { assert v.ops == one.ops && v.pts == one.pts }
+    // One that turns the other way.
+    let r = p.clone()
+    dot(mut r, 0.0, 5.0, 2.0, true)
+    assert once(r) is .None
+    // A star goes around twice, and an arrow is not convex.
+    assert once_sense([0.0, 0.0, 10.0, 6.0, -2.0, 6.0, 8.0, 0.0, 3.0, 10.0]) == 0
+    assert once_sense([0.0, 0.0, 10.0, 0.0, 3.0, 3.0, 0.0, 10.0, 0.0, 5.0]) == 0
+    assert once_sense([0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0]) == 1 && once_sense([0.0, 0.0, 0.0, 10.0, 10.0, 0.0]) == -1
+    assert once_sense([0.0, 0.0, 10.0, 0.0, 5.0, 0.0]) == 0
+    // Few copies are not worth it.
+    let few = geo.Path.new()
+    for i in 0..300u64 { dot(mut few, i.to_f64(), 5.0, 2.0, false) }
+    assert once(few) is .None
+}
