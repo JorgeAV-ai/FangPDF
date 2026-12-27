@@ -417,3 +417,12 @@ test "one font of a collection stands alone" {
 }
 priv fn table_entry(d: [u8], i: u64) -> (u32, u32, u32) { (rd32(d, 12 + i * 16), rd32(d, 20 + i * 16), rd32(d, 24 + i * 16)) }
 priv fn push_word(mut v: Vec<u8>, x: u32) { for k in 0..4u32 { v.push(((x >> (24 - k * 8)) & 255).to_u8()) } }
+
+test "a CFF whose Private is not one gives way to another font" {
+    let f = small_cff([charstring([1014]), charstring([1014]), charstring([1014])], false)
+    assert (try Face.parse(f.clone())) is .Ok(_)
+    // Its last operator becomes a number.
+    let n = f.len()
+    f[n - 1] = 139
+    assert !((try Face.parse(move f)) is .Ok(_))
+}

@@ -544,3 +544,25 @@ test "thousands of cells seen once are drawn like any other object" {
         assert at(v, 2, 97) == [255u8, 0, 0] && at(v, 7, 97) == [255u8, 255, 255] && at(v, 50, 50) == [255u8, 255, 255]
     }
 }
+
+test "a page of groups that each show through a small soft mask" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // Enough of them for every band to have its own list; the black inside each one reaches the whole page.
+        let mask = form(11, "/Group<</S/Transparency/CS/DeviceRGB>>", "1 1 1 rg 40 40 10 10 re f")
+        let none = form(13, "/Group<</S/Transparency/CS/DeviceRGB>>", "")
+        let black = form(10, "/Group<</S/Transparency>>", "0 0 0 rg 0 0 100 100 re f")
+        let c = "1 0 0 rg 0 0 100 100 re f "
+        for _ in 0..300 { c.push("q /M gs /X Do Q q /N gs /X Do Q ") }
+        let v = shot("", "/XObject<</X 10 0 R>>/ExtGState<</M<</SMask<</S/Luminosity/G 11 0 R>>>>/N<</SMask<</S/Luminosity/G 13 0 R>>>>>>", c, "$mask$none$black")
+        assert at(v, 45, 55) == [0u8, 0, 0]
+        for p in [(5u64, 5u64), (45, 5), (45, 95), (5, 55), (95, 55), (38, 55), (52, 55)] { assert at(v, p.0, p.1) == [255u8, 0, 0] }
+    }
+}
+
+test "a soft mask that lets through what it does not paint covers the whole page" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let mask = form(11, "/Group<</S/Transparency/CS/DeviceRGB>>", "0 0 0 rg 40 40 20 20 re f")
+        let v = shot("", "/ExtGState<</M<</SMask<</S/Luminosity/BC[1 1 1]/G 11 0 R>>>>>>", "/M gs 0 0 1 rg 0 0 100 100 re f", mask)
+        assert at(v, 5, 5) == [0u8, 0, 255] && at(v, 95, 95) == [0u8, 0, 255] && at(v, 50, 50) == [255u8, 255, 255]
+    }
+}

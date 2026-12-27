@@ -163,7 +163,9 @@ fn Ctx.note_font(mut c: Ctx, mut d: cos.Doc, form: NoteForm, name: str, text: Ve
     if !pi { b.push_str("]>>") }
     b.push_str(">>")
     let (o, _) = d.parse_inline(b, 0)
-    NoteFont { id: c.font_of(mut d, o), codes }
+    let id = c.font_of(mut d, o)
+    if id != NONE && !pi { c.fonts[id.to_u64()].lend_east(text, codes) }
+    NoteFont { id, codes }
 }
 fn note_hex(mut b: std.bytes.Bytes, v: u8) { for h in [v >> 4, v & 15] { b.push_byte(if h < 10 { '0' + h } else { 'A' + (h - 10) }) } }
 

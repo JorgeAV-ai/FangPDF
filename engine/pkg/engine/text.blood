@@ -199,6 +199,28 @@ fn Font.become_local(mut f: Font, codes: str, ordering: str, name: str, flags: i
     true
 }
 
+/// Which collection has character `u`, for the scripts of East Asia.
+fn east_of(u: u32) -> str {
+    if u >= 0x3040 && u < 0x3100 { "Japan1" } else if u >= 0xAC00 && u < 0xD7B0 || u >= 0x1100 && u < 0x1200 { "Korea1" }
+    else if u >= 0x2E80 && u < 0xA000 || u >= 0xF900 && u < 0xFB00 || u >= 0xFF00 && u < 0xFFF0 { "GB1" } else { "" }
+}
+/// The East Asian characters of a note, which no Latin font has, come from a font of this machine.
+fn Font.lend_east(mut f: Font, text: Vec<u32>, codes: Map<u32, u8>) needs { std.sys.Fs } {
+    let from = ""
+    for u in text { let k = east_of(u); if !k.is_empty() && (from.is_empty() || from == "GB1") { from = k } }
+    // A spare already in use lends letters that this one may not have.
+    if from.is_empty() || !f.substitute { return }
+    for g in f.gids { if g != MISSING && (g & SPARE) != 0 { return } }
+    f.spare = system_face(font.system_cjk(from, "", 0))
+    let .Some(face) = f.spare else { return }
+    for u in text {
+        if east_of(u).is_empty() { continue }
+        if codes.get_cloned(u) is .Some(c) { if face.gid_by_unicode(u) is .Some(g) {
+            if g != 0 && f.gids[c.to_u64()] == MISSING { f.gids[c.to_u64()] = g | SPARE; f.widths[c.to_u64()] = face.advance(g) ?? 1.0 }
+        } }
+    }
+}
+
 /// Marks glyphs that come from `Font.spare`.
 const SPARE: u32 = 1073741824
 

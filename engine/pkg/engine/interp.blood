@@ -156,7 +156,35 @@ fn ref_key(o: cos.Obj) -> u64 {
 
 // ---- painting ----
 
-fn Ctx.push(mut c: Ctx, it: Item) { if c.items.len() < MAX_ITEMS && !it.box.is_empty() && c.hidden == 0 { c.items.push(it); if !(it.blend is .Normal) { c.blended = true } } }
+fn Ctx.push(mut c: Ctx, one: Item) {
+    let it = one
+    it.box = c.seen_box(it.smask, it.box)
+    if c.items.len() < MAX_ITEMS && !it.box.is_empty() && c.hidden == 0 { c.items.push(it); if !(it.blend is .Normal) { c.blended = true } }
+}
+/// The part of `box` that soft mask `id` may let through.
+fn Ctx.seen_box(c: Ctx, id: u32, box: geo.IRect) -> geo.IRect {
+    let b = box
+    let k = id
+    while k != NONE {
+        let sm: view SoftMask = c.book.smasks[k.to_u64()]
+        if sm.step == 1 && outside(sm) == 0 { b = b.meet(sm.box) }
+        k = sm.parent
+    }
+    b
+}
+/// The box of what items `from..` paint, groups inside taken as one.
+fn Ctx.painted(c: Ctx, from: u64) -> geo.IRect {
+    let box = geo.IRect {}
+    let i = from
+    while i < c.items.len() {
+        let it = c.items[i]
+        if it.op is .Push && it.mate.to_u64() > i { i = it.mate.to_u64() }
+        i += 1
+        if it.op is .Skip || it.box.is_empty() { continue }
+        box = if box.is_empty() { it.box } else { join_box(box, it.box) }
+    }
+    box
+}
 
 /// Adds edges to the pool and answers their index.
 fn Ctx.shape(mut c: Ctx, move e: rast.Edges) -> u32 { c.book.edges.push(move e); (c.book.edges.len() - 1).to_u32() }
@@ -398,7 +426,7 @@ fn Ctx.seal(mut c: Ctx, move saved: Vec<Item>) -> u32 needs { std.tasks.Tasks, s
 fn Ctx.open_group(mut c: Ctx, s: State, isolated: bool, knockout: bool, alpha: f32, box: geo.IRect) -> u32 {
     // `push` leaves out what does not fit, but a group needs both its ends.
     if c.items.len() >= MAX_ITEMS { c.stopped = true }
-    c.items.push(Item { op: .Push, blend: s.blend, isolated: isolated, knockout: knockout, clip: s.clip, smask: s.smask, alpha: alpha, box: box, even_odd: c.blended, smooth: c.knock })
+    c.items.push(Item { op: .Push, blend: s.blend, isolated: isolated, knockout: knockout, clip: s.clip, smask: s.smask, alpha: alpha, box: c.seen_box(s.smask, box), even_odd: c.blended, smooth: c.knock })
     c.blended = false
     c.knock = knockout
     (c.items.len() - 1).to_u32()
@@ -422,6 +450,11 @@ fn Ctx.close_group(mut c: Ctx, at: u32) {
         return
     }
     if !p.isolated && !inner { p.isolated = true }
+    // Where nothing is painted the group is empty.
+    p.box = p.box.meet(c.painted(k + 1))
+    if p.box.is_empty() { c.items.truncate(k); return }
+    // A band looks at the items that reach it: nothing may reach further than the group it is in.
+    for i in k + 1..c.items.len() { c.items[i].box = c.items[i].box.meet(p.box) }
     p.mate = c.items.len().to_u32()
     c.items[k] = p
     c.items.push(Item { op: .Pop, mate: at, box: p.box })
@@ -511,8 +544,7 @@ fn Ctx.load_smask(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, s: State
     c.hidden = hidden
     c.knock = knock
     c.under = under
-    let box = geo.IRect {}
-    for it in c.items { if box.is_empty() { box = it.box } else { box = join_box(box, it.box) } }
+    let box = c.painted(0)
     let sc = c.seal_soon(move saved, 0)
     c.size = size
     c.grain /= step.to_f64()

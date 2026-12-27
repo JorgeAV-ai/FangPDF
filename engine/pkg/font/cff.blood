@@ -68,6 +68,8 @@ priv struct Dict {
     default_w: f64 = 0.0
     nominal_w: f64 = 0.0
     matrix: Option<Xform> = .None
+    /// Numbers were left at the end with nothing to say what they are.
+    odd: bool = false
 }
 
 priv fn offset_of(v: f64) -> u64 { if v > 0.0 { v.to_u64() } else { 0 } }
@@ -114,6 +116,7 @@ priv fn read_dict_to(d: [u8], first: bool) -> Dict {
         else { continue }
         if n < 48 { s[n] = v; n += 1 }
     }
+    r.odd = n > 0
     r
 }
 /// A matrix that would draw something, or nothing.
@@ -208,6 +211,8 @@ priv fn parse_cff(d: [u8], start: u64, len: u64, scale: f64) -> Cff {
     }
     // Cut short before its end: which bytes are missing is anyone's guess, and so are the outlines.
     if start + top.private + top.private_len > end { return Cff { end } }
+    // Its Private is not one: the data are damaged, and the outlines with them.
+    if top.private != 0 && read_dict(cut(d, start + top.private, top.private_len)).odd { return Cff { end } }
     c.fds.push(read_private(d, start, end, top, .None, scale))
     c
 }

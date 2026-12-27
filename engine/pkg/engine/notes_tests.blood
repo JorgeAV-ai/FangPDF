@@ -92,3 +92,12 @@ test "a button whose states are all empty is drawn if the form asks for it" {
         assert at(w, 50, 50) == [255u8, 255, 255]
     }
 }
+
+test "Chinese typed into a field comes from a font of this machine" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        if system_face(font.system_cjk("GB1", "", 0)) is .None { return }
+        let v = shot("/Annots[<</Subtype/Widget/FT/Tx/Rect[0 0 100 100]/V<FEFF4F60>/DA(/Helv 60 Tf 0 g)>>]", "", "", "")
+        assert dark(v, 0, 0, 100, 100) > 200
+        assert east_of(0x4F60) == "GB1" && east_of(0x3042) == "Japan1" && east_of(0xAC00) == "Korea1" && east_of(0x41).is_empty()
+    }
+}
