@@ -211,6 +211,16 @@ priv fn rgb_lut(s: Space, entries: u64, scale: f64) -> Vec<u8> {
 /// Pixels converted at a time by the general path.
 const SPAN: u64 = 1024
 
+/// The colors of the 256 values of a sample, for [[Space.rgb8_with]]; empty when a pixel has more than one.
+pub fn Space.lut8(s: Space) -> Vec<u8> { if s.comps() == 1 { rgb_lut(s, 256, if s is .Indexed { .. } { 1.0 } else { 1.0 / 255.0 }) } else { [] } }
+/// [[Space.rgb8]] a row at a time, with the table of [[Space.lut8]] made once.
+pub fn Space.rgb8_with(s: Space, lut: [u8], src: [u8], n: u64, mut out: Vec<u8>) {
+    if lut.is_empty() || src.len() < n { s.rgb8(src, n, mut out); return }
+    out.clear()
+    out.resize_u8(n * 3, 0)
+    map_bytes(lut, src[0..n], mut out.slice_mut(0, n * 3))
+}
+
 /// Converts `n` pixels of 8-bit interleaved samples (after /Decode, scaled to 0..255) to RGB bytes. `out` is cleared first.
 /// A sample covers the default range of its component (so 0..255 is -100..100 for a* of a default Lab); for Indexed it is the index itself.
 /// Missing samples count as 0.

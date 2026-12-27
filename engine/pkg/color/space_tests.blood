@@ -56,6 +56,9 @@ test "bulk conversion gives the same colors as one at a time" {
         let out: Vec<u8> = []
         s.rgb8(src, count, mut out)
         assert out.len() == 3 * count
+        let same: Vec<u8> = []
+        s.rgb8_with(s.lut8(), src, count, mut same)
+        assert same == out
         let d = s.decode(8)
         let worst: i32 = 0
         for i in 0..count {

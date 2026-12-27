@@ -118,6 +118,9 @@ pub fn load_space(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Optio
         if !(a is .Null) {
             if load_space(mut d, res, a, depth + 1) is .Some(s) { if k == 0 || s.comps().to_i64() == k { if !(s is .Pattern(_)) { alt = s.clone() } } }
         }
+        // Only gray and RGB profiles say how to draw: one of CMYK is often big, and used by thousands of images.
+        let own = alt.comps()
+        if own != 1 && own != 3 { return .Some(color.icc_space(Box.new(move alt), [])) }
         let s = read(mut d, one, 67_108_864)
         return .Some(color.icc_space(Box.new(move alt), s.data))
     }
