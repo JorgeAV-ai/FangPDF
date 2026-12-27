@@ -203,3 +203,16 @@ test "a long scan cut anywhere decodes the same both ways" {
     let many = provide { std.tasks.PoolTasks } { hash_all(files)? }
     for i in 0..one.len() { assert "$i ${one[i]}" == "$i ${many[i]}" }
 }
+
+test "YCCK rows come out alike eight at a time and one by one" {
+    let n: u64 = 4099
+    let v: [Vec<u8>; 4] = [[], [], [], []]
+    let x: u32 = 12345
+    for i in 0..n { for c in 0..4u64 { x = x.wrapping_mul(1103515245).wrapping_add(12345); v[c].push(((x >> 16) & 255).to_u8()) } }
+    let many = Vec.filled(n * 4, 0u8)
+    ycck_row(v[0], v[1], v[2], v[3], n, mut many.view_of_mut())
+    for i in 0..n {
+        let (r, g, b) = ycc_px(v[0][i], v[1][i], v[2][i])
+        assert [many[i * 4], many[i * 4 + 1], many[i * 4 + 2], many[i * 4 + 3]] == [255 - r, 255 - g, 255 - b, v[3][i]]
+    }
+}

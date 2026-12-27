@@ -317,3 +317,35 @@ test "hostile meshes" {
         }
     }
 }
+
+/// Sides of a net of six columns by five rows. Each bends its own way, much in some rows and columns and not at all in others.
+priv fn side_across(i: u64, j: u64) -> [[f64; 2]; 4] {
+    let (x, y) = (i.to_f64(), j.to_f64())
+    let b: f64 = if j == 1 || j == 3 { 0.3 } else if j == 2 { 0.01 } else { 0.0 }
+    [[x, y], [x + 1.0 / 3.0, y + b], [x + 2.0 / 3.0, y - b], [x + 1.0, y]]
+}
+priv fn side_down(i: u64, j: u64) -> [[f64; 2]; 4] {
+    let (x, y) = (i.to_f64(), j.to_f64())
+    let b: f64 = if i == 2 { 0.3 } else if i == 1 { 0.02 } else if i == 4 { 0.1 } else { 0.0 }
+    [[x, y], [x + b, y + 1.0 / 3.0], [x - b, y + 2.0 / 3.0], [x, y + 1.0]]
+}
+test "strips of patches cut differently leave no holes between them" {
+    provide { std.tasks.PoolTasks, Jit.Off } {
+        let w = Writer { bits: [] }
+        for j in 0..5u64 { for i in 0..6u64 {
+            let (l, t, r, b) = (side_down(i, j), side_across(i, j + 1), side_down(i + 1, j), side_across(i, j))
+            field(mut w, 0, 8)
+            for p in [l[0], l[1], l[2], l[3], t[1], t[2], t[3], r[2], r[1], r[0], b[2], b[1]] { for k in 0..2u64 { field(mut w, scaled(p[k] / 8.0, 16), 16) } }
+            for _ in 0..4 { field(mut w, 255, 8); field(mut w, (i * 40).to_u32(), 8); field(mut w, 0, 8) }
+        } }
+        let info = MeshInfo { kind: 6, bits_coord: 16, bits_comp: 8, bits_flag: 8, cols: 0, comps: 3 }
+        let m = Mesh.parse(bytes(w), info, [0.0, 8.0, 0.0, 8.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0], 0.1 / 97.3)
+        // Not all as fine as the finest.
+        assert m.vertices() > 30 * 4 && m.vertices() < 30 * 30 * 30
+        let s = shading(.Mesh(m), .Identity)
+        let v = check_paint(mut s, geo.Mat.scale(97.3, 97.3), 583, 486)
+        let holes: u64 = 0
+        for y in 0..486i32 { for x in 0..583i32 { if px(v, 583, x, y)[3] != 1.0 { holes += 1 } } }
+        assert holes == 0
+    }
+}

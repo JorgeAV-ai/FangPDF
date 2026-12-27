@@ -192,15 +192,53 @@ priv fn coons_inside(mut p: [f64; 16]) {
     p[9] = (-4.0 * p[12] + 6.0 * (p[13] + p[8]) - 2.0 * (p[15] + p[0]) + 3.0 * (p[1] + p[11]) - p[3]) / 9.0
     p[10] = (-4.0 * p[15] + 6.0 * (p[14] + p[11]) - 2.0 * (p[12] + p[3]) + 3.0 * (p[2] + p[8]) - p[0]) / 9.0
 }
-priv fn bend(p: [f64; 16]) -> f64 {
+/// How far the control points of a side are from evenly spaced ones, along `v` (within a row of the net) or `u`.
+priv fn bend(p: [f64; 16], along_u: bool) -> f64 {
     let most = 0.0
+    let near: u64 = if along_u { 4 } else { 1 }
+    let far: u64 = if along_u { 1 } else { 4 }
     for a in 0..4u64 {
         for k in 0..2u64 {
-            most = std.f64.max(most, std.f64.abs(p[4 * a + k] - 2.0 * p[4 * a + k + 1] + p[4 * a + k + 2]))
-            most = std.f64.max(most, std.f64.abs(p[4 * k + a] - 2.0 * p[4 * k + 4 + a] + p[4 * k + 8 + a]))
+            let at = far * a + near * k
+            most = std.f64.max(most, std.f64.abs(p[at] - 2.0 * p[at + near] + p[at + 2 * near]))
         }
     }
     most
+}
+priv fn root(mut up: Vec<u32>, i: u32) -> u32 {
+    let k = i
+    while up[k.to_u64()] != k { up[k.to_u64()] = up[up[k.to_u64()].to_u64()]; k = up[k.to_u64()] }
+    k
+}
+/// Cells each patch needs along u and v, two numbers per patch. The two sides across from each other are cut alike, and so
+/// are the two patches at a side, so that neighbours meet at the same points: whole strips of patches share a number.
+priv fn cells_needed(list: [Patch], own: [f64]) -> Vec<u64> {
+    let up: Vec<u32> = [i.to_u32() for i in 0..own.len()]
+    let sides: Map<(u64, u64, u64, u64), u32> = Map.new()
+    for i in 0..list.len() {
+        let p = list[i]
+        for (a, b, along) in [(0u64, 12u64, 0u64), (3, 15, 0), (0, 3, 1), (12, 15, 1)] {
+            let (ax, ay) = ((p.x[a] + 0.0).to_bits(), (p.y[a] + 0.0).to_bits())
+            let (bx, by) = ((p.x[b] + 0.0).to_bits(), (p.y[b] + 0.0).to_bits())
+            if ax == bx && ay == by { continue }
+            let me = (2 * i + along).to_u32()
+            let key = if ax < bx || (ax == bx && ay < by) { (ax, ay, bx, by) } else { (bx, by, ax, ay) }
+            if sides.get_cloned(key) is .Some(o) {
+                let x = root(mut up, me)
+                let y = root(mut up, o)
+                up[x.to_u64()] = y
+            } else { sides.insert(key, me) }
+        }
+    }
+    let most: Vec<f64> = Vec.filled(own.len(), 1.0)
+    for i in 0..own.len() { let r = root(mut up, i.to_u32()).to_u64(); most[r] = std.f64.max(most[r], own[i]) }
+    [std.num.clamp(std.f64.ceil(most[root(mut up, i.to_u32()).to_u64()]).to_u64(), 1, MAX_CUTS) for i in 0..own.len()]
+}
+/// Vertices of all the patches when they are made of blocks of `c` by `c` cells.
+priv fn block_cost(need: [u64], c: u64) -> u64 {
+    let sum: u64 = 0
+    for i in 0..need.len() / 2 { sum += ((need[2 * i] + c - 1) / c) * ((need[2 * i + 1] + c - 1) / c) }
+    sum * (c + 1) * (c + 1)
 }
 
 priv fn patches(d: [u8], i: MeshInfo, decode: [f64], tol: f64) -> Mesh {
@@ -209,8 +247,9 @@ priv fn patches(d: [u8], i: MeshInfo, decode: [f64], tol: f64) -> Mesh {
     let n = i.comps.to_u64()
     let list: Vec<Patch> = []
     let points: u64 = if i.kind == 6 { 12 } else { 16 }
-    let curve = 0.0
-    let twist = 0.0
+    // What each patch would need on its own, along u and v.
+    let own: Vec<f64> = []
+    let fine = if tol > 0.0 { tol } else { 1.0e-3 }
     while list.len() < MAX_CELLS {
         let flag = read_bits(d, mut b, i.bits_flag) & 3
         if list.is_empty() { flag = 0 }
@@ -244,42 +283,66 @@ priv fn patches(d: [u8], i: MeshInfo, decode: [f64], tol: f64) -> Mesh {
             coons_inside(mut p.x)
             coons_inside(mut p.y)
         }
-        curve = std.f64.max(curve, std.f64.max(bend(p.x), bend(p.y)))
+        let twist = 0.0
         for k in 0..n {
             let span = std.f64.abs(s.step[2 + k]) * ((1u64 << i.bits_comp) - 1).to_f64()
             if span > 0.0 { twist = std.f64.max(twist, std.f64.abs((p.c[k] - p.c[n + k] + p.c[2 * n + k] - p.c[3 * n + k]).to_f64()) / span) }
         }
+        let nu = std.f64.sqrt(0.75 * std.f64.max(bend(p.x, true), bend(p.y, true)) / fine)
+        let nv = std.f64.sqrt(0.75 * std.f64.max(bend(p.x, false), bend(p.y, false)) / fine)
+        // Colors that change both ways at once show the shape of the cells: those are kept square.
+        if twist > 0.0 { nu = std.f64.max(std.f64.max(nu, nv), std.f64.sqrt(64.0 * twist)); nv = nu }
+        own.push(nu)
+        own.push(nv)
         list.push(move p)
     }
     let m = empty_mesh(i.comps)
     if list.is_empty() { return m }
-    // The same cuts for every patch, so that neighbours meet at the same points.
-    let want = std.f64.sqrt(0.75 * curve / (if tol > 0.0 { tol } else { 1.0e-3 }))
-    let cuts = std.f64.ceil(std.f64.max(want, std.f64.sqrt(64.0 * twist))).to_u64()
-    cuts = std.num.clamp(cuts, 1, MAX_CUTS)
-    while cuts > 1 && cuts * cuts * list.len() > MAX_CELLS { cuts -= 1 }
-    // Bernstein weights, exactly symmetric.
-    let w: Vec<[f64; 4]> = []
-    for k in 0..cuts + 1 {
-        let t = k.to_f64() / cuts.to_f64()
-        let r = (cuts - k).to_f64() / cuts.to_f64()
-        w.push([r * r * r, 3.0 * t * (r * r), 3.0 * r * (t * t), t * t * t])
+    let need = cells_needed(list, own)
+    // Every patch is made of blocks of the same size, the one that wastes the least.
+    let most: u64 = 1
+    for k in need { most = std.num.max(most, k) }
+    let c = most
+    for k in [1u64, 2, 3, 4, 6, 8, 12, 16] { if k < most && block_cost(need, k) < block_cost(need, c) { c = k } }
+    while block_cost(need, c) > 2 * MAX_CELLS && (most > 1 || c > 1) {
+        most = std.num.max(1, most * 4 / 5)
+        for i in 0..need.len() { need[i] = std.num.min(need[i], most) }
+        c = std.num.min(c, most)
     }
-    m.cols = (cuts + 1).to_u32()
+    // Bernstein weights, exactly symmetric, for each number of cells along a side.
+    let tables: Vec<Vec<[f64; 4]>> = [[] for _ in 0..MAX_CUTS + c + 1]
+    for i in 0..need.len() {
+        need[i] = (need[i] + c - 1) / c
+        let n1 = need[i] * c
+        if !tables[n1].is_empty() { continue }
+        for k in 0..n1 + 1 {
+            let t = k.to_f64() / n1.to_f64()
+            let r = (n1 - k).to_f64() / n1.to_f64()
+            tables[n1].push([r * r * r, 3.0 * t * (r * r), 3.0 * r * (t * t), t * t * t])
+        }
+    }
+    m.cols = (c + 1).to_u32()
     m.gap = m.cols
-    m.xy.reserve(list.len() * (cuts + 1) * (cuts + 1) * 2)
-    m.c.reserve(list.len() * (cuts + 1) * (cuts + 1) * n)
-    for p in list {
-        for v in 0..cuts + 1 {
-            for u in 0..cuts + 1 {
-                m.xy.push(tensor(p.x, w[u], w[v]).to_f32())
-                m.xy.push(tensor(p.y, w[u], w[v]).to_f32())
-                let a = (u.to_f64() / cuts.to_f64()).to_f32()
-                let e = (v.to_f64() / cuts.to_f64()).to_f32()
-                for k in 0..n {
-                    let low = p.c[k] + (p.c[3 * n + k] - p.c[k]) * a
-                    let top = p.c[n + k] + (p.c[2 * n + k] - p.c[n + k]) * a
-                    m.c.push(low + (top - low) * e)
+    let total = block_cost(need, 1) / 4 * (c + 1) * (c + 1)
+    m.xy.reserve(total * 2)
+    m.c.reserve(total * n)
+    for i in 0..list.len() {
+        let p = list[i]
+        let (nu, nv) = (need[2 * i] * c, need[2 * i + 1] * c)
+        for bv in 0..need[2 * i + 1] {
+            for bu in 0..need[2 * i] {
+                for v in bv * c..(bv + 1) * c + 1 {
+                    for u in bu * c..(bu + 1) * c + 1 {
+                        m.xy.push(tensor(p.x, tables[nu][u], tables[nv][v]).to_f32())
+                        m.xy.push(tensor(p.y, tables[nu][u], tables[nv][v]).to_f32())
+                        let a = (u.to_f64() / nu.to_f64()).to_f32()
+                        let e = (v.to_f64() / nv.to_f64()).to_f32()
+                        for k in 0..n {
+                            let low = p.c[k] + (p.c[3 * n + k] - p.c[k]) * a
+                            let top = p.c[n + k] + (p.c[2 * n + k] - p.c[n + k]) * a
+                            m.c.push(low + (top - low) * e)
+                        }
+                    }
                 }
             }
         }

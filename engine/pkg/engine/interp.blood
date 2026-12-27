@@ -82,7 +82,8 @@ pub struct Ctx {
     /// Decoded images: (image, reduction, stencil color) to a texture source.
     rasters: Map<(u64, u64, u64), u32>,
     /// Images with an exact picture, and the page pixels in all of those.
-    exact: Set<u64>,
+    exact: Map<u64, u32>,
+    kept: Again,
     exact_cells: u64 = 0,
     joining: Joining = Joining {},
     /// Form tiles still to be drawn, how many of them are inside one another, and the most so far in what is being read.
@@ -128,7 +129,7 @@ pub struct Ctx {
 }
 fn Ctx.new() -> Ctx {
     Ctx {
-        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), exact: Set.new(), ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), forms: Map.new(), tiles: Map.new(),
+        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), forms: Map.new(), tiles: Map.new(),
         faint: Map.new(), shades: Map.new(), keep: Keep.new(), base: geo.Mat.identity(), deadline: std.perf.now_ns() + MAX_NS,
     }
 }
@@ -652,14 +653,14 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     let h = std.num.clamp(image_int(mut d, o, "Height", "H", 0), 0, 1_000_000).to_u64()
     let id = ref_key(o)
     let tint: u64 = if stencil { (ink[0] * 255.0f32).to_u64() | ((ink[1] * 255.0f32).to_u64() << 8) | ((ink[2] * 255.0f32).to_u64() << 16) | (1u64 << 24) } else { 0 }
-    let key = (id, (block(w, dw) << 32) ^ block(h, dh), tint)
+    let key = (id, if w * h < STREAM_MIN { (block(w, dw) << 32) ^ block(h, dh) } else { (texels_for(w, dw) << 32) ^ texels_for(h, dh) ^ (1u64 << 63) }, tint)
     let at = if id == 0 { NONE } else { c.rasters.get_cloned(key) ?? NONE }
     let source = NONE
     if at == NONE { source = c.exact_image(mut d, res, o, data, m, box, ink, id) }
     if source == NONE {
         if at == NONE {
             let big: Option<Raster> = if data is .None { area_blocks(mut d, res, o, dw, dh, ink, stencil) } else { .None }
-            let done = if big is .Some(_) { move big } else { load_raster(mut d, res, o, if data is .Some(x) { x.clone() } else { image_data(mut d, o) }, dw, dh, ink) }
+            let done = if big is .Some(_) { move big } else { load_raster(mut d, res, o, move data, if id != 0 && c.kept.id == id { std.mem.replace(mut c.kept, Again {}) } else { Again {} }, dw, dh, ink) }
             let .Some(r) = move done else { return }
             c.book.sources.push(.Texture(Texture { w: r.w.to_u32(), h: r.h.to_u32(), px: std.mem.take(mut r.px), raw: std.mem.take(mut r.raw), tone: std.mem.take(mut r.tone), inv: geo.Mat.identity(), bilinear: r.smooth, real: r.real }))
             at = (c.book.sources.len() - 1).to_u32()

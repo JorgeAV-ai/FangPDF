@@ -108,3 +108,50 @@ test "bytes that become texels as they are read give what the texels would" {
         }
     }
 }
+
+test "rows turned into RGB add up like the RGB they become" {
+    let (w, h) = (40u64, 90u64)
+    // Each row comes three times, as in drawings.
+    let raw: Vec<u8> = []
+    let noise = area_noise(w * h)
+    for y in 0..h { for x in 0..w { raw.push(noise[y / 3 * w + x] % 4) } }
+    let table: Vec<u8> = [200, 10, 0, 7, 77, 177, 255, 255, 255, 0, 128, 3]
+    let rgb: Vec<u8> = []
+    for v in raw { for c in 0..3u64 { rgb.push(table[v.to_u64() * 3 + c]) } }
+    let space = color.Space.Indexed { base: Box.new(color.Space.Rgb), hival: 3, table: table.clone() }
+    let to = [0.0f64, 1.0, 0.0, 1.0, 0.0, 1.0]
+    // Many rows to each texel, and few.
+    for th in [11u64, 70] {
+        let .Some(g) = even_grid(w, h, 13, th) else { assert false; return }
+        provide { std.tasks.PoolTasks } {
+            let form: Form = .Other(Paints { space: space.clone(), comps: 1, bpc: 8, decode: [], invert: false, lut: space.lut8() })
+            let a = area_rows(Area.of(g, move form, 3), g, raw, w, 0).means(g, to)
+            let b = area_rows(Area.of(g, .Bytes, 3), g, rgb, w * 3, 0).means(g, to)
+            assert a.len() == 13 * th * 3
+            assert a == b
+        }
+    }
+}
+
+test "texels of a big image: three to four per pixel, and never more than it has" {
+    for px in [10.0f64, 333.3, 500.0, 1700.0] {
+        let n = texels_for(1_000_000, px).to_f64()
+        assert n >= 3.0 * px - 1.0 && n < 3.6 * px
+        assert texels_for(20, px) == 20
+    }
+}
+
+test "texels of one sample each are the same with opacity and without" {
+    let (w, h) = (37u64, 11u64)
+    provide { std.tasks.PoolTasks } {
+        for gray in [true, false] {
+            let p = Pixels { w: w, h: h, gray: gray, rgb: area_noise(w * h * (if gray { 1 } else { 3 })), alpha: [] }
+            let a: Vec<f32> = []
+            let b: Vec<f32> = []
+            assert reduce(p, 1, 1, mut a) == (w, h)
+            p.alpha = Vec.filled(w * h, 255u8)
+            assert reduce(p, 1, 1, mut b) == (w, h)
+            assert a == b
+        }
+    }
+}

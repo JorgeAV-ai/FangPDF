@@ -215,7 +215,7 @@ priv fn spread(mut sums: [i16], n: u64, left: i16, right: i16, shift: i16, mut t
 
 @inline(always)
 @overflow(wrap)
-priv fn ycc_px(y: u8, cb: u8, cr: u8) -> (u8, u8, u8) {
+fn ycc_px(y: u8, cb: u8, cr: u8) -> (u8, u8, u8) {
     let l = y.to_i32()
     let b = cb.to_i32() - 128
     let r = cr.to_i32() - 128
@@ -312,10 +312,22 @@ priv fn ycc_row(l: [u8], cb: [u8], cr: [u8], w: u64, mut dst: [u8]) {
 
 /// YCCK is CMY as inverted YCC, with K untouched.
 @overflow(wrap)
-priv fn ycck_row(l: [u8], cb: [u8], cr: [u8], k: [u8], w: u64, mut dst: [u8]) {
-    for x in 0..w {
+fn ycck_row(l: [u8], cb: [u8], cr: [u8], k: [u8], w: u64, mut dst: [u8]) {
+    let x: u64 = 0
+    let ones = std.simd.i32x8.splat(0xff_ffff)
+    // `wide8` reads eight bytes past the ones it uses.
+    while x + 16 <= w {
+        let v = ycc8(l, cb, cr, x)
+        let px = (v[0] | (v[1] << std.simd.i32x8.splat(8)) | (v[2] << std.simd.i32x8.splat(16))) ^ ones
+        let (p, q) = bytes_of(px | (wide8(k, x) << std.simd.i32x8.splat(24)))
+        p.store(mut dst, x * 4)
+        q.store(mut dst, x * 4 + 16)
+        x += 8
+    }
+    while x < w {
         let (r, g, b) = ycc_px(l[x], cb[x], cr[x])
         dst[x * 4] = 255 - r; dst[x * 4 + 1] = 255 - g; dst[x * 4 + 2] = 255 - b; dst[x * 4 + 3] = k[x]
+        x += 1
     }
 }
 

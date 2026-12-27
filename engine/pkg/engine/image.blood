@@ -67,6 +67,20 @@ fn reduce(p: Pixels, fx: u64, fy: u64, mut out: Vec<f32>) -> (u64, u64) needs { 
     let tw = std.num.max(1, p.w / fx)
     let th = std.num.max(1, p.h / fy)
     out = Vec.filled(tw * th * 4, 0.0f32)
+    if tw == p.w && th == p.h && p.alpha.is_empty() {
+        // One sample each: the same numbers as below.
+        let q = 1.0f32 / 255.0f32
+        let tone: Vec<f32> = [(i * 255).to_f32() * q / 255.0f32 for i in 0..256u64]
+        let k: u64 = if p.gray { 1 } else { 3 }
+        std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw * 4) { ty, mut row =>
+            let line = p.rgb[ty * tw * k..(ty + 1) * tw * k]
+            for tx in 0..tw {
+                for c in 0..3u64 { row[tx * 4 + c] = tone[line[if k == 1 { tx } else { tx * 3 + c }].to_u64()] }
+                row[tx * 4 + 3] = 255.0f32 * q
+            }
+        }
+        return (tw, th)
+    }
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw * 4) { ty, mut row =>
         let y0 = ty * p.h / th
         let y1 = (ty + 1) * p.h / th
@@ -100,6 +114,13 @@ fn reduce(p: Pixels, fx: u64, fy: u64, mut out: Vec<f32>) -> (u64, u64) needs { 
 /// Decoded samples of an image dictionary's data, before color conversion. `rw` x `rh`: the size of the whole image in these
 /// samples, which is not a whole number when the decoder left out detail and the last ones are only partly there.
 struct Samples { w: u64, h: u64, comps: u64, bpc: u64, data: Vec<u8>, space: Option<color.Space>, alpha: Vec<u8>, rw: f64, rh: f64 }
+/// The samples of the last image that was decoded twice, `spare` to a texel, for when it is drawn again.
+struct Again { id: u64 = 0, spare: u64 = 0, s: Option<Samples> = .None }
+/// Those samples if there are any, or else freshly decoded ones.
+fn Again.take_or(mut k: Again, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Decoded>, mask: bool, spare: u64) -> Option<Samples> needs { std.tasks.Tasks } {
+    if k.spare == spare { if std.mem.replace(mut k.s, .None) is .Some(s) { return .Some(move s) } }
+    samples(mut d, res, o, match move src { .Some(x) => move x, .None => image_data(mut d, o) }, mask, spare)
+}
 /// `n` samples taken `part` to one make `got`: how many is that really?
 fn real_size(n: u64, part: u64, got: u64) -> f64 { if (n + part - 1) / part == got { n.to_f64() / part.to_f64() } else { got.to_f64() } }
 
@@ -319,12 +340,12 @@ fn combine(move px: Vec<f32>, w: u64, h: u64, a: [f32], aw: u64, ah: u64, mut si
 /// Texels of an image and where its corner texel sits. The matrix is worked out for each use.
 struct Raster { w: u64, h: u64, px: Vec<f32>, raw: Vec<u8> = [], tone: Vec<f32> = [], smooth: bool, ratio: f64, real: [f64; 2] = [0.0, 0.0] }
 
-/// Decodes image `o` for drawing at about `dw` x `dh` pixels. Stencils take their color from `ink`.
-fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, dw: f64, dh: f64, ink: [f32; 3]) -> Option<Raster> needs { std.tasks.Tasks } {
+/// Decodes image `o`, unless `kept` has it, for drawing at about `dw` x `dh` pixels. Stencils take their color from `ink`.
+fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Decoded>, move kept: Again, dw: f64, dh: f64, ink: [f32; 3]) -> Option<Raster> needs { std.tasks.Tasks } {
     let sv = image_key(mut d, o, "ImageMask", "IM")
     let stencil = sv is .Bool(true)
     let spare = std.num.min(block(std.num.max(0, image_int(mut d, o, "Width", "W", 0)).to_u64(), dw), block(std.num.max(0, image_int(mut d, o, "Height", "H", 0)).to_u64(), dh))
-    let .Some(s) = samples(mut d, res, o, move src, stencil, spare) else { return .None }
+    let .Some(s) = kept.take_or(mut d, res, o, move src, stencil, spare) else { return .None }
     let w = s.w
     let h = s.h
     let part = [s.rw / w.to_f64(), s.rh / h.to_f64()]
