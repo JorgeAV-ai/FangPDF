@@ -202,6 +202,8 @@ priv fn parse_cff(d: [u8], start: u64, len: u64, scale: f64) -> Cff {
         }
         if !c.fds.is_empty() { return c }
     }
+    // Cut short before its end: which bytes are missing is anyone's guess, and so are the outlines.
+    if start + top.private + top.private_len > end { return Cff { end } }
     c.fds.push(read_private(d, start, end, top, .None, scale))
     c
 }
@@ -222,7 +224,7 @@ priv fn read_private(d: [u8], start: u64, end: u64, f: Dict, outer: Option<Xform
                 r.m = xform_then(m, o)
                 // Both already scale to ems: one of them is redundant.
                 let k = std.f64.max(std.f64.abs(m.d), std.f64.abs(o.d))
-                if k < 0.5 && k > 0.0 { let u = 1.0 / k; r.m = xform_then(r.m, Xform { a: u, b: 0.0, c: 0.0, d: u, e: 0.0, f: 0.0 }) }
+                if k < 0.1 && k > 0.0 { let u = 1.0 / k; r.m = xform_then(r.m, Xform { a: u, b: 0.0, c: 0.0, d: u, e: 0.0, f: 0.0 }) }
             }
         }
         .None => if outer is .Some(o) { r.m = o },

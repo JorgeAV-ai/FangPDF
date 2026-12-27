@@ -53,6 +53,9 @@ priv fn scan_file(mut d: Doc) {
         at = p + 3
         let (off, num) = head_before(d.data, p)
         if num == 0 { continue }
+        // Right after a control character, the number has lost digits: it does not take the place of an object.
+        let hurt = off > 0 && d.data[off - 1] < 32 && !is_ws(d.data[off - 1])
+        if hurt && sparse_get(d.scan.locs, num) != 0 { continue }
         sparse_put(mut d.scan.locs, num, pack_file(off))
         d.scan.count += 1
         let m = mark(d.ar)
@@ -86,6 +89,17 @@ priv fn scan_file(mut d: Doc) {
         if v is .Dict(_) { d.scan.trailers.push(v) }
     }
     scan_packs(mut d)
+}
+
+/// Is there an object from `from` on?
+priv fn has_object(s: [u8], from: u64) -> bool {
+    let at = from
+    loop {
+        let p = std.bytes.find(s, at, s.len(), b"obj")
+        if p >= s.len() { return false }
+        if head_before(s, p).1 != 0 { return true }
+        at = p + 3
+    }
 }
 
 /// The start and number of the `N G` just before the `obj` at `p`; number 0 when it is something else.

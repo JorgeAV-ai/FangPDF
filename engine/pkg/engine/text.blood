@@ -28,6 +28,8 @@ struct Font {
     cid_v: Map<u32, [f64; 3]>,
     ordering: str = "",
     procs: Vec<cos.Obj> = [],
+    /// Per code, see `Ctx.drawn_glyph`.
+    drawn: Vec<u32> = [],
     matrix: geo.Mat = geo.Mat { a: 0.001, d: 0.001 },
     resources: cos.Obj = .Null,
     outlines: Map<u32, u32>,

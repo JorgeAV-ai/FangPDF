@@ -1,0 +1,241 @@
+{
+ "engine": [
+  "d59e1561210d9e07"
+ ],
+ "documents": 3792,
+ "not_tried": 1,
+ "copies": 314,
+ "pages": 6573,
+ "judged_for_both": 4564,
+ "fastpdf": {
+  "ends": {
+   "ok": 3448,
+   "error": 29
+  },
+  "pages": {
+   "good": 5847,
+   "unjudged": 646,
+   "wrong": 75,
+   "missing": 4,
+   "blank": 1
+  },
+  "good_of_judged_for_both": 4555,
+  "gcycles": 497,
+  "median_gcycles": 0.059,
+  "most_mb": 3182
+ },
+ "pdfium": {
+  "ends": {
+   "ok": 3428,
+   "error": 49
+  },
+  "pages": {
+   "good": 4542,
+   "unjudged": 2009,
+   "wrong": 17,
+   "missing": 5
+  },
+  "good_of_judged_for_both": 4542,
+  "gcycles": 1530,
+  "median_gcycles": 0.393,
+  "most_mb": 621
+ },
+ "maybe_incomplete": {},
+ "failures": {
+  "PDFBOX__PDFBOX-3717-0": {
+   "10": "wrong"
+  },
+  "PDFBOX__PDFBOX-4245-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-1810-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-2377-8": {
+   "1": "wrong",
+   "2": "wrong"
+  },
+  "PDFBOX__PDFBOX-1810-1": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-2292-0": {
+   "1": "wrong",
+   "2": "wrong",
+   "12": "wrong",
+   "24": "wrong"
+  },
+  "PDFBOX__PDFBOX-479-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-2053-0": {
+   "4": "wrong"
+  },
+  "PDFBOX__PDFBOX-3579-4": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-2320-1": {
+   "1": "wrong",
+   "2": "wrong",
+   "5": "wrong",
+   "9": "wrong"
+  },
+  "PDFBOX__PDFBOX-142-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-783-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-1810-2": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3951-0": {
+   "72": "wrong"
+  },
+  "PDFBOX__PDFBOX-4339-0": {},
+  "PDFBOX__PDFBOX-1432-0": {
+   "2": "wrong",
+   "21": "wrong",
+   "41": "wrong"
+  },
+  "PDFBOX__PDFBOX-4193-1": {
+   "2": "missing",
+   "10": "missing"
+  },
+  "PDFBOX__PDFBOX-2243-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3246-0": {
+   "1": "wrong",
+   "2": "wrong"
+  },
+  "PDFBOX__PDFBOX-1904-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3934-0": {
+   "2": "missing"
+  },
+  "PDFBOX__PDFBOX-457-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3894-0": {},
+  "PDFBOX__PDFBOX-1020-0.7z-6": {
+   "1": "wrong",
+   "2": "wrong",
+   "3": "wrong"
+  },
+  "PDFBOX__PDFBOX-4836-2": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-4172-4": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-2004-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3579-0": {
+   "2": "wrong",
+   "8": "wrong"
+  },
+  "PDFBOX__PDFBOX-4326-1": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3787-0": {
+   "1": "wrong",
+   "2": "wrong",
+   "32": "wrong",
+   "64": "wrong"
+  },
+  "PDFBOX__PDFBOX-2363-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-1810-8": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-2699-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-1299-1": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3407-0": {
+   "1": "blank"
+  },
+  "PDFBOX__PDFBOX-3934-1": {
+   "1": "wrong",
+   "2": "wrong",
+   "7": "wrong",
+   "13": "missing"
+  },
+  "PDFBOX__PDFBOX-3652-0": {
+   "2": "wrong"
+  },
+  "PDFBOX__PDFBOX-3784-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3932-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-2377-5": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-1776-0": {
+   "1": "wrong",
+   "2": "wrong",
+   "28": "wrong",
+   "55": "wrong"
+  },
+  "PDFBOX__PDFBOX-3870-0": {},
+  "PDFBOX__PDFBOX-3353-4.zip-3": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-4172-3": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3579-3": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3798-0": {
+   "3": "wrong",
+   "5": "wrong"
+  },
+  "PDFBOX__PDFBOX-783-1": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-4604-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-4172-1": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-2377-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-1074-0": {
+   "42": "wrong"
+  },
+  "PDFBOX__PDFBOX-3615-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3950-1": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3641-1": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-492-1.jar-8": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-4795-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-1260-0": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-4172-2": {
+   "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-4836-0": {
+   "1": "wrong"
+  }
+ }
+}

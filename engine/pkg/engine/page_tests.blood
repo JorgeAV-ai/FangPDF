@@ -434,3 +434,22 @@ test "default color spaces take the place of the device ones, and not in soft ma
         assert at(v, 90, 10) == [0u8, 255, 128]
     }
 }
+
+/// Four letters `a` of a Type 3 font whose glyph is `g`.
+fn letters(g: str) -> Vec<u8> needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    shot("", "/Font<</T 10 0 R>>", "0 0 1 rg BT /T 23 Tf 5 40 Td (aa) Tj 40 Tf 3 3 Td (aa) Tj ET", "10 0 obj<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/FirstChar 97/LastChar 97/Widths[1]/Encoding<</Differences[97/a]>>/CharProcs<</a 11 0 R>>>>endobj\n11 0 obj<</Length ${g.len()}>>stream\n$g\nendstream endobj\n")
+}
+test "Type 3 glyphs read once look like those read every time" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        for g in [".1 .1 m .9 .1 l .9 .5 .5 .9 .1 .9 c h .3 .3 .2 .2 re f", ".1 .1 m .9 .1 l .9 .5 .5 .9 v h .3 .3 .2 .2 re f*", "q .8 0 0 .7 .1 .1 cm 0 0 m 1 0 l .5 .8 1 1 y f Q",
+            "q 1 0 0 1 0 0 cm BI /W 8 /H 3 /BPC 1 /IM true /F /AHx ID 7E187E> EI Q", "q 1 0 0 1 0 0 cm BI /W 8 /H 3 /BPC 1 /IM true /D[1 0] /F /AHx ID 7E7E18> EI Q"] {
+            // Setting the width of lines is one thing too many.
+            let a = letters("1 0 0 0 1 1 d1 $g")
+            let b = letters("1 0 0 0 1 1 d1 1 w $g")
+            let most: i32 = 0
+            for i in 0..a.len() { most = std.num.max(most, std.num.max(a[i], b[i]).to_i32() - std.num.min(a[i], b[i]).to_i32()) }
+            assert a.len() == 30000 && most <= 8
+            assert a.len() == b.len() && at(a, 1, 1) == [255u8, 255, 255]
+        }
+    }
+}

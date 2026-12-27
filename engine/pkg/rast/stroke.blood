@@ -45,6 +45,7 @@ pub fn stroke_ink(p: geo.Path, s: Stroke, m: geo.Mat, tol: f64, min_px: f64, vie
     }
     t.path(p, m, dash)
     k.edges = t.sink.finish()
+    k.edges.slim()
     if k.alpha <= 0.0 { k.edges = Edges.new() }
     k
 }

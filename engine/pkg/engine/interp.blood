@@ -68,6 +68,8 @@ pub struct Ctx {
     cells: Map<(u64, u64, u64), u32>,
     softened: Map<(u32, u64), u32>,
     cell_px: u64 = 0,
+    /// The source of the last shape filled with a cell.
+    last_cell: u32 = NONE,
     /// Textures of nested groups, which forms hold them, and whether one is being drawn.
     groups: Map<(u64, u64, u32), u32>,
     mixes: Map<u64, u32>,
@@ -269,7 +271,7 @@ fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Ite
         ready_shade(mut g, inv, m)
         // Those that depend on the area painted stay apart.
         if key.0 != 0 && !(g.geometry is .Plane { .. }) { c.filled.insert(key, (c.book.sources.len().to_u32(), k)) }
-        c.book.sources.push(.Shade(ShadeUse { shading: move g, inv: inv, fwd: m }))
+        c.book.sources.push(.Shade(Box.new(ShadeUse { shading: move g, inv: inv, fwd: m })))
         c.push(Item { source: (c.book.sources.len() - 1).to_u32(), alpha: alpha * k, ..it })
         return
     }
@@ -915,6 +917,18 @@ fn Ctx.show(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut s: State, mut t: TextS
             if proc is .Stream(_) && depth < MAX_DEPTH && s.mode != 3 && !c.within.contains(id) {
                 let q = s
                 q.ctm = fm.then(trm)
+                let k = c.drawn_glyph(mut d, fi, code, proc)
+                if k != MISSING {
+                    let p = (k / 2).to_u64()
+                    if !c.fonts[fi].paths[p].is_empty() {
+                        let b = c.fonts[fi].bounds(p, q.ctm).cover()
+                        c.paint_shape(mut d, res, q, Pending { at: 0, path: geo.Path.new(), font: fi.to_u32(), glyph: p.to_u32(), m: q.ctm, view: roomy(q.clip_box) }, b, k % 2 == 1, q.fill, q.fill_alpha, depth)
+                    }
+                    let (x, _) = fm.vec(w, 0.0)
+                    let extra = s.char_space + if code == 32 { s.word_space } else { 0.0 }
+                    t.tm = geo.Mat.translate((x * s.size + extra) * s.scale, 0.0).then(t.tm)
+                    continue
+                }
                 let own = c.fonts[fi].resources
                 let st = read(mut d, proc, 67_108_864)
                 let locked = c.locked
@@ -1373,7 +1387,7 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
                 if f.s.ctm.invert() is .Some(inv) {
                     if c.shading(mut d, res, o, inv, f.s.ctm) is .Some(g) {
                         g.background = .None
-                        c.book.sources.push(.Shade(ShadeUse { shading: move g, inv: inv, fwd: f.s.ctm }))
+                        c.book.sources.push(.Shade(Box.new(ShadeUse { shading: move g, inv: inv, fwd: f.s.ctm })))
                         at = (c.book.sources.len() - 1).to_u32()
                         if id != 0 { c.shades.insert(id, (at, f.s.ctm)) }
                     }
@@ -1455,6 +1469,14 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
 fn Ctx.inline_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], at: u64, s: State, depth: u32) -> u64 needs { std.tasks.Tasks, std.sys.Fs } {
     let (o, p) = d.parse_image_dict(src, at)
     if !is_dict(o) { return std.num.max(p, at) }
+    let (begin, end, after) = inline_span(mut d, res, src, p, o)
+    let q = d.decode_with(o, src[begin..end], MAX_STREAM)
+    c.image(mut d, res, o, .Some(move q), s, depth)
+    after
+}
+
+/// Where the data of an inline image begins and ends, and where the content goes on. `p` is past its dictionary `o`.
+fn inline_span(mut d: cos.Doc, res: cos.Obj, src: [u8], p: u64, o: cos.Obj) -> (u64, u64, u64) needs { std.tasks.Tasks } {
     let i = p
     if i < src.len() && CLASS[src[i].to_u64()] == 1 { if src[i] == 13 && i + 1 < src.len() && src[i + 1] == 10 { i += 1 }; i += 1 }
     let begin = i
@@ -1481,7 +1503,5 @@ fn Ctx.inline_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], at: u64
         }
         i += 1
     }
-    let q = d.decode_with(o, src[begin..end], MAX_STREAM)
-    c.image(mut d, res, o, .Some(move q), s, depth)
-    after
+    (begin, end, after)
 }

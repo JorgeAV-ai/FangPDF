@@ -198,7 +198,8 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
             .Web(v) => web_rows(v, it.rgb, b, mut rows),
             .Frieze(g) => frieze_rows(g, b, mut rows),
             .Stamps(v) => stamp_rows(v, it.rgb, b, mut rows),
-            .Shade(s) => {
+            .Shade(q) => {
+                let s = q.view()
                 let again = book.again.contains(it.source)
                 if again && wk.kept.source == it.source && wk.kept.box == b { rows.clear(); rows.append_copy(wk.kept.px) } else {
                     s.shading.paint(s.inv, s.fwd, b, mut rows)

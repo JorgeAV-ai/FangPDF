@@ -127,19 +127,19 @@ fn ready_shadings(mut b: Book) needs { std.tasks.Tasks, color.Jit } {
     // Tables of colors take long to fill and do not depend on each other.
     let bare: Vec<u64> = []
     for k in 0..boxes.len() {
-        if !boxes[k].is_empty() && b.sources[k] is .Shade(u) { if !u.shading.is_ready(u.fwd, boxes[k]) { bare.push(k) } }
+        if !boxes[k].is_empty() && b.sources[k] is .Shade(u) { if !u.view().shading.is_ready(u.view().fwd, boxes[k]) { bare.push(k) } }
     }
-    let ramps: Vec<Option<color.Ramp>> = std.tasks.par_map_dynamic(bare, 1) { k => if b.sources[k] is .Shade(u) { u.shading.make_ramp() } else { .None } }
+    let ramps: Vec<Option<color.Ramp>> = std.tasks.par_map_dynamic(bare, 1) { k => if b.sources[k] is .Shade(u) { u.view().shading.make_ramp() } else { .None } }
     let next: u64 = 0
     let ahead: u64 = 0
     for k in 0..boxes.len() {
         if boxes[k].is_empty() { continue }
         let ramp: Option<color.Ramp> = .None
         if next < bare.len() && bare[next] == k { ramp = std.mem.take(mut ramps[next]); next += 1 }
-        if b.sources[k] is .Shade(u) { ahead += u.shading.pixels_ahead(u.fwd, boxes[k]); if ahead > MOST_AHEAD { continue } }
+        if b.sources[k] is .Shade(u) { ahead += u.view().shading.pixels_ahead(u.view().fwd, boxes[k]); if ahead > MOST_AHEAD { continue } }
         if b.sources[k] is .Shade(_) {
             let s = std.mem.replace(mut b.sources[k], Source.Tile(TileUse { texture: 0, inv: geo.Mat.identity(), taps: 1 }))
-            b.sources[k] = match move s { .Shade(u) => { u.shading.prepare_with(move ramp, u.inv, u.fwd, boxes[k]); .Shade(move u) }, x => x }
+            b.sources[k] = match move s { .Shade(q) => { let h = move q; let u = h.take(); u.shading.prepare_with(move ramp, u.inv, u.fwd, boxes[k]); .Shade(Box.new(move u)) }, x => x }
         }
     }
 }

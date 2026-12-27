@@ -177,6 +177,13 @@ priv fn find_eol(input: [u8], bit: u64) -> u64 {
     0
 }
 
+/// Notes a change of colour. Two in the same place are none, and codes of the row below do not count them.
+@inline
+priv fn change(mut row: Vec<u32>, at: u32) {
+    let n = row.len()
+    if n > 0 && row[n - 1] == at { row.truncate(n - 1) } else { row.push(at) }
+}
+
 /// Appends sentinels, so that looking past the last change always finds the width.
 priv fn pad_row(mut r: FaxReader) {
     for _ in 0..4u64 { r.row.push(r.width) }
@@ -218,7 +225,7 @@ priv fn row_1d(input: [u8], mut r: FaxReader) -> Row {
             return .Damaged
         }
         at += run
-        r.row.push(at.to_u32())
+        change(mut r.row, at.to_u32())
         black = !black
     }
     r.bit = bit
@@ -259,9 +266,9 @@ priv fn row_2d(input: [u8], mut r: FaxReader) -> Row {
                 how = .Damaged
                 break
             }
-            r.row.push((at + first).to_u32())
+            change(mut r.row, (at + first).to_u32())
             at += first + second
-            r.row.push(at.to_u32())
+            change(mut r.row, at.to_u32())
             begun = true
             continue
         } else if (w >> 60) == 1 {
@@ -296,7 +303,7 @@ priv fn row_2d(input: [u8], mut r: FaxReader) -> Row {
             to = if left { b1 - step } else { b1 + step }
             if to > width { to = width }
         }
-        r.row.push(to.to_u32())
+        change(mut r.row, to.to_u32())
         at = to
         begun = true
         black = !black

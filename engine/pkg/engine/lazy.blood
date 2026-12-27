@@ -78,10 +78,12 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks } {
             to += 1
         }
         let part = todo.view_of()[from..to]
+        // A page with letters like these does not have thousands: they are the dots of a picture.
+        let crowd = part.len() >= EARLY / 2
         let done = std.tasks.par_map_dynamic(part, std.num.clamp(part.len() / 256, 1, 64)) { q =>
             // Late: what is not ready stays empty.
             if std.perf.now_ns() > deadline { return Flat { edges: rast.Edges { lines: [], box: geo.IRect {} }, alpha: 1.0 } }
-            if q.font == NONE { flat_ink(q.path, q, wide) } else { flat_ink(fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }
+            if q.font == NONE { flat_ink(q.path, q, wide) } else { let f = flat_ink(fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide); if crowd { f.edges.slim() }; f }
         }
         let i = from
         for e in move done { c.edge_bytes += e.edges.lines.len() * 4; c.place(todo[i].at, move e); todo[i].path = geo.Path.new(); i += 1 }
@@ -100,8 +102,19 @@ const EARLY: u64 = 1 << 16
 /// be, what the wide pens may cost, or which clips follow one another (chain.blood).
 fn Ctx.settle_early(mut c: Ctx) needs { std.tasks.Tasks } {
     if c.pending.len() < EARLY || c.pending.len() % EARLY != 0 || c.book.clips.len() * 64 > c.pending.len() || wide_ops(c.pending) > 0 { return }
-    for q in c.pending { if q.pen is .Some(k) { if !k.dash.is_empty() { return } } }
+    // Those with dashes keep waiting.
+    let later: Vec<Pending> = []
+    let now: Vec<Pending> = []
+    let all = std.mem.take(mut c.pending)
+    for q in move all {
+        let dashed = if q.pen is .Some(k) { !k.dash.is_empty() } else { false }
+        if dashed { later.push(move q) } else { now.push(move q) }
+    }
+    if now.len() * 4 < EARLY { for q in move now { later.push(move q) }; c.pending = move later; return }
+    c.pending = move now
     c.settle()
+    // Late or out of room: what is left will not be drawn either.
+    c.pending = move later
 }
 
 /// Notes a shape down; answers its index. The box is only an upper bound until [[Ctx.settle]].

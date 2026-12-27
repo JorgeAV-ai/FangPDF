@@ -1,0 +1,147 @@
+/// Type 3 fonts: glyphs that are one shape in the color of the text become outlines, read once for the whole page.
+namespace engine
+
+/// Longer descriptions are read every time, like any other content.
+const DRAWN_MOST: u64 = 65_536
+/// Bitmaps with more pixels, or outlines with more rectangles, are left as images: scanned letters take less that way.
+const BITMAP_MOST: u64 = 1024
+const BITMAP_RECTS: u64 = 24
+/// In `Font.drawn`: looked at, and it is not. Zero is not looked at yet.
+const NOT_DRAWN: u32 = 1
+
+/// What the glyph with this code is among the outlines of the font: twice its index, plus one if the even-odd rule fills it.
+/// MISSING when it is more than one shape.
+fn Ctx.drawn_glyph(mut c: Ctx, mut d: cos.Doc, fi: u64, code: u32, proc: cos.Obj) -> u32 needs { std.tasks.Tasks, std.sys.Fs } {
+    let k = code.to_u64()
+    if c.fonts[fi].drawn.is_empty() { c.fonts[fi].drawn = Vec.filled(256, 0u32) }
+    let was = c.fonts[fi].drawn[k]
+    if was != 0 { return if was == NOT_DRAWN { MISSING } else { was - 2 } }
+    c.fonts[fi].drawn[k] = NOT_DRAWN
+    let st = read(mut d, proc, DRAWN_MOST)
+    if st.data.len() >= DRAWN_MOST { return MISSING }
+    let .Some((p, eo)) = outline_of(mut d, st.data) else { return MISSING }
+    c.fonts[fi].boxes.push(p.bounds(geo.Mat.identity()) ?? geo.Rect {})
+    c.fonts[fi].paths.push(move p)
+    let v = (c.fonts[fi].paths.len() - 1).to_u32() * 2 + if eo { 1u32 } else { 0 }
+    c.fonts[fi].drawn[k] = v + 2
+    v
+}
+
+/// The shape that a glyph description fills, in glyph space, and whether by the even-odd rule. Nothing if it does not begin
+/// with `d1`, or does anything besides moving the axes and filling one path or one small bitmap.
+fn outline_of(mut d: cos.Doc, s: [u8]) -> Option<(geo.Path, bool)> needs { std.tasks.Tasks } {
+    let path = geo.Path.new()
+    let m = geo.Mat.identity()
+    let saved: Vec<geo.Mat> = []
+    let v: Vec<f64> = []
+    let cur = [0.0f64, 0.0]
+    let start = [0.0f64, 0.0]
+    let begun = false
+    let done = false
+    let eo = false
+    let at: u64 = 0
+    while at < s.len() {
+        let b = s[at]
+        if CLASS[b.to_u64()] == 1 { at += 1; continue }
+        if (b >= '0' && b <= '9') || b == '-' || b == '+' || b == '.' {
+            if v.len() >= 8 { return .None }
+            let was = at
+            v.push(number(s, mut at))
+            if at == was { return .None }
+            continue
+        }
+        let from = at
+        while at < s.len() && (CLASS[s[at].to_u64()] & 3) == 0 { at += 1 }
+        let w = s[from..at]
+        if w.is_empty() { return .None }
+        let n = v.len()
+        if std.bytes.eq(w, b"d1") {
+            if begun || n != 6 { return .None }
+            begun = true
+        } else if !begun { return .None }
+        else if std.bytes.eq(w, b"q") { if saved.len() > 16 || !path.is_empty() && !done { return .None }; saved.push(m) }
+        else if std.bytes.eq(w, b"Q") { if !path.is_empty() && !done { return .None }; if saved.try_pop() is .Some(o) { m = o } }
+        else if done { return .None }
+        else if std.bytes.eq(w, b"cm") {
+            if n != 6 || !path.is_empty() { return .None }
+            m = geo.Mat { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }.then(m)
+        }
+        else if std.bytes.eq(w, b"m") { if n != 2 { return .None }; cur = [v[0], v[1]]; start = cur; path.move_to(v[0], v[1]) }
+        else if std.bytes.eq(w, b"re") { if n != 4 { return .None }; path.rect(v[0], v[1], v[2], v[3]); cur = [v[0], v[1]]; start = cur }
+        else if std.bytes.eq(w, b"BI") {
+            if n != 0 || !path.is_empty() { return .None }
+            if !bitmap_path(mut d, s, mut at, mut path) { return .None }
+            done = true
+        }
+        else if path.is_empty() { return .None }
+        else if std.bytes.eq(w, b"l") { if n != 2 { return .None }; cur = [v[0], v[1]]; path.line_to(v[0], v[1]) }
+        else if std.bytes.eq(w, b"c") { if n != 6 { return .None }; path.cubic_to(v[0], v[1], v[2], v[3], v[4], v[5]); cur = [v[4], v[5]] }
+        else if std.bytes.eq(w, b"v") { if n != 4 { return .None }; path.cubic_to(cur[0], cur[1], v[0], v[1], v[2], v[3]); cur = [v[2], v[3]] }
+        else if std.bytes.eq(w, b"y") { if n != 4 { return .None }; path.cubic_to(v[0], v[1], v[2], v[3], v[2], v[3]); cur = [v[2], v[3]] }
+        else if std.bytes.eq(w, b"h") { path.close(); cur = start }
+        else if std.bytes.eq(w, b"f") || std.bytes.eq(w, b"F") { done = true }
+        else if std.bytes.eq(w, b"f*") { done = true; eo = true }
+        else { return .None }
+        if done && !path.is_empty() {
+            // Only once: the axes may move back later.
+            if !(m == geo.Mat.identity()) {
+                let i: u64 = 0
+                while i + 1 < path.pts.len() { let (x, y) = m.apply(path.pts[i], path.pts[i + 1]); path.pts[i] = x; path.pts[i + 1] = y; i += 2 }
+                m = geo.Mat.identity()
+            }
+        }
+        v.clear()
+    }
+    if !begun || (!done && !path.is_empty()) { return .None }
+    .Some((move path, eo))
+}
+
+/// Adds the painted pixels of the inline stencil at `at` as rectangles of the unit square, joining equal ones of rows in a row.
+fn bitmap_path(mut d: cos.Doc, s: [u8], mut at: u64, mut path: geo.Path) -> bool needs { std.tasks.Tasks } {
+    let (o, p) = d.parse_image_dict(s, at)
+    if !is_dict(o) || !is_stencil(mut d, o) { return false }
+    let smooth = image_key(mut d, o, "Interpolate", "I")
+    if smooth is .Bool(true) { return false }
+    let w = image_int(mut d, o, "Width", "W", 0)
+    let h = image_int(mut d, o, "Height", "H", 0)
+    if w <= 0 || h <= 0 || w > 65_536 || h > 65_536 || w * h > BITMAP_MOST.to_i64() { return false }
+    let (begin, end, after) = inline_span(mut d, .Null, s, p, o)
+    let q = d.decode_with(o, s[begin..end], BITMAP_MOST)
+    at = after
+    let .Some(got) = samples(mut d, .Null, o, move q, true, 1) else { return false }
+    let nw = got.w
+    let nh = got.h
+    if nw != w.to_u64() || nh != h.to_u64() { return false }
+    let v = to_plane(mut d, o, move got, true)
+    if v.len() < nw * nh { return false }
+    // Runs of the row above with the row where each began, and those of this one.
+    let open: Vec<(u64, u64, u64)> = []
+    let made: u64 = 0
+    for y in 0..nh + 1 {
+        let row: Vec<(u64, u64, u64)> = []
+        let k: u64 = 0
+        if y < nh {
+            let x: u64 = 0
+            while x < nw {
+                if v[y * nw + x] == 0 { x += 1; continue }
+                let a = x
+                while x < nw && v[y * nw + x] != 0 { x += 1 }
+                while k < open.len() && open[k].0 < a { k += 1 }
+                let same = k < open.len() && open[k].0 == a && open[k].1 == x
+                row.push((a, x, if same { open[k].2 } else { y }))
+            }
+        }
+        k = 0
+        for r in open {
+            while k < row.len() && row[k].0 < r.0 { k += 1 }
+            if k < row.len() && row[k] == r { continue }
+            let x0 = r.0.to_f64() / nw.to_f64()
+            let y0 = 1.0 - y.to_f64() / nh.to_f64()
+            path.rect(x0, y0, (r.1 - r.0).to_f64() / nw.to_f64(), (y - r.2).to_f64() / nh.to_f64())
+            made += 1
+            if made > BITMAP_RECTS { return false }
+        }
+        open = move row
+    }
+    true
+}

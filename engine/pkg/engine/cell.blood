@@ -257,8 +257,13 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
         k = (c.book.sources.len() - 1).to_u32()
         c.softened.insert(soft, k)
     }
-    c.book.sources.push(.Cell(TileUse { texture: k, inv: texels.then(geo.Mat.translate(-p.0, -p.1)), taps: 1, tint: tint }))
-    c.push(Item { source: (c.book.sources.len() - 1).to_u32(), ..it })
+    let use = TileUse { texture: k, inv: texels.then(geo.Mat.translate(-p.0, -p.1)), taps: 1, tint: tint }
+    // One pattern may fill a million shapes, one after another.
+    let last = c.last_cell.to_u64()
+    if last < c.book.sources.len() { if c.book.sources[last] is .Cell(u) && u.texture == use.texture && u.inv == use.inv && u.tint == use.tint { c.push(Item { source: c.last_cell, ..it }); return } }
+    c.book.sources.push(.Cell(use))
+    c.last_cell = (c.book.sources.len() - 1).to_u32()
+    c.push(Item { source: c.last_cell, ..it })
 }
 fn ink_ref(i: Ink) -> cos.Obj { i.pattern }
 fn mean(px: [f32]) -> Vec<f32> {

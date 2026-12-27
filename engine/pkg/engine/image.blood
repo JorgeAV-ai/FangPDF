@@ -156,7 +156,9 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
     if bpc != 1 && bpc != 2 && bpc != 4 && bpc != 16 { bpc = 8 }
     let cs = image_key(mut d, o, "ColorSpace", "CS")
     let space: Option<color.Space> = if mask || cs is .Null { .None } else { load_space(mut d, res, cs, 0) }
-    if w > 0 && h > 0 && w > MAX_PIXELS / h { return .None }
+    // Plans and maps with one bit per pixel come bigger, and still take less room.
+    let most = if bpc == 1 { MAX_PIXELS * 2 } else { MAX_PIXELS }
+    if w > 0 && h > 0 && w > most / h { return .None }
     let out = Samples { w: w, h: h, comps: 1, bpc: bpc, data: [], space: move space, alpha: [], rw: w.to_f64(), rh: h.to_f64() }
     match src.codec {
         .None => { out.data = std.mem.take(mut src.data) },
@@ -227,7 +229,7 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
             if have < (w + 7) / 8 * h { out.data.resize_u8((w + 7) / 8 * h, if q.black_is_1 { 0 } else { 255 }) }
         },
     }
-    if out.w == 0 || out.h == 0 || out.w > MAX_PIXELS / out.h { return .None }
+    if out.w == 0 || out.h == 0 || out.w > most / out.h { return .None }
     // A header far bigger than its data must not reserve gigabytes.
     if out.data.len() < 65536 && out.w * out.h > 268_435_456 { return .None }
     if src.codec is .Jpx { fit_comps(mut out, int_of(mut d, o, "SMaskInData", 0) != 0) }

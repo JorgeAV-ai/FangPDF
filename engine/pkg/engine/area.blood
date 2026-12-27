@@ -467,7 +467,8 @@ fn area_stream(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, g: SampleGrid, kind: u3
     let stride = (w * comps * bpc + 7) / 8
     let pv = d.get(o, "DecodeParms")
     if pv is .Null { pv = d.get(o, "DP") }
-    if pv is .Arr(_) { pv = d.at(pv, 0) }
+    // As in `filters_of`: a list does not go with a name.
+    if pv is .Arr(_) { pv = if image_key(mut d, o, "Filter", "F") is .Name(_) { cos.Obj.Null } else { d.at(pv, 0) } }
     let p = int_of(mut d, pv, "Predictor", 1)
     if p > 1 {
         plan.predictor = p
@@ -658,7 +659,11 @@ fn image_data(mut d: cos.Doc, o: cos.Obj) -> cos.Decoded needs { std.tasks.Tasks
     let w = std.num.clamp(image_int(mut d, o, "Width", "W", 0), 0, 1_000_000).to_u64()
     let h = std.num.clamp(image_int(mut d, o, "Height", "H", 0), 0, 1_000_000).to_u64()
     let bits = std.num.clamp(image_int(mut d, o, "BitsPerComponent", "BPC", 8), 1, 16).to_u64()
-    d.stream(o, std.num.min((w * bits / 2 + 3) * h + 65_536, MAX_STREAM * 8))
+    // Four components or less, unless the space says otherwise.
+    let comps: u64 = 4
+    let cs = image_key(mut d, o, "ColorSpace", "CS")
+    if d.is_name(d.at(cs, 0), "DeviceN") { let names = d.at(cs, 1); comps = std.num.clamp(d.arr_len(names), 4, 32) }
+    d.stream(o, std.num.min((w * bits * comps / 8 + 3) * h + 65_536, MAX_STREAM * 8))
 }
 
 /// Page pixels in the exact pictures of one page: sixteen bytes each.
