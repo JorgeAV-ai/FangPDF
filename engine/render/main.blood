@@ -1,0 +1,157 @@
+/// The program behind the `fastpdf` Python package.
+///
+///   fastpdf-engine count FILE.pdf
+///   fastpdf-engine draw FILE.pdf DPI png|jpeg PREFIX [PAGE...]
+///
+/// `draw` writes every page, or those asked for (from 1), to PREFIX-0001.png and so on, several at a time. The password of the
+/// document, if it has one, comes by standard input, which has to be closed. Standard output is `pages N` and then `failed N`
+/// for each page that could not be drawn or written; or, if there is nothing to draw, `error REASON`.
+namespace render
+
+/// Every page in the works holds its bitmap and its own copy of the document's structure.
+const MAX_WORKERS: u64 = 10
+
+struct Job { dpi: f64, jpeg: bool, prefix: str }
+
+/// On a Mac, where long functions run as native code or on the GPU; elsewhere, `portable.main`.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    provide { std.tasks.PoolTasks, jit.Native, jit.Metal, jit.Arm } { run()? }
+}
+pub fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, color.Jit } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let drawing = args.len() >= 5 && args[0] == "draw"
+    let dpi = if drawing { std.num.parse_f64(args[2]) ?? 0.0 } else { 0.0 }
+    if !(drawing && dpi > 0.0 && std.f64.is_finite(dpi)) && !(args.len() == 2 && args[0] == "count") {
+        std.sys.Stdio.eprintln("usage: fastpdf-engine count FILE | draw FILE DPI png|jpeg PREFIX [PAGE...]")
+        return 2
+    }
+    let password = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut password)? > 0 {}
+    let opened = try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(args[1]))
+    let .Ok(map) = move opened else { return refuse("unreadable")? }
+    defer { let _ = try std.ReadMap.close(move map) }
+    let data = std.ReadMap.view_of(map)
+    let first = try cos.Doc.open_with(data, password)
+    match move first {
+        .Err(e) => { return refuse(if e is .NeedsPassword { "password" } else { "damaged" })? },
+        .Ok(doc) => {
+            let total = doc.page_count()
+            std.sys.Stdio.write_out("pages $total\n")?
+            if !drawing { return 0 }
+            let pages: Vec<u32> = []
+            for i in 5..args.len() {
+                let n = std.num.parse_u64(args[i]) ?? 0
+                if n == 0 || n > total.to_u64() { return refuse("range")? }
+                pages.push(n.to_u32())
+            }
+            if args.len() == 5 { for n in 0..total { pages.push(n + 1) } }
+            let order = heavy_first(mut doc, pages)
+            let job = Job { dpi, jpeg: args[3] == "jpeg", prefix: args[4].clone() }
+            let next = std.sync.Atomic.new(0u64)
+            let failed = std.sync.Mutex.new(Vec<u32>.new())
+            let workers = std.num.min(pages.len(), std.num.min(std.tasks.Tasks.width(), MAX_WORKERS))
+            let ids: Vec<u64> = []
+            for k in 0..workers { ids.push(k) }
+            std.tasks.par_for(ids, |_| {
+                // It opened before, so it opens now.
+                if (try cos.Doc.open_with(data, password)) is .Ok(d) { work(mut d, job, order, next, failed) }
+            })
+            let missing = std.sync.Mutex.into_inner(move failed)
+            if next.load(.Relaxed) < pages.len() { return refuse("damaged")? }
+            for n in missing { std.sys.Stdio.write_out("failed $n\n")? }
+        },
+    }
+    0
+}
+
+fn refuse(why: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("error $why\n")?
+    1
+}
+
+/// Longer lists end evenly anyway, and looking at every page would take longer than it saves.
+const MOST_WEIGHED: u64 = 1000
+
+/// The pages with the most to draw go first, so that none of them is left alone at the end.
+fn heavy_first(mut d: cos.Doc, pages: [u32]) -> Vec<u32> needs { std.tasks.Tasks } {
+    if pages.len() < 3 || pages.len() > MOST_WEIGHED { return pages.to_vec() }
+    let all: Vec<(u64, u64)> = []
+    for i in 0..pages.len() { all.push((std.u64.MAX - weight(mut d, pages[i]), i)) }
+    all.sort()
+    [pages[x.1] for x in all]
+}
+/// More or less how long a page takes, from the bytes of its content and the samples of its images.
+fn weight(mut d: cos.Doc, n: u32) -> u64 needs { std.tasks.Tasks } {
+    let r = try d.page(n)
+    let .Ok(p) = move r else { return 0 }
+    let c = d.get(p.obj, "Contents")
+    let sum = size_of(mut d, c, "Length") * 16
+    for i in 0..std.num.min(d.arr_len(c), 64) { let e = d.at(c, i); sum += size_of(mut d, e, "Length") * 16 }
+    let all = d.get(p.resources, "XObject")
+    for i in 0..std.num.min(d.dict_len(all), 64) {
+        let (_, o) = d.dict_at(all, i)
+        let x = d.resolve(o)
+        sum += size_of(mut d, x, "Width") * size_of(mut d, x, "Height") + size_of(mut d, x, "Length")
+    }
+    sum
+}
+fn size_of(mut d: cos.Doc, o: cos.Obj, key: str) -> u64 needs { std.tasks.Tasks } {
+    let v = d.get(o, key)
+    std.num.clamp(d.int(v) ?? 0, 0, 1 << 24).to_u64()
+}
+
+/// Draws the next page nobody has taken until there are none.
+fn work(mut d: cos.Doc, job: Job, pages: [u32], next: std.sync.Atomic<u64>, failed: std.sync.Mutex<Vec<u32>>) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    let keep = engine.Keep.new()
+    loop {
+        let i = next.fetch_add(1, .Relaxed)
+        if i >= pages.len() { break }
+        let n = pages[i]
+        // While others wait for a worker, splitting the page only makes them trip over each other.
+        let alone = pages.len() - i > MAX_WORKERS
+        let good = if alone { provide { std.tasks.Tasks.Deterministic } { page(mut d, mut keep, job, n) } } else { page(mut d, mut keep, job, n) }
+        if !good { failed.with { mut v => v.push(n) } }
+    }
+}
+
+fn page(mut d: cos.Doc, mut keep: engine.Keep, job: Job, n: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    let r = try d.page(n)
+    let .Ok(p) = move r else { return false }
+    let points = std.f64.max(p.crop[2] - p.crop[0], p.crop[3] - p.crop[1]) * p.user_unit
+    let side = std.f64.clamp(points * job.dpi / 72.0 + 0.5, 1.0, 1.0e9).to_u32()
+    let drawn = try engine.render_with(mut d, mut keep, n, side)
+    let .Ok(b) = move drawn else { return false }
+    let number = "$n"
+    while number.len() < 4 { number = "0$number" }
+    if job.jpeg {
+        let bytes = try jpeg(b)
+        let .Ok(out) = move bytes else { return false }
+        (try std.sys.Fs.write_atomic("${job.prefix}-$number.jpg", out)) is .Ok(_)
+    } else {
+        (try std.sys.Fs.write_atomic("${job.prefix}-$number.png", png(b))) is .Ok(_)
+    }
+}
+
+fn jpeg(b: engine.Bitmap) -> Vec<u8> fails { image.Error } {
+    let rgba = Vec.zeroed_u8(b.w.to_u64() * b.h.to_u64() * 4)
+    widen(b.rgb, mut rgba)
+    image.jpeg_encode_420(image.Image { w: b.w, h: b.h, pixels: move rgba }, 90)?
+}
+
+/// RGB to RGBA, opaque: four pixels at a time while there are sixteen bytes to read.
+@overflow(wrap)
+fn widen(rgb: [u8], mut to: [u8]) {
+    let n = std.num.min(rgb.len() / 3, to.len() / 4)
+    let spread = std.simd.u8x16.from_array([0, 1, 2, 255, 3, 4, 5, 255, 6, 7, 8, 255, 9, 10, 11, 255])
+    let opaque = std.simd.u8x16.from_array([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255])
+    let i: u64 = 0
+    while i + 6 <= n {
+        std.simd.u8x16.store_slice(std.simd.u8x16.swizzle(std.simd.u8x16.load_slice(rgb, i * 3), spread) | opaque, mut to, i * 4)
+        i += 4
+    }
+    while i < n {
+        for c in 0..3u64 { to[i * 4 + c] = rgb[i * 3 + c] }
+        to[i * 4 + 3] = 255
+        i += 1
+    }
+}

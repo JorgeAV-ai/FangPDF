@@ -1,0 +1,106 @@
+/// Equal edges of a crowded path as one edge that counts for many.
+///
+/// Winding numbers only add up, so edges with the same ends are worth one with the sum of their directions, and those walked as
+/// often one way as the other are worth nothing. This holds for any path and rule: no winding number changes anywhere. It pays
+/// where hundreds of edges cross every pixel and the cost is one addition for each (`dense.blood`).
+namespace rast
+
+/// How many parts the work is divided into.
+pub const MERGE_PARTS: u64 = 32
+/// Places looked at for an equal edge; past them it stays on its own, which is right too.
+const MERGE_PROBES: u64 = 32
+
+/// Edges that head down, sorted in bins, and how many times each counts: less than 0 if it heads up.
+pub struct Merged { pub lines: Vec<f32> = [], pub times: Vec<i32> = [], pub bins: Vec<Bin> = [] }
+
+/// A mark for every edge, the same for both directions, or 0 for level ones, which never count.
+@overflow(wrap)
+pub fn merge_marks(lines: [f32], mut out: [u32]) {
+    for i in 0..out.len {
+        let v = std.simd.f32x4.load_slice(lines, i * 4)
+        let (x0, y0, x1, y1) = (v.lane(0), v.lane(1), v.lane(2), v.lane(3))
+        if y0 == y1 { out[i] = 0; continue }
+        let (a, b, c, d) = if y0 < y1 { (x0, y0, x1, y1) } else { (x1, y1, x0, y0) }
+        // Zero has two signs.
+        let h = ((a + 0.0).to_bits().to_u64() | ((b + 0.0).to_bits().to_u64() << 32)) * 0x9e37_79b9_7f4a_7c15
+        h = (h ^ (h >> 29)) + ((c + 0.0).to_bits().to_u64() | ((d + 0.0).to_bits().to_u64() << 32))
+        h = h * 0xbf58_476d_1ce4_e5b9
+        out[i] = (h >> 32).to_u32() | 1
+    }
+}
+
+/// The edges of one part, merged. `marks` are those of [[merge_marks]].
+@overflow(wrap)
+pub fn merge_part(lines: [f32], marks: [u32], part: u64) -> Merged {
+    let n: u64 = 0
+    for h in marks { if (h >> 27).to_u64() == part && h != 0 { n += 1 } }
+    if n == 0 { return Merged {} }
+    let size: u64 = 4
+    while size < n * 2 { size *= 2 }
+    // One more than the place in `e`.
+    let seen = Vec.filled(size, 0u32)
+    let e = Edges.new()
+    e.lines.reserve(n * 4)
+    let times: Vec<i32> = []
+    for i in 0..marks.len {
+        let h = marks[i]
+        if h == 0 || (h >> 27).to_u64() != part { continue }
+        let v = std.simd.f32x4.load_slice(lines, i * 4)
+        let down = v.lane(1) < v.lane(3)
+        let (a, b, c, d) = if down { (v.lane(0), v.lane(1), v.lane(2), v.lane(3)) } else { (v.lane(2), v.lane(3), v.lane(0), v.lane(1)) }
+        let way: i32 = if down { 1 } else { -1 }
+        let at = (h >> 1).to_u64() & (size - 1)
+        let tries: u64 = 0
+        let found = false
+        while tries < MERGE_PROBES && !found {
+            if seen[at] == 0 { seen[at] = times.len().to_u32() + 1; break }
+            let k = (seen[at] - 1).to_u64()
+            if e.lines[k * 4] == a && e.lines[k * 4 + 1] == b && e.lines[k * 4 + 2] == c && e.lines[k * 4 + 3] == d { times[k] += way; found = true }
+            at = (at + 1) & (size - 1)
+            tries += 1
+        }
+        if found { continue }
+        e.lines.push(a); e.lines.push(b); e.lines.push(c); e.lines.push(d)
+        times.push(way)
+    }
+    let kept: u64 = 0
+    let (lo, hi): (f32, f32) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+    for k in 0..times.len() {
+        if times[k] == 0 { continue }
+        for q in 0..4 { e.lines[kept * 4 + q] = e.lines[k * 4 + q] }
+        lo = std.f32.min(lo, e.lines[kept * 4 + 1])
+        hi = std.f32.max(hi, e.lines[kept * 4 + 3])
+        e.keys.push(times[k].cast_unsigned())
+        kept += 1
+    }
+    if kept == 0 { return Merged {} }
+    e.lines.truncate(kept * 4)
+    e.box = geo.IRect { x0: 0, y0: std.f32.floor(lo).to_i32(), x1: 1, y1: std.f32.floor(hi).to_i32() + 1 }
+    e.sort_bins()
+    if e.bins.is_empty() { return Merged {} }
+    Merged { times: [k.cast_signed() for k in e.keys], lines: std.mem.take(mut e.lines), bins: std.mem.take(mut e.bins) }
+}
+
+/// How many edges the first part has, and how many are left of them.
+pub fn merge_try(lines: [f32], marks: [u32]) -> (u64, u64) {
+    let n: u64 = 0
+    for h in marks { if (h >> 27) == 0 && h != 0 { n += 1 } }
+    (n, merge_part(lines, marks, 0).times.len())
+}
+
+/// All the parts in one.
+@overflow(wrap)
+pub fn merge_all(parts: [Merged]) -> Merged {
+    let out = Merged {}
+    let n: u64 = 0
+    for p in parts { n += p.times.len() }
+    out.lines.reserve(n * 4)
+    out.times.reserve(n)
+    for p in parts {
+        let at = out.times.len().to_u32()
+        for b in p.bins { out.bins.push(Bin { from: b.from + at, to: b.to + at, ..b }) }
+        for v in p.lines { out.lines.push(v) }
+        for v in p.times { out.times.push(v) }
+    }
+    out
+}

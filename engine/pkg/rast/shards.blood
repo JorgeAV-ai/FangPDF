@@ -1,0 +1,423 @@
+/// Huge paths as a heap of triangles, and what is left of them.
+///
+/// Winding numbers add up, so a path can be cut into any closed pieces, painted together. Walking along a contour, a corner
+/// that was passed two, three or four corners ago closes a loop: there and back is nothing, three make a triangle and four that
+/// bend one way make two. The triangles that turn the way most do are `Shards`; every other edge of the path, whatever it
+/// belongs to, goes to `rest` as it is. Nothing is lost or guessed: triangles and rest have the winding numbers of the path.
+///
+/// By the nonzero rule all those triangles are simply painted where the rest does not turn against them, which is much cheaper
+/// to find out than winding numbers are (`shards_paint.blood`).
+namespace rast
+
+/// Operators after which a piece of a path that is not mostly loops is left alone.
+const SHARD_TRIAL: u64 = 2048
+/// Corners that belong to no loop yet; from then on the older half are just edges.
+const SHARD_DEPTH: u64 = 8192
+/// Fewer triangles are not worth it, and with more edges left than this the rest costs too much.
+const SHARD_MIN: u64 = 16_384
+const SHARD_REST: u64 = 16_384
+const SHARD_PROBES: u64 = 24
+/// Nor when they are scattered: edges that cross a pixel, on average, in the box around them all.
+const SHARD_CROWD: f64 = 32.0
+pub const SHARD_PARTS: u64 = 32
+
+/// The triangles and edges of a piece of a path. Corners go from top to bottom, and level ones from left to right.
+pub struct Splinters {
+    // Clockwise ones (y down) and the others, six numbers each.
+    priv right: Vec<f32> = []
+    priv left: Vec<f32> = []
+    priv rest: Vec<f32> = []
+}
+pub fn Splinters.new() -> Splinters { Splinters {} }
+
+/// Triangles seen from one side, twelve numbers each. The first three of every four are for its edges: the one from top to
+/// bottom, the one from the top corner to the middle one, and the one from there to the bottom. They have the x where it begins,
+/// the y, and how much it moves per pixel down. The fourth ones are the greatest width, the y of the bottom, and its x.
+const SHARD_SIDE: u64 = 12
+
+pub struct Shards {
+    // Two for each triangle: as it is, and with x and y exchanged.
+    priv sides: Vec<f32> = []
+    // First and last y of each.
+    priv spans: Vec<f32> = []
+    // How often each is there.
+    priv times: Vec<u32> = []
+    priv rest: Vec<f32> = []
+    // All are clockwise.
+    priv right: bool = true
+}
+pub fn Shards.new() -> Shards { Shards {} }
+@inline pub fn Shards.is_empty(s: Shards) -> bool { s.times.is_empty() }
+
+/// Edges of these triangles that cross a pixel of the box around them, on average.
+fn shard_crowd(pts: [f32]) -> f64 {
+    let (x0, y0, x1, y1): (f32, f32, f32, f32) = (std.f32.INFINITY, std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.NEG_INFINITY)
+    let sum: f64 = 0.0
+    let i: u64 = 0
+    while i + 5 < pts.len {
+        let lo = std.f32.min(std.f32.min(pts[i], pts[i + 2]), pts[i + 4])
+        let hi = std.f32.max(std.f32.max(pts[i], pts[i + 2]), pts[i + 4])
+        // Corners go from top to bottom. A triangle is crossed twice.
+        sum += (hi - lo + pts[i + 5] - pts[i + 1]).to_f64() * 2.0
+        x0 = std.f32.min(x0, lo)
+        x1 = std.f32.max(x1, hi)
+        y0 = std.f32.min(y0, pts[i + 1])
+        y1 = std.f32.max(y1, pts[i + 5])
+        i += 6
+    }
+    if i == 0 { 0.0 } else { sum / ((x1 - x0).to_f64() * (y1 - y0).to_f64() + 1.0) }
+}
+
+/// Takes a piece of a path apart, or gives up when it is mostly something else or leaves `view`. The whole path has `all`
+/// operators: the first triangles tell whether it can be a crowd.
+pub fn splinters_in(p: geo.Path, m: geo.Mat, tol: f64, view: geo.IRect, all: u64) -> Option<Splinters> {
+    let l = Splinters {}
+    let t = sane_tol(tol)
+    let (x0, y0, x1, y1) = (view.x0.to_f64(), view.y0.to_f64(), view.x1.to_f64(), view.y1.to_f64())
+    let pts: [f64] = p.pts
+    let np = pts.len
+    let way: Vec<f32> = []
+    let bent: Vec<f64> = []
+    let stack: Vec<f64> = []
+    let i: u64 = 0
+    let done: u64 = 0
+    let (cx, cy): (f64, f64) = (0.0, 0.0)
+    for op in p.ops {
+        done += 1
+        if done == SHARD_TRIAL {
+            if (l.left.len() + l.right.len()) / 6 < SHARD_TRIAL / 8 { return .None }
+            // With some room, since they may be unlike the others.
+            let times = all.to_f64() / done.to_f64()
+            if (shard_crowd(l.left) + shard_crowd(l.right)) * times * 4.0 < SHARD_CROWD { return .None }
+        }
+        if op == geo.CLOSE {
+            l.home(mut way)
+            continue
+        }
+        if op == geo.MOVE { l.home(mut way); way.clear() } else if way.is_empty() { return .None }
+        if op == geo.CUBIC {
+            if i + 6 > np { return .None }
+            let (ax, ay) = m.apply(pts[i], pts[i + 1])
+            let (bx, by) = m.apply(pts[i + 2], pts[i + 3])
+            let (ex, ey) = m.apply(pts[i + 4], pts[i + 5])
+            i += 6
+            for v in [ax, ay, bx, by, ex, ey] { if !(v > -1.0e6 && v < 1.0e6) { return .None } }
+            bent.clear()
+            add_cubic(mut bent, mut stack, [cx, cy, ax, ay, bx, by, ex, ey], t, [x0, y0, x1, y1])
+            cx = ex
+            cy = ey
+        } else {
+            if i + 2 > np { return .None }
+            let (x, y) = m.apply(pts[i], pts[i + 1])
+            i += 2
+            bent.clear()
+            bent.push(x)
+            bent.push(y)
+            cx = x
+            cy = y
+        }
+        let k: u64 = 0
+        while k + 1 < bent.len() {
+            let (x, y) = (bent[k], bent[k + 1])
+            if !(x >= x0 && x <= x1 && y >= y0 && y <= y1) { return .None }
+            l.step(mut way, x.to_f32() + 0.0, y.to_f32() + 0.0)
+            k += 2
+        }
+        if way.len() > SHARD_DEPTH * 2 { l.shed(mut way) }
+    }
+    l.home(mut way)
+    .Some(move l)
+}
+
+/// Ends the contour where it began. The start remains, for lines that follow.
+fn Splinters.home(mut l: Splinters, mut way: Vec<f32>) {
+    if way.len() < 4 { return }
+    let (x, y) = (way[0], way[1])
+    l.step(mut way, x, y)
+    let k: u64 = 0
+    while k + 3 < way.len() {
+        l.edge(way[k], way[k + 1], way[k + 2], way[k + 3])
+        k += 2
+    }
+    way.truncate(2)
+}
+
+/// The older half of the way become edges. The start stays as the first corner, joined to the others by an edge there and back.
+fn Splinters.shed(mut l: Splinters, mut way: Vec<f32>) {
+    let cut = way.len() / 4 * 2
+    let k: u64 = 0
+    while k < cut {
+        l.edge(way[k], way[k + 1], way[k + 2], way[k + 3])
+        k += 2
+    }
+    // The way goes on from its start: this edge was not there, so it is also taken back.
+    l.edge(way[cut], way[cut + 1], way[0], way[1])
+    let to: u64 = 2
+    for j in cut..way.len() {
+        way[to] = way[j]
+        to += 1
+    }
+    way.truncate(to)
+}
+
+@inline fn Splinters.edge(mut l: Splinters, x0: f32, y0: f32, x1: f32, y1: f32) {
+    if x0 == x1 && y0 == y1 { return }
+    l.rest.push(x0); l.rest.push(y0); l.rest.push(x1); l.rest.push(y1)
+}
+
+/// Goes on to a corner and cuts off the loop it closes, if any.
+@overflow(wrap)
+fn Splinters.step(mut l: Splinters, mut way: Vec<f32>, x: f32, y: f32) {
+    let n = way.len()
+    if n == 0 || way[n - 2] != x || way[n - 1] != y {
+        let k: u64 = 2
+        while k <= 4 && n >= k * 2 {
+            let o = n - k * 2
+            if way[o] == x && way[o + 1] == y {
+                if k == 3 {
+                    l.cut([x, y, way[o + 2], way[o + 3], way[o + 4], way[o + 5]])
+                } else if k == 4 {
+                    let a: [f32; 6] = [x, y, way[o + 2], way[o + 3], way[o + 4], way[o + 5]]
+                    let b: [f32; 6] = [x, y, way[o + 4], way[o + 5], way[o + 6], way[o + 7]]
+                    // The sides of both in all: the diagonal goes away, however the corners lie.
+                    l.cut(a)
+                    l.cut(b)
+                }
+                way.truncate(o + 2)
+                return
+            }
+            k += 1
+        }
+        way.push(x)
+        way.push(y)
+    }
+}
+
+/// Keeps a triangle, unless it is flat.
+fn Splinters.cut(mut l: Splinters, q: [f32; 6]) {
+    let z = shard_turn(q)
+    if z == 0.0 { return }
+    let c = q
+    if under(c, 0, 2) { c = [c[2], c[3], c[0], c[1], c[4], c[5]] }
+    if under(c, 2, 4) { c = [c[0], c[1], c[4], c[5], c[2], c[3]] }
+    if under(c, 0, 2) { c = [c[2], c[3], c[0], c[1], c[4], c[5]] }
+    if z > 0.0 { for v in c { l.right.push(v) } } else { for v in c { l.left.push(v) } }
+}
+/// Does corner `a` come after corner `b`?
+@inline(always) fn under(q: [f32; 6], a: u64, b: u64) -> bool requires a < 5 && b < 5 { q[a + 1] > q[b + 1] || (q[a + 1] == q[b + 1] && q[a] > q[b]) }
+/// More than 0 for clockwise corners, with y going down.
+@inline fn shard_turn(q: [f32; 6]) -> f64 {
+    let (x, y) = (q[0].to_f64(), q[1].to_f64())
+    (q[2].to_f64() - x) * (q[5].to_f64() - y) - (q[3].to_f64() - y) * (q[4].to_f64() - x)
+}
+
+/// Every triangle once, from all the pieces.
+pub struct Heaped {
+    priv pts: Vec<f32> = []
+    priv rest: Vec<f32> = []
+    priv right: bool = true
+}
+
+/// The pieces in one, or nothing if they are not worth it.
+@overflow(wrap)
+pub fn heap_up(pieces: [Splinters]) -> Option<Heaped> {
+    let (r, l, e): (u64, u64, u64) = (0, 0, 0)
+    for p in pieces {
+        r += p.right.len() / 6
+        l += p.left.len() / 6
+        e += p.rest.len() / 4
+    }
+    let right = r >= l
+    e += (if right { l } else { r }) * 3
+    let n = if right { r } else { l }
+    if n < SHARD_MIN || e > n { return .None }
+    let h = Heaped { right: right }
+    h.pts.reserve(n * 6)
+    h.rest.reserve(e * 4)
+    for p in pieces {
+        h.pts.append_copy(if right { p.right } else { p.left })
+        h.rest.append_copy(p.rest)
+        // Those that turn the other way are edges like any other.
+        let o: [f32] = if right { p.left.view_of() } else { p.right.view_of() }
+        let i: u64 = 0
+        while i + 5 < o.len {
+            let q = shard_round([o[i], o[i + 1], o[i + 2], o[i + 3], o[i + 4], o[i + 5]], !right)
+            for k in 0..12 { h.rest.push(q[k]) }
+            i += 6
+        }
+    }
+    if shard_crowd(h.pts) < SHARD_CROWD { return .None }
+    h.rest = shard_settle(h.rest)
+    if h.rest.len() > SHARD_REST * 4 { return .None }
+    .Some(move h)
+}
+
+/// The edges that are left when those walked both ways are gone, such as bridges to a shape and back.
+fn shard_settle(e: [f32]) -> Vec<f32> {
+    // Level edges count here, for the upright lines, but not for `merge_part`: they go through it with x and y exchanged.
+    let slant: Vec<f32> = []
+    let level: Vec<f32> = []
+    let i: u64 = 0
+    while i + 3 < e.len {
+        if e[i + 1] == e[i + 3] { for k in [1u64, 0, 3, 2] { level.push(e[i + k]) } } else { for k in 0..4 { slant.push(e[i + k]) } }
+        i += 4
+    }
+    let out = shard_cancel(slant)
+    let l = shard_cancel(level)
+    i = 0
+    while i + 3 < l.len() {
+        for k in [1u64, 0, 3, 2] { out.push(l[i + k]) }
+        i += 4
+    }
+    out
+}
+fn shard_cancel(e: [f32]) -> Vec<f32> {
+    let marks = Vec.filled(e.len / 4, 0u32)
+    merge_marks(e, mut marks.slice_mut(0, e.len / 4))
+    let out: Vec<f32> = []
+    for part in 0..MERGE_PARTS {
+        let m = merge_part(e, marks, part)
+        for i in 0..m.times.len() {
+            let (a, b) = if m.times[i] > 0 { (i * 4, i * 4 + 2) } else { (i * 4 + 2, i * 4) }
+            for _ in 0..(if m.times[i] > 0 { m.times[i] } else { -m.times[i] }) {
+                out.push(m.lines[a]); out.push(m.lines[a + 1]); out.push(m.lines[b]); out.push(m.lines[b + 1])
+            }
+        }
+    }
+    out
+}
+
+/// The three edges of a triangle, walked clockwise or not.
+fn shard_round(c: [f32; 6], right: bool) -> [f32; 12] {
+    let q = if (shard_turn(c) > 0.0) == right { c } else { [c[0], c[1], c[4], c[5], c[2], c[3]] }
+    [q[0], q[1], q[2], q[3], q[2], q[3], q[4], q[5], q[4], q[5], q[0], q[1]]
+}
+
+@overflow(wrap)
+pub fn Heaped.mark(h: Heaped, from: u64, mut out: [u32]) {
+    for i in 0..out.len {
+        let k: u64 = 0
+        for j in 0..3 {
+            let o = (from + i) * 6 + j * 2
+            k = (k ^ (h.pts[o].to_bits().to_u64() | (h.pts[o + 1].to_bits().to_u64() << 32))) * 0x9e37_79b9_7f4a_7c15
+            k ^= k >> 29
+        }
+        out[i] = (k >> 32).to_u32()
+    }
+}
+@inline pub fn Heaped.len(h: Heaped) -> u64 { h.pts.len() / 6 }
+
+/// Triangles that came before, among those of one of `SHARD_PARTS` parts: which one, and the first like it.
+@overflow(wrap)
+pub fn Heaped.twins(h: Heaped, marks: [u32], part: u64) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let n: u64 = 0
+    for k in marks { if (k >> 27).to_u64() == part { n += 1 } }
+    if n < 2 { return out }
+    let size: u64 = 4
+    while size < n * 2 { size *= 2 }
+    // One more than its number.
+    let seen = Vec.filled(size, 0u32)
+    for i in 0..marks.len {
+        let k = marks[i]
+        if (k >> 27).to_u64() != part { continue }
+        let at = k.to_u64() & (size - 1)
+        for _ in 0..SHARD_PROBES {
+            if seen[at] == 0 { seen[at] = i.to_u32() + 1; break }
+            let j = (seen[at] - 1).to_u64()
+            if marks[j] == k && shard_same(h.pts, i * 6, j * 6) { out.push((i.to_u32(), j.to_u32())); break }
+            at = (at + 1) & (size - 1)
+        }
+    }
+    out
+}
+priv fn shard_same(p: [f32], a: u64, b: u64) -> bool {
+    for k in 0..6 { if p[a + k] != p[b + k] { return false } }
+    true
+}
+
+/// How often each triangle is there: 0 for copies.
+@overflow(wrap)
+pub fn Heaped.times(h: Heaped, twins: Vec<Vec<(u32, u32)>>) -> Vec<u32> {
+    let t = Vec.filled(h.len(), 1u32)
+    for l in twins { for p in l { t[p.0.to_u64()] = 0; t[p.1.to_u64()] += 1 } }
+    t
+}
+
+/// The shards but for their sides, and which triangles they are.
+pub fn Heaped.shards(mut h: Heaped, times: Vec<u32>) -> (Shards, Vec<u32>) {
+    let s = Shards { right: h.right, rest: std.mem.take(mut h.rest) }
+    let who: Vec<u32> = []
+    who.reserve(times.len())
+    s.times.reserve(times.len())
+    for i in 0..times.len() { if times[i] > 0 { who.push(i.to_u32()); s.times.push(times[i]) } }
+    (move s, move who)
+}
+/// Sides of some triangles.
+pub fn Heaped.sides(h: Heaped, who: [u32], mut out: [f32]) {
+    for i in 0..out.len / (SHARD_SIDE * 2) {
+        let o = who[i].to_u64() * 6
+        let q: [f32; 6] = [h.pts[o], h.pts[o + 1], h.pts[o + 2], h.pts[o + 3], h.pts[o + 4], h.pts[o + 5]]
+        put_side(q, mut out, i * SHARD_SIDE * 2)
+        let c: [f32; 6] = [q[1], q[0], q[3], q[2], q[5], q[4]]
+        if under(c, 0, 2) { c = [c[2], c[3], c[0], c[1], c[4], c[5]] }
+        if under(c, 2, 4) { c = [c[0], c[1], c[4], c[5], c[2], c[3]] }
+        if under(c, 0, 2) { c = [c[2], c[3], c[0], c[1], c[4], c[5]] }
+        put_side(c, mut out, i * SHARD_SIDE * 2 + SHARD_SIDE)
+    }
+}
+/// How many numbers `sides` writes for each triangle.
+pub const SHARD_SIDES: u64 = 24
+priv fn put_side(q: [f32; 6], mut out: [f32], at: u64) {
+    let long = lean_of(q[0], q[1], q[4], q[5])
+    let wide = std.f64.abs(q[0].to_f64() + (q[3].to_f64() - q[1].to_f64()) * long - q[2].to_f64())
+    let v: [f32; 12] = [q[0], q[0], q[2], wide.to_f32(), q[1], q[1], q[3], q[5], long.to_f32(), lean_of(q[0], q[1], q[2], q[3]).to_f32(), lean_of(q[2], q[3], q[4], q[5]).to_f32(), q[4]]
+    for k in 0..12 { out[at + k] = v[k] }
+}
+@inline fn lean_of(x0: f32, y0: f32, x1: f32, y1: f32) -> f64 { if y1 > y0 { (x1.to_f64() - x0.to_f64()) / (y1.to_f64() - y0.to_f64()) } else { 0.0 } }
+/// The corners of a triangle.
+fn Shards.corners(s: Shards, i: u64) -> [f32; 6] {
+    let o = i * SHARD_SIDE * 2
+    [s.sides[o], s.sides[o + 4], s.sides[o + 2], s.sides[o + 6], s.sides[o + 11], s.sides[o + 7]]
+}
+
+/// With its sides; and the box around it all.
+pub fn Shards.finish(mut s: Shards, move sides: Vec<f32>) -> geo.IRect {
+    let (x0, y0, x1, y1): (f32, f32, f32, f32) = (std.f32.INFINITY, std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.NEG_INFINITY)
+    s.spans.reserve(s.times.len() * 2)
+    for i in 0..s.times.len() {
+        let o = i * SHARD_SIDE * 2
+        s.spans.push(sides[o + 4])
+        s.spans.push(sides[o + 7])
+        x0 = std.f32.min(x0, sides[o + SHARD_SIDE + 4])
+        x1 = std.f32.max(x1, sides[o + SHARD_SIDE + 7])
+        y0 = std.f32.min(y0, sides[o + 4])
+        y1 = std.f32.max(y1, sides[o + 7])
+    }
+    for i in 0..s.rest.len() / 2 {
+        x0 = std.f32.min(x0, s.rest[i * 2])
+        x1 = std.f32.max(x1, s.rest[i * 2])
+        y0 = std.f32.min(y0, s.rest[i * 2 + 1])
+        y1 = std.f32.max(y1, s.rest[i * 2 + 1])
+    }
+    s.sides = sides
+    geo.IRect { x0: std.f32.floor(x0).to_i32(), y0: std.f32.floor(y0).to_i32(), x1: std.f32.floor(x1).to_i32() + 1, y1: std.f32.floor(y1).to_i32() + 1 }
+}
+
+/// All the edges near the tiles of a sheet, one by one.
+fn Shards.near(s: Shards, sh: Sheet) -> Edges {
+    let (y0, y1) = (sh.y0 & -TILE, (sh.y0 + sh.h.to_i32() + TILE - 1) & -TILE)
+    let (top, bot) = (y0.to_f32(), y1.to_f32())
+    let e = Edges.new()
+    e.lines.append_copy(s.rest)
+    for i in 0..s.times.len() {
+        if s.spans[i * 2] >= bot || s.spans[i * 2 + 1] <= top { continue }
+        let r = shard_round(s.corners(i), s.right)
+        for _ in 0..s.times[i] { for k in 0..12 { e.lines.push(r[k]) } }
+    }
+    let n = e.lines.len() / 4
+    e.keys = [k.to_u32() for k in 0..n]
+    e.box = geo.IRect { x0: sh.x0, y0: y0, x1: sh.x0 + sh.w.to_i32(), y1: y1 }
+    e.bins.push(Bin { y0: y0, y1: y1, from: 0, to: n.to_u32() })
+    e
+}

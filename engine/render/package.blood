@@ -1,0 +1,5 @@
+Package {
+    name: "render"
+    entry: "render.main"
+    deps: [ Dep { name: "engine" }, Dep { name: "cos" }, Dep { name: "geo" }, Dep { name: "color" }, Dep { name: "jit", allow_ffi: true }, Dep { name: "image", source: .Git { url: "https://github.com/anomalyco/blood.git", tag: "v0.0.21", path: "pkg/image" } }, ]
+}

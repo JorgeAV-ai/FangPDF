@@ -1,0 +1,153 @@
+namespace rast
+
+/// `n` needles over a square of 32 pixels, with a few of everything a path may hold among them.
+fn heap_of(n: u64, seed: u64) -> geo.Path {
+    let p = geo.Path.new()
+    let s = seed
+    for i in 0..n {
+        let (x, y) = (rnd(mut s) * 31.0, rnd(mut s) * 31.0)
+        let (u, v) = (rnd(mut s) * 31.0, rnd(mut s) * 31.0)
+        let w = 0.004 + rnd(mut s) * 0.01
+        // Always clockwise on the page.
+        let far = std.f64.sqrt((u - x) * (u - x) + (v - y) * (v - y)) + 0.001
+        let (a, b) = (x - (v - y) / far * w, y + (u - x) / far * w)
+        p.move_to(x, y); p.line_to(u, v); p.line_to(a, b); p.close()
+        // The same once more, and one that turns the other way.
+        if i % 5 == 0 { p.move_to(x, y); p.line_to(u, v); p.line_to(a, b); p.close() }
+        if i % 50 == 0 { p.move_to(u, v); p.line_to(x, y); p.line_to(a, b); p.close() }
+        // A figure of four corners, and an edge there and back.
+        if i % 40 == 0 { p.move_to(x, y); p.line_to(x + 0.3, y); p.line_to(x + 0.3, y + 0.2); p.line_to(x, y + 0.2); p.close() }
+        if i % 30 == 0 { p.move_to(x, y); p.line_to(u, v); p.close() }
+    }
+    p
+}
+/// The shards of a path cut in one piece, whatever their number.
+fn shards_from(p: geo.Path) -> Option<Edges> {
+    let view = geo.IRect { x0: -4, y0: -4, x1: 36, y1: 36 }
+    if splinters_in(p, geo.Mat.identity(), 0.05, view, p.ops.len()) is .Some(l) {
+        let all: Vec<Splinters> = [move l]
+        if heap_up(all) is .Some(h) {
+            let marks = Vec.filled(h.len(), 0u32)
+            h.mark(0, mut marks.slice_mut(0, h.len()))
+            let twins: Vec<Vec<(u32, u32)>> = [h.twins(marks, k) for k in 0..SHARD_PARTS]
+            let (s, who) = h.shards(h.times(twins))
+            let sides = Vec.filled(who.len() * SHARD_SIDES, 0.0f32)
+            h.sides(who, mut sides.slice_mut(0, who.len() * SHARD_SIDES))
+            let e = Edges.new()
+            e.box = s.finish(move sides)
+            e.shards = s
+            return .Some(move e)
+        }
+    }
+    .None
+}
+fn shards_must(p: geo.Path) -> Edges {
+    if shards_from(p) is .Some(e) { return e }
+    assert false
+    Edges.new()
+}
+
+test "triangles and the rest have the winding numbers of the path" {
+    let p = heap_of(18_000, 3)
+    // A big one turning back, one inside another, and lines that go on from a hanging figure.
+    p.move_to(2.0, 2.0); p.line_to(2.0, 30.0); p.line_to(17.0, 29.0); p.line_to(30.0, 30.0); p.line_to(30.0, 2.0); p.close()
+    p.move_to(5.0, 5.0); p.line_to(9.0, 5.0); p.line_to(7.0, 9.0); p.line_to(5.0, 5.0); p.line_to(20.0, 21.0); p.line_to(25.0, 9.0); p.line_to(20.0, 21.0); p.line_to(6.0, 28.0); p.close()
+    let e = flatten(p, geo.Mat.identity(), 0.05)
+    let g = shards_must(p).shards
+    assert g.times.len() < 18_950 && g.rest.len() < e.lines.len() / 4
+    let s: u64 = 5
+    for _ in 0..60 {
+        let x = (rnd(mut s) * 32.0).to_f32()
+        let y = (rnd(mut s) * 32.0).to_f32()
+        let (a, b): (i32, i32) = (0, 0)
+        for i in 0..e.lines.len() / 4 { a += passes(e.lines, i, x, y) }
+        for i in 0..g.rest.len() / 4 { b += passes(g.rest, i, x, y) }
+        for i in 0..g.times.len() {
+            let r = shard_round(g.corners(i), g.right)
+            for k in 0..3 { b += passes(r, k, x, y) * g.times[i].to_i32() }
+        }
+        assert a == b
+    }
+}
+
+/// Alone; under a figure that turns with them (1); and with one that takes turns away, where they are counted (2).
+/// Or under one with level and upright sides (3).
+fn check_heap(way: i32) {
+    let p = heap_of(17_000, 7)
+    if way == 1 { p.move_to(4.0, 4.0); p.line_to(20.5, 6.0); p.line_to(9.0, 27.5); p.close() }
+    if way == 2 { p.move_to(4.0, 4.0); p.line_to(9.0, 27.5); p.line_to(20.5, 6.0); p.close() }
+    if way == 3 { p.move_to(9.0, 5.0); p.line_to(22.5, 5.0); p.line_to(27.0, 9.0); p.line_to(27.0, 21.0); p.line_to(22.5, 26.3); p.line_to(9.0, 26.3); p.line_to(5.0, 21.0); p.line_to(5.0, 9.0); p.close() }
+    let e = flatten(p, geo.Mat.identity(), 0.05)
+    let g = shards_must(p)
+    let real = truth(e.lines, .NonZero, 32, 32, 48)
+    let got = banded(g, .NonZero, 32, 32, 16)
+    let (top, mean) = worst(got, real)
+    let (_, mid) = worst(banded(e, .NonZero, 32, 32, 16), real)
+    // Much of it is due to the truth, with only 48 lines.
+    assert mean < 1.5
+    assert mean < mid + 0.1
+    assert top < 14.0
+    // Whatever the band, the same but for rounding.
+    for h in [7i32, 32] { assert most_apart(banded(g, .NonZero, 32, 32, h), got) <= 1 }
+}
+test "heaps of triangles come out close to the truth" { check_heap(0) }
+test "heaps of triangles under a figure come out close to the truth" { check_heap(1) }
+test "heaps of triangles with holes come out close to the truth" { check_heap(2) }
+test "heaps of triangles under level sides come out close to the truth" { check_heap(3) }
+
+test "heaps of triangles go by their edges for the even-odd rule" {
+    let p = heap_of(17_000, 9)
+    let e = flatten(p, geo.Mat.identity(), 0.05)
+    assert most_apart(banded(shards_must(p), .EvenOdd, 32, 32, 16), banded(e, .EvenOdd, 32, 32, 16)) <= 3
+}
+
+test "only heaps of triangles are taken apart" {
+    assert shards_from(heap_of(4000, 3)) is .None
+    let p = geo.Path.new()
+    let s: u64 = 3
+    p.move_to(1.0, 1.0)
+    for _ in 0..60_000 { p.line_to(rnd(mut s) * 31.0, rnd(mut s) * 31.0) }
+    assert shards_from(p) is .None
+    // Nor small ones all over the place.
+    let few = geo.Path.new()
+    for _ in 0..20_000 {
+        let (x, y) = (rnd(mut s) * 31.0, rnd(mut s) * 31.0)
+        few.move_to(x, y); few.line_to(x + 0.1, y); few.line_to(x, y + 0.1); few.close()
+    }
+    assert shards_from(few) is .None
+    // Nor what leaves the view, or has no numbers.
+    let q = heap_of(18_000, 3)
+    q.move_to(1.0, 1.0); q.line_to(99.0, 1.0); q.line_to(5.0, 5.0); q.close()
+    assert shards_from(q) is .None
+}
+
+test "edges through the corner of a pixel are seen from both sides" {
+    let p = geo.Path.new()
+    // Down and to the left, through (8, 8), by the side of a needle's other edge.
+    p.move_to(12.0, 4.0); p.line_to(4.0, 12.0); p.line_to(4.0, 11.99); p.close()
+    // Enough thin ones in the same pixel for lines both ways.
+    for i in 0..8 {
+        let x = 8.1 + i.to_f64() * 0.1
+        p.move_to(x, 6.0); p.line_to(x + 0.3, 11.0); p.line_to(x + 0.301, 11.0); p.close()
+        p.move_to(6.0, x); p.line_to(11.0, x + 0.3); p.line_to(11.0, x + 0.301); p.close()
+    }
+    let got = banded(flatten(p, geo.Mat.identity(), 0.05), .NonZero, 16, 16, 16)
+    assert got[8 * 16 + 8] < 12
+}
+
+test "level edges are left when the others cancel out" {
+    // A square, and a bridge to it and back.
+    let e: Vec<f32> = [1.0, 1.0, 5.0, 1.0, 5.0, 1.0, 5.0, 4.0, 5.0, 4.0, 1.0, 4.0, 1.0, 4.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 7.0, 2.0, 9.0, 2.0, 9.0, 2.0, 7.0, 2.0]
+    let l = shard_settle(e)
+    assert l.len() == 16
+    // Closed still: every corner is left as often as it is reached.
+    let (x, y): (f32, f32) = (0.0, 0.0)
+    let level: u64 = 0
+    for i in 0..4 {
+        x += (l[i * 4 + 2] - l[i * 4]) * l[i * 4 + 1]
+        y += l[i * 4 + 3] - l[i * 4 + 1]
+        if l[i * 4 + 1] == l[i * 4 + 3] { level += 1 }
+    }
+    // Its two level sides go in opposite directions: 4 long at y = 1, and 4 back at y = 4.
+    assert level == 2 && y == 0.0 && x < 0.0
+}

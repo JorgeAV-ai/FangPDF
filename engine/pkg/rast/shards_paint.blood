@@ -1,0 +1,607 @@
+/// Dense tiles of a heap of triangles.
+///
+/// Every pixel is cut by 2 level lines and 2 upright ones, each with 1024 points. On a line a triangle is a run of points,
+/// set in a map of bits: whatever overlaps there, that is the union, and nothing has to be added up. The map of a tile stays
+/// in the nearest caches.
+///
+/// So few lines see more or less than there is. How much is known: the area of the triangles in a pixel is cheap to work out,
+/// so is what the other edges cover by themselves, and the runs on each line are added up too. Lines around the pixel tell how the points set go with that sum (regression),
+/// and the part of the error that goes with it is taken away. Lines that run along a thin triangle see it badly and those
+/// across it see it well, so each pixel goes by the direction with less error left around it.
+///
+/// The other edges of the path may add turns or take them away. Where they add, all is painted; where they leave
+/// nothing, the triangles are. Where they take turns away the triangles would have to be counted: such tiles are given back.
+namespace rast
+
+const SHARD_LINES: u64 = 2
+/// Lines of a tile one way, points along one, and its bytes with some to spare.
+const SHARD_ALL: u64 = 32
+const SHARD_LONG: f32 = 16384.0
+const SHARD_ROW: u64 = 2064
+/// Bytes of a map: a power of two, to go through a mask.
+const SHARD_MAP: u64 = 131_072
+/// Pixels to either side that say how well the lines agree.
+const SHARD_NEAR: u64 = 4
+/// Sums of runs: this many pixels per line, with some to spare on both sides.
+const SHARD_WIDE: u64 = 20
+/// Where the lines around agree on everything they say nothing: then what is missing is taken as if laid at random.
+const SHARD_DOUBT: f32 = 0.003
+/// Triangles this thin, in pixels, are as good as lines with a weight.
+const SHARD_THIN: f32 = 0.06
+
+struct Shatter {
+    // Triangles in the tile row, how many times, and the tiles they meet.
+    who: Vec<u32> = []
+    from: Vec<u32> = []
+    to: Vec<u32> = []
+    // And their extent there.
+    lo: Vec<f32> = []
+    hi: Vec<f32> = []
+    // The same by tiles: where each begins in `list`, which has places in `who`.
+    starts: Vec<u32> = []
+    list: Vec<u32> = []
+    bits: Vec<u8> = []
+    // Points set by each triangle, added up, per line and pixel.
+    seen: Vec<i32> = []
+    // Area of the triangles in every pixel of the row of tiles, with one more all around, and how long its rows are.
+    area: Vec<f32> = []
+    wide: u64 = 0
+    cover: Vec<u8> = []
+    // Where the other edges cross the lines.
+    turns: Vec<u64> = []
+    // Tiles given back.
+    back: Vec<bool> = []
+    out: Vec<u8> = []
+}
+fn Shatter.bytes(t: Shatter) -> u64 { (t.who.cap() + t.from.cap() + t.to.cap() + t.lo.cap() + t.hi.cap() + t.starts.cap() + t.list.cap() + t.seen.cap() + t.area.cap()) * 4 + t.bits.cap() + t.back.cap() + t.cover.cap() + t.out.cap() + t.turns.cap() * 8 }
+
+/// How far the triangle at `o` in `sides` reaches sideways between two heights; the first is over the second when it does not get there.
+@inline(always)
+@overflow(wrap)
+priv fn shard_reach(s: [f32], o: u64, top: f32, bot: f32) -> (f32, f32) {
+    let x = std.simd.f32x4.load_slice(s, o)
+    let y = std.simd.f32x4.load_slice(s, o + 4)
+    let m = std.simd.f32x4.load_slice(s, o + 8)
+    let a = std.f32.max(top, y.lane(0))
+    let b = std.f32.min(bot, y.lane(3))
+    if a > b { return (1.0, 0.0) }
+    let p = std.simd.f32x4.fma(std.simd.f32x4.splat(a) - y, m, x)
+    let q = std.simd.f32x4.fma(std.simd.f32x4.splat(b) - y, m, x)
+    let mid = y.lane(2)
+    let r = if a < mid { p.lane(1) } else { p.lane(2) }
+    let t = if b < mid { q.lane(1) } else { q.lane(2) }
+    let lo = std.f32.min(std.f32.min(p.lane(0), q.lane(0)), std.f32.min(r, t))
+    let hi = std.f32.max(std.f32.max(p.lane(0), q.lane(0)), std.f32.max(r, t))
+    if a < mid && mid < b { (std.f32.min(lo, x.lane(2)), std.f32.max(hi, x.lane(2))) } else { (lo, hi) }
+}
+
+/// Paints the sheet into `t.out`, but for the tiles marked in `t.back`.
+@overflow(wrap)
+fn Shatter.paint(mut t: Shatter, g: Shards, sh: Sheet, st: Style, mut s: Scratch) {
+    let ty = sh.y0 & -TILE
+    let tx = sh.x0 >> 4
+    let cols = (((sh.x0 + sh.w.to_i32() - 1) >> 4) - tx + 1).to_u64()
+    let (top, bot) = (ty.to_f32(), (ty + TILE).to_f32())
+    let left = (tx * 16).to_f32()
+    t.who.clear(); t.from.clear(); t.to.clear(); t.lo.clear(); t.hi.clear()
+    let count = Vec.filled(cols, 0u32)
+    let starts = Vec.filled(cols + 1, 0u32)
+    let spans: [f32] = g.spans
+    for i in 0..spans.len / 2 {
+        if spans[i * 2] >= bot || spans[i * 2 + 1] <= top { continue }
+        let (lo, hi) = shard_reach(g.sides, i * SHARD_SIDE * 2, top, bot)
+        let (a, b) = (lo - left, hi - left)
+        if b < -0.02 { continue }
+        let k = if a > 0.02 { (a - 0.02).to_i32().to_u64() >> 4 } else { 0u64 }
+        let m = (b + 0.02).to_i32().to_u64() >> 4
+        if k >= cols { continue }
+        if m >= cols { m = cols - 1 }
+        t.who.push(i.to_u32()); t.from.push(k.to_u32()); t.to.push(m.to_u32() + 1)
+        t.lo.push(lo); t.hi.push(hi)
+        // Pixels its two longer edges meet in each tile.
+        let rows = std.f32.min(spans[i * 2 + 1], bot) - std.f32.max(spans[i * 2], top)
+        let met = (((rows + b - a) / (m - k + 1).to_i32().to_f32()).to_i32().to_u32() + 1) * 2 * g.times[i]
+        for c in k..m + 1 { count[c] += met; starts[c + 1] += 1 }
+    }
+    for c in 0..cols { starts[c + 1] += starts[c] }
+    let at = Vec.filled(cols, 0u32)
+    for c in 0..cols { at[c] = starts[c] }
+    grow(mut t.list, starts[cols].to_u64(), 0u32)
+    for j in 0..t.who.len() {
+        for c in t.from[j].to_u64()..t.to[j].to_u64() { t.list[at[c].to_u64()] = j.to_u32(); at[c] += 1 }
+    }
+    grow(mut t.bits, SHARD_MAP + 8, 0u8)
+    grow(mut t.seen, SHARD_WIDE * SHARD_ALL * 2, 0i32)
+    t.survey(g, count, tx * 16, ty)
+    grow(mut t.out, sh.w * sh.h, 0u8)
+    t.back = Vec.filled(cols, false)
+    let near = shard_nearby(g.rest, top, bot)
+    t.starts = starts
+    if near.len() > 0 { t.figures(near, count, tx * 16, ty, mut s) }
+    let c: u64 = 0
+    while c < cols {
+        if count[c] >= DENSE {
+            t.tile(g, near, sh, st, c, (tx + c.to_i32()) * 16, ty)
+            c += 1
+            continue
+        }
+        let f = c
+        while f < cols && count[f] < DENSE { f += 1 }
+        t.sparse(g, near, sh, st, c, f, tx, mut s)
+        c = f
+    }
+}
+
+/// Adds what the other edges cover on their own to the areas. Thin level strokes would be missed otherwise.
+@overflow(wrap)
+priv fn Shatter.figures(mut t: Shatter, near: [f32], count: [u32], x: i32, y: i32, mut s: Scratch) {
+    let some = false
+    for c in count { some = some || c >= DENSE }
+    if !some { return }
+    let w = count.len * 16
+    let sub = Sheet { x0: x, y0: y, w, h: 16, stride: w + 2, words: 0 }
+    let keys: Vec<u32> = [k.to_u32() for k in 0..near.len / 4]
+    solve_sheet(near, keys, [], sub, .NonZero, true, mut s)
+    grow(mut t.cover, w * 16, 0u8)
+    write_sheet(sub, Style { rule: .NonZero, aa: true, spans: false }, mut s, mut t.cover.slice_mut(0, w * 16), 0, w)
+    for r in 0..16 { for i in 0..w { t.area[(r + 1) * t.wide + i + 1] += t.cover[r * w + i].to_i32().to_f32() * (1.0 / 255.0) } }
+}
+
+/// The edges that are somewhere between two heights.
+priv fn shard_nearby(e: [f32], top: f32, bot: f32) -> Vec<f32> {
+    let near: Vec<f32> = []
+    for i in 0..e.len / 4 {
+        if (e[i * 4 + 1] < bot || e[i * 4 + 3] < bot) && (e[i * 4 + 1] > top || e[i * 4 + 3] > top) { for k in 0..4 { near.push(e[i * 4 + k]) } }
+    }
+    near
+}
+
+/// Paints the tiles given back, exactly.
+fn Shatter.mend(mut t: Shatter, g: Shards, sh: Sheet, st: Style, mut s: Scratch) {
+    let ty = sh.y0 & -TILE
+    let near = shard_nearby(g.rest, ty.to_f32(), (ty + TILE).to_f32())
+    for c in 0..t.back.len() { if t.back[c] { t.sparse(g, near, sh, st, c, c + 1, sh.x0 >> 4, mut s) } }
+}
+
+/// Tiles `c..f`, exactly.
+@overflow(wrap)
+priv fn Shatter.sparse(mut t: Shatter, g: Shards, near: [f32], sh: Sheet, st: Style, c: u64, f: u64, tx: i32, mut s: Scratch) {
+    let x0 = if c == 0 { sh.x0 } else { (tx + c.to_i32()) << 4 }
+    let x1 = clamp_i32((tx + f.to_i32()) << 4, x0, sh.x0 + sh.w.to_i32())
+    let w = (x1 - x0).to_u64()
+    let lines: Vec<f32> = near.to_vec()
+    // A triangle that is all to the left has no turns here.
+    for j in 0..t.who.len() {
+        if t.from[j].to_u64() >= f || t.to[j].to_u64() <= c { continue }
+        let i = t.who[j].to_u64()
+        let r = shard_round(g.corners(i), g.right)
+        for _ in 0..g.times[i] { for k in 0..12 { lines.push(r[k]) } }
+    }
+    let from = (x0 - sh.x0).to_u64()
+    if lines.is_empty() {
+        for r in 0..sh.h { std.slice.fill(mut t.out.slice_mut(r * sh.w + from, r * sh.w + from + w), 0u8) }
+        return
+    }
+    let keys: Vec<u32> = [k.to_u32() for k in 0..lines.len() / 4]
+    let sub = Sheet { x0, y0: sh.y0, w, h: sh.h, stride: w + 2, words: 0 }
+    solve_sheet(lines, keys, [], sub, st.rule, true, mut s)
+    write_sheet(sub, st, mut s, mut t.out.slice_mut(0, sh.w * sh.h), from, sh.w)
+}
+
+@overflow(wrap)
+priv fn Shatter.tile(mut t: Shatter, g: Shards, near: [f32], sh: Sheet, st: Style, c: u64, x: i32, y: i32) {
+    // Where the first point of each line is, between two pixels.
+    let shift: [f32; 36] = [0.0; 36]
+    let depth: [f32; 36] = [0.0; 36]
+    for l in 0..36 {
+        let v = ((x >> 4) * 7 + y * 3 + l.to_i32()).to_f64() * 0.6180339887498949
+        shift[l] = (1.0 - (v - std.f64.floor(v))).to_f32()
+        depth[l] = (l.to_i32().to_f32() + 0.5) / SHARD_LINES.to_i32().to_f32()
+    }
+    let (fx, fy) = (x.to_f32(), y.to_f32())
+    let list = t.list.view_of()[t.starts[c].to_u64()..t.starts[c + 1].to_u64()]
+    let bits = t.bits.slice_mut(0, SHARD_MAP)
+    let seen = t.seen.slice_mut(0, SHARD_WIDE * SHARD_ALL * 2)
+    for j in list {
+        let o = t.who[j.to_u64()].to_u64() * SHARD_SIDE * 2
+        let (lo, hi) = shard_reach(g.sides, o + SHARD_SIDE, fx, fx + 16.0)
+        shard_draw(mut bits, mut seen[0..SHARD_WIDE * SHARD_ALL], g.sides, o, fx, fy, lo - fy, hi - fy, shift, depth)
+    }
+    let any = false
+    if near.len > 0 {
+        let r = shard_rest(near, false, if g.right { -1 } else { 1 }, fx, fy, shift, depth, mut t.turns, mut bits, mut seen[0..SHARD_WIDE * SHARD_ALL])
+        if r < 0 { t.back[c] = true; shard_wipe(mut bits, mut seen); return }
+        any = r > 0
+    }
+    let sums = ShardSums {}
+    shard_count(mut bits, seen, mut sums, false)
+    let (left, right) = (x.to_f32(), (x + TILE).to_f32())
+    for j in list {
+        let o = t.who[j.to_u64()].to_u64() * SHARD_SIDE * 2
+        let lo = std.f32.max(t.lo[j.to_u64()], left) - left
+        let hi = std.f32.min(t.hi[j.to_u64()], right) - left
+        shard_draw(mut bits, mut seen[SHARD_WIDE * SHARD_ALL..SHARD_WIDE * SHARD_ALL * 2], g.sides, o + SHARD_SIDE, fy, fx, lo, hi, shift, depth)
+    }
+    if any && shard_rest(g.rest, true, if g.right { 1 } else { -1 }, fy, fx, shift, depth, mut t.turns, mut bits, mut seen[SHARD_WIDE * SHARD_ALL..SHARD_WIDE * SHARD_ALL * 2]) < 0 {
+        t.back[c] = true
+        shard_wipe(mut bits, mut seen)
+        return
+    }
+    shard_count(mut bits, seen, mut sums, true)
+    let ink = shard_judge(sums, t.area, t.wide, c * 16)
+    std.slice.fill(mut seen, 0i32)
+    for r in 0..sh.h {
+        let v = (sh.y0 - y).to_u64() + r
+        for u in 0..16 {
+            let px = x + u.to_i32() - sh.x0
+            if px < 0 || px >= sh.w.to_i32() { continue }
+            t.out[r * sh.w + px.to_u64()] = to_byte(ink[(v * 16 + u) & 255], st)
+        }
+    }
+}
+fn shard_wipe(mut bits: [u8], mut seen: [i32]) {
+    std.slice.fill(mut bits, 0u8)
+    std.slice.fill(mut seen, 0i32)
+}
+
+/// What the lines say of every pixel, first the level ones and from 256 on the upright ones: the share of points set, the
+/// sum of the runs, and the products of how far the lines of a pixel are from each other in both.
+struct ShardSums {
+    ink: [f32; 512] = [0.0; 512]
+    run: [f32; 512] = [0.0; 512]
+    ink2: [f32; 512] = [0.0; 512]
+    both: [f32; 512] = [0.0; 512]
+    run2: [f32; 512] = [0.0; 512]
+}
+
+/// The coverage of every pixel. `area` has the row of tiles, `wide` a row, and the tile begins at column `from`.
+@overflow(wrap)
+priv fn shard_judge(s: ShardSums, area: [f32], wide: u64, from: u64) -> [f32; 256] {
+    let ink2 = shard_around(s.ink2)
+    let both = shard_around(s.both)
+    let run2 = shard_around(s.run2)
+    let out: [f32; 256] = [0.0; 256]
+    for k in 0..256 {
+        let (x, y) = (k & 15, k >> 4)
+        let real = area[(y + 1) * wide + from + x + 1]
+        let ink: [f32; 2] = [0.0, 0.0]
+        let off: [f32; 2] = [0.0, 0.0]
+        for d in 0..2 {
+            let o = d * 256 + k
+            let b = (both[o] + SHARD_DOUBT * (1.0 - s.ink[o])) / (run2[o] + SHARD_DOUBT)
+            let miss = b * (real - s.run[o])
+            ink[d] = std.f32.min(std.f32.max(s.ink[o] + miss, 0.0), 1.0)
+            // What is left of the error; a long way to go is not to be trusted either.
+            off[d] = std.f32.max(ink2[o] - b * both[o], 0.0) + miss * miss * 20.0 + 0.000000001
+        }
+        out[k] = (ink[0] * off[1] + ink[1] * off[0]) / (off[0] + off[1])
+    }
+    out
+}
+
+/// Sums over the pixels around, inside the tile.
+@overflow(wrap)
+priv fn shard_around(v: [f32; 512]) -> [f32; 512] {
+    let half: [f32; 512] = [0.0; 512]
+    let out: [f32; 512] = [0.0; 512]
+    for k in 0..512 {
+        let x = k & 15
+        let a = if x > SHARD_NEAR { x - SHARD_NEAR } else { 0u64 }
+        let b = std.num.min(x + SHARD_NEAR, 15)
+        let s: f32 = 0.0
+        for j in a..b + 1 { s += v[k - x + j] }
+        half[k] = s
+    }
+    for k in 0..512 {
+        let y = (k >> 4) & 15
+        let a = if y > SHARD_NEAR { y - SHARD_NEAR } else { 0u64 }
+        let b = std.num.min(y + SHARD_NEAR, 15)
+        let s: f32 = 0.0
+        for j in a..b + 1 { s += half[k - y * 16 + j * 16] }
+        out[k] = s
+    }
+    out
+}
+
+/// Counts the points set in every pixel, line by line, and clears the map.
+@overflow(wrap)
+priv fn shard_count(mut g: [u8], seen: [i32], mut s: ShardSums, upright: bool) {
+    let ones = std.simd.u8x16.splat(1)
+    let from = if upright { SHARD_ALL * SHARD_WIDE } else { 0u64 }
+    for a in 0..16 {
+        for b in 0..16 {
+            let ink: [f32; 2] = [0.0, 0.0]
+            let run: [f32; 2] = [0.0, 0.0]
+            for l in 0..SHARD_LINES {
+                let o = (a * SHARD_LINES + l) * SHARD_ROW + b * 128
+                let n = std.simd.u8x16.splat(0)
+                for k in 0..8 { n = std.simd.u8x16.wrapping_add(n, std.simd.u8x16.popcount(std.simd.u8x16.load(g, o + k * 16))) }
+                ink[l] = std.simd.u32x4.reduce_add(std.simd.u8x16.udot(std.simd.u32x4.splat(0), n, ones)).to_f32() * (1.0 / 1024.0)
+                run[l] = seen[from + (a * SHARD_LINES + l) * SHARD_WIDE + b].to_f32() * (1.0 / 1024.0)
+            }
+            let k = (if upright { 256 + b * 16 + a } else { a * 16 + b }) & 511
+            let (i, r) = ((ink[0] - ink[1]) * 0.5, (run[0] - run[1]) * 0.5)
+            s.ink[k] = (ink[0] + ink[1]) * 0.5
+            s.run[k] = (run[0] + run[1]) * 0.5
+            s.ink2[k] = i * i * 2.0
+            s.both[k] = i * r * 2.0
+            s.run2[k] = r * r * 2.0
+        }
+    }
+    std.slice.fill(mut g[0..SHARD_ALL * SHARD_ROW], 0u8)
+}
+
+/// Works out the area of the triangles in the pixels of the dense tiles; others may miss some.
+@overflow(wrap)
+priv fn Shatter.survey(mut t: Shatter, g: Shards, count: [u32], x: i32, y: i32) {
+    // Dense tiles before each one.
+    let before = Vec.filled(count.len + 1, 0u32)
+    for c in 0..count.len { before[c + 1] = before[c] + (if count[c] >= DENSE { 1u32 } else { 0u32 }) }
+    if before[count.len] == 0 { return }
+    let cols = count.len * 16
+    t.wide = cols + 2
+    grow(mut t.area, t.wide * 18, 0.0f32)
+    let area = t.area.slice_mut(0, t.wide * 18)
+    std.slice.fill(mut area, 0.0f32)
+    let (fx, fy) = (x.to_f32(), y.to_f32())
+    for j in 0..t.who.len() {
+        if before[t.from[j].to_u64()] == before[t.to[j].to_u64()] { continue }
+        let o = t.who[j].to_u64() * SHARD_SIDE * 2
+        if g.sides[o + 7] - g.sides[o + 4] >= g.sides[o + SHARD_SIDE + 7] - g.sides[o + SHARD_SIDE + 4] {
+            shard_area(mut area[t.wide..t.wide * 17], g.sides, o, fx, fy, 0.0, 16.0, 16, t.wide, cols, 1)
+        } else {
+            shard_area(mut area[1..t.wide * 18], g.sides, o + SHARD_SIDE, fy, fx, t.lo[j] - fx, t.hi[j] - fx, cols, 1, 16, t.wide)
+        }
+    }
+}
+
+/// Adds the area of the triangle at `at` in `sides`, taller than wide, to `area`: `rows` rows of `cols` pixels and one more
+/// at both ends. From a row to the next there are `down` places, and `side` from a pixel to the next. Only what is from
+/// `lo` to `hi` counts. (Columns are rows for a triangle seen from the other side.)
+@inline(always)
+@overflow(wrap)
+priv fn shard_area(mut area: [f32], s: [f32], at: u64, ox: f32, oy: f32, lo: f32, hi: f32, rows: u64, down: u64, cols: u64, side: u64) {
+    let x = std.simd.f32x4.load_slice(s, at)
+    let y = std.simd.f32x4.load_slice(s, at + 4) - std.simd.f32x4.splat(oy)
+    let m = std.simd.f32x4.load_slice(s, at + 8)
+    let a = std.f32.max(std.f32.max(lo - 0.02, y.lane(0)), 0.0)
+    let b = std.f32.min(std.f32.min(hi + 0.02, y.lane(3)), rows.to_i32().to_f32())
+    if !(a < b) { return }
+    let base = x - std.simd.f32x4.splat(ox) - y * m
+    let r = a.to_i32().to_u64()
+    let end = std.num.min(std.f32.ceil(b).to_i32().to_u64(), rows)
+    let mid = y.lane(2)
+    // Whole rows without a corner go four at a time.
+    let from = if y.lane(0) > r.to_i32().to_f32() { r + 1 } else { r }
+    let to = if y.lane(3) < end.to_i32().to_f32() { end - 1 } else { end }
+    let above = mid >= to.to_i32().to_f32()
+    if !(x.lane(3) < SHARD_THIN) || from >= to || !(above || mid <= from.to_i32().to_f32()) {
+        shard_slices(mut area, base, m, mid, a, b, r, end, down, cols, side)
+        return
+    }
+    if from > r { shard_slices(mut area, base, m, mid, a, b, r, from, down, cols, side) }
+    if to < end { shard_slices(mut area, base, m, mid, a, b, to, end, down, cols, side) }
+    r = from
+    let (c, n) = if above { (base.lane(1), m.lane(1)) } else { (base.lane(2), m.lane(2)) }
+    // Its middle line, and how wide it is around it.
+    let lean = (m.lane(0) + n) * 0.5
+    let step = std.f32.abs(lean)
+    let start = std.simd.f32x4.splat((base.lane(0) + c) * 0.5 + (if lean < 0.0 { lean } else { 0.0 }) + 1.0)
+    let leans = std.simd.f32x4.splat(lean)
+    let (wide, grows) = (std.simd.f32x4.splat(c - base.lane(0) + (n - m.lane(0)) * 0.5), std.simd.f32x4.splat(n - m.lane(0)))
+    let over = std.simd.f32x4.splat(1.0 / std.f32.max(step, 0.000001))
+    let less = std.simd.f32x4.splat(step - 1.0)
+    let (zero, one, most) = (std.simd.f32x4.splat(0.0), std.simd.f32x4.splat(1.0), std.simd.f32x4.splat(cols.to_i32().to_f32()))
+    let v = std.simd.f32x4.from_array([0.0, 1.0, 2.0, 3.0]) + std.simd.f32x4.splat(r.to_i32().to_f32())
+    let o = r * down
+    while r < to {
+        let u = std.simd.f32x4.fma(v, leans, start)
+        let w = std.simd.f32x4.abs(std.simd.f32x4.fma(v, grows, wide))
+        // The pixel where it is at the lesser end of each row, and the part of the row when it is in the next one.
+        let k = std.simd.f32x4.min(std.simd.f32x4.max(u, zero), most).to_i32()
+        let p = w * std.simd.f32x4.min(std.simd.f32x4.max((u - k.to_f32() + less) * over, zero), one)
+        let q = w - p
+        shard_two(mut area, o + k.lane(0).to_u32().to_u64() * side, side, q.lane(0), p.lane(0))
+        if r + 3 < to {
+            shard_two(mut area, o + down + k.lane(1).to_u32().to_u64() * side, side, q.lane(1), p.lane(1))
+            shard_two(mut area, o + down * 2 + k.lane(2).to_u32().to_u64() * side, side, q.lane(2), p.lane(2))
+            shard_two(mut area, o + down * 3 + k.lane(3).to_u32().to_u64() * side, side, q.lane(3), p.lane(3))
+        } else {
+            if r + 1 < to { shard_two(mut area, o + down + k.lane(1).to_u32().to_u64() * side, side, q.lane(1), p.lane(1)) }
+            if r + 2 < to { shard_two(mut area, o + down * 2 + k.lane(2).to_u32().to_u64() * side, side, q.lane(2), p.lane(2)) }
+        }
+        v = v + std.simd.f32x4.splat(4.0)
+        r += 4
+        o += down * 4
+    }
+}
+@inline(always) @overflow(wrap)
+priv fn shard_two(mut g: [f32], o: u64, side: u64, a: f32, b: f32) { g[o] += a; g[o + side] += b }
+
+/// `shard_area` for any triangle, in eight slices per row.
+@overflow(wrap)
+priv fn shard_slices(mut area: [f32], base: simd<f32, 4>, m: simd<f32, 4>, mid: f32, top: f32, bot: f32, from: u64, end: u64, down: u64, cols: u64, side: u64) {
+    let far = cols.to_i32().to_f32()
+    for r in from..end {
+        let o = r * down + side
+        for j in 0..8 {
+            // A slice may be there only in part.
+            let v = r.to_i32().to_f32() + j.to_i32().to_f32() * 0.125
+            let (a, b) = (std.f32.max(v, top), std.f32.min(v + 0.125, bot))
+            if !(a < b) { continue }
+            let y = (a + b) * 0.5
+            let p = base.lane(0) + m.lane(0) * y
+            let q = if y < mid { base.lane(1) + m.lane(1) * y } else { base.lane(2) + m.lane(2) * y }
+            let x0 = std.f32.min(std.f32.max(std.f32.min(p, q), 0.0), far)
+            let x1 = std.f32.min(std.f32.max(std.f32.max(p, q), 0.0), far)
+            let k = x0.to_i32()
+            while x0 < x1 {
+                let e = std.f32.min(x1, (k + 1).to_f32())
+                area[o + k.to_u64() * side] += (e - x0) * (b - a)
+                x0 = e
+                k += 1
+            }
+        }
+    }
+}
+
+/// First line at `y` or under it.
+@inline(always) @overflow(wrap)
+priv fn shard_line(y: f32) -> u64 {
+    let v = std.f32.ceil(y * 2.0 - 0.5)
+    if !(v > 0.0) { 0 } else if v > 32.0 { 32 } else { v.to_i32().to_u64() }
+}
+
+/// Sets the points of the triangle at `at` in `sides` on the lines from `lo` to `hi`, which are in the tile like `depth`; the tile begins at `ox`, `oy`.
+@inline(always)
+@overflow(wrap)
+priv fn shard_draw(mut g: [u8], mut seen: [i32], s: [f32], at: u64, ox: f32, oy: f32, lo: f32, hi: f32, shift: [f32; 36], depth: [f32; 36]) {
+    let x = std.simd.f32x4.load_slice(s, at)
+    let y = std.simd.f32x4.load_slice(s, at + 4) - std.simd.f32x4.splat(oy)
+    let l = shard_line(std.f32.max(lo - 0.02, y.lane(0)))
+    let end = shard_line(std.f32.min(hi + 0.02, y.lane(3)))
+    if l >= end || end > SHARD_ALL { return }
+    let slopes = std.simd.f32x4.load_slice(s, at + 8)
+    let scale = std.simd.f32x4.splat(1024.0)
+    // Where its edges, or what they would go on as, cross the top of the tile.
+    let base = (x - std.simd.f32x4.splat(ox) - y * slopes) * scale
+    let m = slopes * scale
+    let mid = y.lane(2)
+    let above = mid > depth[l]
+    if above && mid <= depth[end - 1] {
+        while l < end {
+            let d = depth[l]
+            let p = shard_at(base.lane(0), m.lane(0), d, shift[l])
+            let q = if d < mid { shard_at(base.lane(1), m.lane(1), d, shift[l]) } else { shard_at(base.lane(2), m.lane(2), d, shift[l]) }
+            shard_run(mut g, mut seen, l, std.num.min(p, q), std.num.max(p, q))
+            l += 1
+        }
+        return
+    }
+    let (a, b, n) = (base.lane(0), if above { base.lane(1) } else { base.lane(2) }, if above { m.lane(1) } else { m.lane(2) })
+    let thin = x.lane(3) < 0.052 || shard_thin(base, m, above, depth[l], depth[end - 1])
+    let (av, mv) = (std.simd.f32x4.splat(a), std.simd.f32x4.splat(m.lane(0)))
+    let (bv, nv) = (std.simd.f32x4.splat(b), std.simd.f32x4.splat(n))
+    while l < end {
+        let y = std.simd.f32x4.load_slice(depth, l)
+        let o = std.simd.f32x4.load_slice(shift, l)
+        let u = std.simd.f32x4.fma(y, mv, av) + o
+        let v = std.simd.f32x4.fma(y, nv, bv) + o
+        let p = shard_clamp(std.simd.f32x4.min(u, v))
+        let q = shard_clamp(std.simd.f32x4.max(u, v))
+        if thin && l + 3 < end {
+            let w = q - p
+            let r = l * SHARD_ROW
+            shard_set(mut g, r, p.lane(0), w.lane(0))
+            shard_set(mut g, r + SHARD_ROW, p.lane(1), w.lane(1))
+            shard_set(mut g, r + SHARD_ROW * 2, p.lane(2), w.lane(2))
+            shard_set(mut g, r + SHARD_ROW * 3, p.lane(3), w.lane(3))
+            // Which pixel a run that ends in the next one goes to does not matter.
+            let o = l * SHARD_WIDE
+            seen[o + (p.lane(0).to_u32() >> 10).to_u64()] += w.lane(0)
+            seen[o + SHARD_WIDE + (p.lane(1).to_u32() >> 10).to_u64()] += w.lane(1)
+            seen[o + SHARD_WIDE * 2 + (p.lane(2).to_u32() >> 10).to_u64()] += w.lane(2)
+            seen[o + SHARD_WIDE * 3 + (p.lane(3).to_u32() >> 10).to_u64()] += w.lane(3)
+        } else {
+            shard_run(mut g, mut seen, l, p.lane(0), q.lane(0))
+            if l + 1 < end { shard_run(mut g, mut seen, l + 1, p.lane(1), q.lane(1)) }
+            if l + 2 < end { shard_run(mut g, mut seen, l + 2, p.lane(2), q.lane(2)) }
+            if l + 3 < end { shard_run(mut g, mut seen, l + 3, p.lane(3), q.lane(3)) }
+        }
+        l += 4
+    }
+}
+@inline(always)
+priv fn shard_clamp(v: simd<f32, 4>) -> simd<i32, 4> { std.simd.f32x4.min(std.simd.f32x4.max(v, std.simd.f32x4.splat(0.0)), std.simd.f32x4.splat(SHARD_LONG)).to_i32() }
+/// Sets `w` < 57 points from `p` on in the line that begins at byte `o`.
+@inline(always) @overflow(wrap)
+priv fn shard_set(mut g: [u8], o: u64, p: i32, w: i32) {
+    let a = o + (p.to_u32() >> 3).to_u64()
+    let v = std.bytes.load_u64_le(g, a) | (((1u64 << (w.to_u32() & 63)) - 1) << (p.to_u32() & 7))
+    std.bytes.store_u64_le_slice(mut g, a, v)
+}
+/// Point where an edge crosses a line, as in the loop above.
+@inline(always)
+priv fn shard_at(a: f32, m: f32, y: f32, shift: f32) -> i32 {
+    std.f32.min(std.f32.max(std.simd.f32x4.fma(std.simd.f32x4.splat(y), std.simd.f32x4.splat(m), std.simd.f32x4.splat(a)).lane(0) + shift, 0.0), SHARD_LONG).to_i32()
+}
+/// Sets the points `a..b` of line `l` and adds them up by pixels.
+@inline(always)
+@overflow(wrap)
+priv fn shard_run(mut g: [u8], mut seen: [i32], l: u64, a: i32, b: i32) {
+    if a >= b { return }
+    shard_fill(mut g, l, a, b)
+    let i = a
+    while i < b {
+        let e = std.num.min(b, (i | 1023) + 1)
+        seen[l * SHARD_WIDE + (i.to_u32() >> 10).to_u64()] += e - i
+        i = e
+    }
+}
+/// Sets the points `a..b` of line `l`.
+@overflow(wrap)
+priv fn shard_fill(mut g: [u8], l: u64, a: i32, b: i32) {
+    let i = a.to_u32()
+    let n = b.to_u32()
+    let o = l * SHARD_ROW
+    while i < n {
+        let w = std.num.min(n - i, 56)
+        shard_set(mut g, o, i.to_i32(), w.to_i32())
+        // On whole bytes from here on.
+        i = (i + w) & (if n - i > 56 { 0xffff_fff8u32 } else { 0xffff_ffffu32 })
+    }
+}
+
+/// Sets the points where the turns of `e` are more than 0: 1 if there are any, 0 if not, -1 if some are less. `across`
+/// exchanges x and y; `way` is what an edge that heads down counts.
+@overflow(wrap)
+priv fn shard_rest(e: [f32], across: bool, way: i32, ox: f32, oy: f32, shift: [f32; 36], depth: [f32; 36], mut turns: Vec<u64>, mut g: [u8], mut seen: [i32]) -> i32 {
+    turns.clear()
+    let (i, j) = if across { (1u64, 0u64) } else { (0u64, 1u64) }
+    let far = ox + 16.0
+    for k in 0..e.len / 4 {
+        let o = k * 4
+        let (x0, y0, x1, y1) = (e[o + i], e[o + j], e[o + 2 + i], e[o + 2 + j])
+        let w = way
+        if y0 > y1 { let (a, b) = (x0, y0); x0 = x1; y0 = y1; x1 = a; y1 = b; w = -way }
+        if y0 == y1 || (x0 >= far && x1 >= far) { continue }
+        let l = shard_line(y0 - oy)
+        let end = shard_line(y1 - oy)
+        if l >= end { continue }
+        // Rounded like those of the triangles, so that edges they have in common are in one place.
+        let s = lean_of(x0, y0, x1, y1).to_f32()
+        let a = (x0 - ox - (y0 - oy) * s) * 1024.0
+        let m = s * 1024.0
+        while l < end {
+            turns.push((l << 32) | (shard_at(a, m, depth[l], shift[l]).to_u32().to_u64() << 8) | (128 + w).to_u32().to_u64())
+            l += 1
+        }
+    }
+    std.slice.sort_u64(mut turns.slice_mut(0, turns.len()))
+    let found: i32 = 0
+    let n = turns.len()
+    let sum: i32 = 0
+    for k in 0..n {
+        let l = turns[k] >> 32
+        sum += (turns[k] & 255).to_u32().to_i32() - 128
+        let more = k + 1 < n && turns[k + 1] >> 32 == l
+        let a = ((turns[k] >> 8) & 0xff_ffff).to_u32().to_i32()
+        let b = if more { ((turns[k + 1] >> 8) & 0xff_ffff).to_u32().to_i32() } else { SHARD_LONG.to_i32() }
+        if b > a {
+            if sum < 0 { return -1 }
+            if sum > 0 { shard_run(mut g, mut seen, l, a, b); found = 1 }
+        }
+        if !more { sum = 0 }
+    }
+    found
+}
+
+/// Do the runs of a triangle fit in a word, on the lines at two heights and thus on those between?
+@inline(always)
+priv fn shard_thin(base: simd<f32, 4>, m: simd<f32, 4>, above: bool, first: f32, last: f32) -> bool {
+    let p = base + m * std.simd.f32x4.splat(first)
+    let q = base + m * std.simd.f32x4.splat(last)
+    let a = std.f32.abs((if above { p.lane(1) } else { p.lane(2) }) - p.lane(0))
+    let b = std.f32.abs((if above { q.lane(1) } else { q.lane(2) }) - q.lane(0))
+    a < 54.0 && b < 54.0
+}

@@ -1,0 +1,89 @@
+/// Pictures cut in strips or tiles and drawn one by one, edge to edge.
+///
+/// Painting one after another, two strips that share a pixel cover `a + (1 - a) (1 - a)` of it at best, and strips thinner than a
+/// pixel come out faded all over. So pictures in a row are first put together on their own, adding up the parts that they have of
+/// each pixel, and the whole is laid on the page once.
+namespace engine
+
+/// The pictures drawn last with nothing in between: items from `from` up to `next`, the last of them with `shape`.
+struct Joining {
+    from: u64 = 0
+    next: u64 = 18446744073709551615
+    shape: u32 = NONE
+    box: geo.IRect = geo.IRect {}
+    run: u32 = 0
+    /// Where the last ones are, to tell side by side from one on another.
+    near: Vec<geo.Rect> = []
+}
+const NEAR: u64 = 64
+
+/// Two pictures one on another, by more than a pixel each way: the edges they have in common must not be added up.
+fn stacked(a: geo.Rect, b: geo.Rect) -> bool {
+    std.f64.min(a.x1, b.x1) - std.f64.max(a.x0, b.x0) > 1.0 && std.f64.min(a.y1, b.y1) - std.f64.max(a.y0, b.y0) > 1.0
+}
+
+/// Notes down picture `it`, just pushed, which takes up `r`. `solid`: nothing shows through it.
+fn Ctx.join_image(mut c: Ctx, it: Item, r: geo.Rect, solid: bool) {
+    let n = c.items.len()
+    if n == 0 || c.items[n - 1].shape != it.shape { return }
+    let at = n - 1
+    let j = std.mem.replace(mut c.joining, Joining {})
+    let fresh = Joining { from: at, next: n, shape: it.shape, box: it.box, near: [r] }
+    let fits = solid && it.blend is .Normal && it.alpha >= 1.0
+    let follows = fits && j.next == at && at > 0 && c.items[at - 1].op is .Image && c.items[at - 1].shape == j.shape && c.items[at - 1].clip == it.clip && c.items[at - 1].smask == it.smask
+    if !fits { return }
+    if follows { for q in j.near { if stacked(q, r) { follows = false; break } } }
+    if !follows { c.joining = move fresh; return }
+    let run = j.run
+    if run == 0 && !j.box.meet(it.box).is_empty() {
+        c.book.runs.push(j.box)
+        run = c.book.runs.len().to_u32()
+        for k in j.from..at { let q = c.items[k]; q.mate = run; c.items[k] = q }
+    }
+    let box = join_box(j.box, it.box)
+    if run != 0 {
+        let q = c.items[at]
+        q.mate = run
+        c.items[at] = q
+        c.book.runs[run.to_u64() - 1] = box
+    }
+    let near = std.mem.take(mut j.near)
+    if near.len() < NEAR { near.push(r) } else { near[at % NEAR] = r }
+    c.joining = Joining { from: j.from, next: n, shape: it.shape, box: box, run: run, near: move near }
+}
+
+/// `src` over the pictures of the same run in `dst`: while there is room in a pixel each takes its own part of it, and then the
+/// last one covers the others.
+@overflow(wrap)
+fn row_join(mut dst: [f32], src: [f32], cov: [u8]) {
+    let n = std.num.min(std.num.min(dst.len(), src.len()) / 4, cov.len())
+    for i in 0..n {
+        if cov[i] == 0 { continue }
+        let k = cov[i].to_f32() / 255.0f32
+        let had = dst[i * 4 + 3]
+        let left = 1.0f32 - src[i * 4 + 3] * k
+        let keep = if had > left { std.f32.max(left, 0.0) / had } else { 1.0f32 }
+        let s = std.simd.f32x4.load_slice(src, i * 4) * std.simd.f32x4.splat(k)
+        std.simd.f32x4.store_slice(s + std.simd.f32x4.load_slice(dst, i * 4) * std.simd.f32x4.splat(keep), mut dst, i * 4)
+    }
+}
+
+/// Lays a finished run on the page, under the clip and the soft mask that its items share. `last`: one of them, number `i`.
+fn lay_run(book: Book, scene: u32, last: Item, i: u64, l: Layer, band: geo.IRect, mut to: Layer, mut stack: Vec<ClipEntry>, mut w: Worker) {
+    if last.clip != NONE && !clip_mask(book, scene, last.clip, i.to_i64(), band, mut stack, w.shares, mut w.scratch) { return }
+    let m = std.mem.replace(mut w.mask, rast.Mask.new())
+    solid_mask(l.box, mut m)
+    limit(book, last, stack, band, mut m, mut w)
+    let b = m.box
+    let n = b.w().to_u64()
+    for y in b.y0..b.y1 {
+        let r = (y - b.y0).to_u64() * n
+        let cov = m.data.view_of()[r..r + n]
+        let s = row_at(l.box, b.x0, y) * 4
+        let d = row_at(to.box, b.x0, y) * 4
+        let src = l.px.view_of()[s..s + n * 4]
+        row_source(mut to.px.items.slice_mut(d, d + n * 4), src, cov, 1.0, .Normal)
+        if !to.alone.is_empty() { row_source(mut to.alone.items.slice_mut(d, d + n * 4), src, cov, 1.0, .Normal) }
+    }
+    w.mask = move m
+}

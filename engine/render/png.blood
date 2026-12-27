@@ -1,0 +1,40 @@
+/// PNG of a page: RGB, each row as the difference with the one above, which suits text and flat areas.
+namespace render
+
+fn png(b: engine.Bitmap) -> Vec<u8> {
+    let stride = b.w.to_u64() * 3
+    let h = b.h.to_u64()
+    let rows = Vec.zeroed_u8((stride + 1) * h)
+    for y in 0..h {
+        let at = y * (stride + 1)
+        let row = b.rgb[y * stride..(y + 1) * stride]
+        if y == 0 {
+            for x in 0..stride { rows[at + 1 + x] = row[x] }
+        } else {
+            rows[at] = 2
+            less(mut rows[at + 1..at + 1 + stride], row, b.rgb[(y - 1) * stride..y * stride])
+        }
+    }
+    let out: Vec<u8> = []
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    let head: Vec<u8> = []
+    head.push_u32_be(b.w)
+    head.push_u32_be(b.h)
+    // 8 bits per sample, RGB, and the only compression, filtering and order without interlacing.
+    for v in [8u8, 2, 0, 0, 0] { head.push(v) }
+    chunk(mut out, b"IHDR", head)
+    chunk(mut out, b"IDAT", std.compress.deflate.deflate_zlib_level(rows, 1))
+    chunk(mut out, b"IEND", [])
+    out
+}
+
+fn chunk(mut out: Vec<u8>, kind: [u8], body: [u8]) {
+    out.push_u32_be(body.len().to_u32())
+    out.push_bytes(kind)
+    out.push_bytes(body)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(kind), body))
+}
+
+fn less(mut to: [u8], a: [u8], b: [u8]) {
+    for i in 0..to.len() { to[i] = a[i].wrapping_sub(b[i]) }
+}

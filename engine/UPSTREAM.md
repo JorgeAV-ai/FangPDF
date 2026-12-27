@@ -1,0 +1,29 @@
+# Origin
+
+This folder is a copy of [Sangría](https://github.com/Nsttt/sangria) v0.1.1 (commit
+`c4540f2f70dba856cee36df2a34fb1b738177ea1`), a PDF engine by Nsttt under the [MIT license](LICENSE).
+Third-party data and its licenses are in [THIRD-PARTY.md](THIRD-PARTY.md).
+
+Changes made here:
+
+- `render/`: the command that `fastpdf` runs.
+- `portable/`: the same command without the code only Macs can build, for Linux.
+- `workspace.blood`: lists both; `package.lock` pins Blood's `image` package, which `render` uses.
+- `pkg/cos`: `Doc.open_with` opens documents that need a password.
+- `pkg/engine/area.blood`: reduced images add up whole rows first, with the same result.
+- `pkg/engine/engine.blood`, `pkg/color/shade.blood`: color tables of shadings are filled in parallel.
+- `pkg/engine/scan.blood`, `scan_ops.blood`, `flood.blood`: long drawings whose matrix changed after the last `Q` keep the
+  fast path, and it is not tried where a stroke rules it out.
+- `pkg/engine/strips.blood`: only runs with lines too thin to see become tables of strips; clips no longer force one.
+- `pkg/rast/dense.blood`, `dense_order.blood`: the grid of crossings is as long as a power of two and is indexed through a
+  mask, without a bounds check per point.
+- `pkg/rast/steady.blood`: edges that move up to 2 pixels per row add their areas four pixels at a time, without branches.
+- `pkg/rast/merge.blood`, used by `pkg/engine/heap.blood` and `dense.blood`: in huge paths, equal edges count as one with a
+  multiplicity, and those walked both ways vanish.
+- `pkg/rast/shards.blood`, `shards_paint.blood`, used by `heap.blood`, `lazy.blood`, `fill.blood` and `dense.blood`: huge crowds
+  of triangles are painted as runs of bits instead of by their edges.
+- `pkg/rast/cell.blood`: pixels with an edge through the top left corner came out half painted now and then.
+- `pkg/engine/text.blood`: the box of every glyph is kept instead of being worked out each time it is drawn.
+- `pkg/engine/lazy.blood`: the color table of a shading used once is filled with the others, in parallel.
+- `pkg/codec/flate.blood`, `flate_par.blood`: buffers that grow take zeroed pages from the system instead of filling them.
+- `arena/`, the original's registration in pdf-arena, is left out.

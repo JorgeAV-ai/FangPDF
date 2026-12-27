@@ -1,0 +1,59 @@
+namespace engine
+
+fn red_dot(m: str) -> str { "q $m cm BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000> EI Q\n" }
+
+test "a picture cut in strips thinner than a pixel is as solid as a whole one" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // From 20 to 70, down, up and sideways, each strip a little longer than the one before.
+        let down = ""
+        let up = ""
+        let side = ""
+        for i in 0..150u64 {
+            let far = 50.0 + i.to_f64() * 0.07
+            let at = i.to_f64() / 3.0
+            down.push(red_dot("$far 0 0 .333334 20 ${70.0 - at - 1.0 / 3.0}"))
+            up.push(red_dot("$far 0 0 .333334 20 ${20.0 + at}"))
+            side.push(red_dot(".333334 0 0 $far ${20.0 + at} 20"))
+        }
+        for c in [down, up, side] {
+            let v = shot("", "", c, "")
+            assert v.len() == 30000
+            for y in 31..79u64 { for x in 21..69u64 { let p = at(v, x, y); assert p[0] == 255 && p[1] <= 2 && p[2] <= 2 } }
+            assert at(v, 10, 50) == [255u8, 255, 255] && at(v, 50, 10) == [255u8, 255, 255]
+        }
+    }
+}
+
+test "strips keep their edges, their clip and what is under them" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // Two strips of blue and red share the row of pixels from 50 to 51, over green.
+        let blue = "q 50 0 0 9.75 20 50.25 cm BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID 0000ff> EI Q\n"
+        let v = shot("", "", "0 1 0 rg 0 0 100 100 re f\n${blue}${red_dot("50 0 0 9.75 20 40.5")}", "")
+        let p = at(v, 40, 49)
+        assert p[0] >= 62 && p[0] <= 66 && p[1] == 0 && p[2] >= 189 && p[2] <= 193
+        // Half of the last row is still green.
+        let q = at(v, 40, 59)
+        assert q[0] >= 126 && q[0] <= 129 && q[1] >= 126 && q[1] <= 129
+        assert at(v, 40, 65) == [0u8, 255, 0]
+        // Under a clip with slanted sides, and a small picture on a bigger one that comes after a pair.
+        let w = shot("", "", "0 1 0 rg 0 0 100 100 re f 20 40 m 70 40 l 45 60 l h W n\n${blue}${red_dot("50 0 0 9.75 20 40.5")}${blue}", "")
+        assert at(w, 21, 45) == [0u8, 255, 0] && at(w, 45, 45) == [0u8, 0, 255] && at(w, 45, 55) == [255u8, 0, 0]
+    }
+}
+
+test "pictures that lie on one another cover what is below" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let a = "q 60.5 0 0 60.5 10.25 10.25 cm BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID 0000ff> EI Q\n"
+        let v = shot("", "", "$a${red_dot("60.5 0 0 60.5 30.25 30.25")}", "")
+        assert at(v, 50, 50) == [255u8, 0, 0] && at(v, 20, 80) == [0u8, 0, 255]
+        // The edge of the second one over the first: three quarters red, no paper.
+        let p = at(v, 30, 50)
+        assert p[0] >= 189 && p[0] <= 193 && p[1] == 0 && p[2] >= 62 && p[2] <= 66
+        // Twice in the same place, the edge of the page stays as light as painting one over the other leaves it.
+        let w = shot("", "", "$a$a", "")
+        let q = at(w, 10, 50)
+        assert q[0] <= 18 && q[0] >= 14 && q[2] == 255
+        let e = at(shot("", "", "${red_dot("50 0 0 50 20 20.7")}${red_dot("50 0 0 50 20 20.7")}", ""), 40, 79)
+        assert e[0] == 255 && e[1] >= 121 && e[1] <= 127
+    }
+}

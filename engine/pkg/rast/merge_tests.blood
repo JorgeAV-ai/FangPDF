@@ -1,0 +1,90 @@
+namespace rast
+
+/// `fans` where some needles come back several times, some also the other way round, and lines go there and back.
+fn fans_again(turn: bool) -> geo.Path {
+    let p = fans(turn)
+    let once = fans(turn)
+    let n = once.pts.len() / 6
+    let i: u64 = 0
+    while i < n {
+        let q: [f64; 6] = [once.pts[i * 6], once.pts[i * 6 + 1], once.pts[i * 6 + 2], once.pts[i * 6 + 3], once.pts[i * 6 + 4], once.pts[i * 6 + 5]]
+        for _ in 0..i % 5 { p.move_to(q[2], q[3]); p.line_to(q[4], q[5]); p.line_to(q[0], q[1]); p.close() }
+        // Backwards: takes one turn away.
+        if i % 4 == 0 { p.move_to(q[4], q[5]); p.line_to(q[2], q[3]); p.line_to(q[0], q[1]); p.close() }
+        if i % 3 == 0 { p.move_to(2.0, 3.0); p.line_to(q[0], q[1]); p.close() }
+        i += 2
+    }
+    p
+}
+fn merged_of(e: Edges) -> Merged {
+    let marks = Vec.filled(e.lines.len() / 4, 0u32)
+    merge_marks(e.lines, mut marks.slice_mut(0, e.lines.len() / 4))
+    let parts: Vec<Merged> = [merge_part(e.lines, marks, k) for k in 0..MERGE_PARTS]
+    merge_all(parts)
+}
+
+test "equal edges put together leave every winding number as it was" {
+    let e = flatten(fans_again(true), geo.Mat.identity(), 0.05)
+    let g = merged_of(e)
+    assert g.times.len() * 4 == g.lines.len()
+    assert g.times.len() * 2 < e.lines.len() / 4
+    let held: u64 = 0
+    for b in g.bins {
+        held += (b.to - b.from).to_u64()
+        for i in b.from.to_u64()..b.to.to_u64() { assert g.lines[i * 4 + 1] >= b.y0.to_f32() && g.lines[i * 4 + 3] <= b.y1.to_f32() }
+    }
+    assert held == g.times.len()
+    for t in g.times { assert t != 0 }
+    let s: u64 = 11
+    for _ in 0..200 {
+        let x = (rnd(mut s) * 32.0).to_f32()
+        let y = (rnd(mut s) * 32.0).to_f32()
+        let (a, b): (i32, i32) = (0, 0)
+        for i in 0..e.lines.len() / 4 { a += passes(e.lines, i, x, y) }
+        for i in 0..g.times.len() { b += passes(g.lines, i, x, y) * g.times[i] }
+        assert a == b
+    }
+}
+/// 1 or -1 if edge `i` passes left of the point, down or up. Both directions of an edge give the same place.
+fn passes(l: [f32], i: u64, x: f32, y: f32) -> i32 {
+    let down = l[i * 4 + 1] < l[i * 4 + 3]
+    let (a, b) = if down { (i * 4, i * 4 + 2) } else { (i * 4 + 2, i * 4) }
+    if !(l[a + 1] <= y && y < l[b + 1]) { return 0 }
+    let at = l[a].to_f64() + (y.to_f64() - l[a + 1].to_f64()) * (l[b].to_f64() - l[a].to_f64()) / (l[b + 1].to_f64() - l[a + 1].to_f64())
+    if at < x.to_f64() { if down { 1 } else { -1 } } else { 0 }
+}
+
+fn most_apart(a: Vec<u8>, b: Vec<u8>) -> i32 {
+    if a.len() != b.len() { return 999 }
+    let most: i32 = 0
+    for i in 0..a.len() { most = std.num.max(most, std.num.max(a[i].to_i32() - b[i].to_i32(), b[i].to_i32() - a[i].to_i32())) }
+    most
+}
+
+test "crowds paint the same with equal edges put together" {
+    for rule in [Rule.NonZero, Rule.EvenOdd] {
+        for turn in [false, true] {
+            let e = flatten(fans_again(turn), geo.Mat.identity(), 0.05)
+            assert !e.bins.is_empty()
+            let far = banded(e, rule, 32, 32, 16)
+            e.merged = merged_of(e)
+            assert !e.merged.bins.is_empty()
+            assert most_apart(banded(e, rule, 32, 32, 16), far) <= 1
+            // And bands of other heights see the same.
+            assert most_apart(banded(e, rule, 32, 32, 7), banded(e, rule, 32, 32, 32)) <= 1
+        }
+    }
+}
+
+fn comes_back(p: geo.Path) -> bool {
+    let e = flatten(p, geo.Mat.identity(), 0.05)
+    let marks = Vec.filled(e.lines.len() / 4, 0u32)
+    merge_marks(e.lines, mut marks.slice_mut(0, e.lines.len() / 4))
+    let (n, left) = merge_try(e.lines, marks)
+    assert n > 0 && left <= n
+    left * 8 < n * 7
+}
+test "the first part tells whether edges come back" {
+    assert comes_back(fans_again(true))
+    assert !comes_back(fans(true))
+}

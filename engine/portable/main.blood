@@ -1,0 +1,6 @@
+/// The program of `render` without what only Macs have: native code for long functions and the GPU.
+namespace portable
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    provide { std.tasks.PoolTasks, color.Jit.Off } { render.run()? }
+}

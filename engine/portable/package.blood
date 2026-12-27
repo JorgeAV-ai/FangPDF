@@ -1,0 +1,5 @@
+Package {
+    name: "portable"
+    entry: "portable.main"
+    deps: [ Dep { name: "render" }, Dep { name: "color" }, ]
+}

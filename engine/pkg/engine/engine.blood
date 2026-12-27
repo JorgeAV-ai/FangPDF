@@ -1,0 +1,225 @@
+/// Page setup: from a page number and a size in pixels to RGB bytes.
+namespace engine
+
+@derive(Copy, Eq) pub enum Error { NoPage, TooBig }
+pub struct Bitmap { pub w: u32, pub h: u32, pub rgb: Vec<u8>, pub wpt: f64, pub hpt: f64 }
+
+/// Draws page `page` (from 1) with its longest side `side` pixels long, on white.
+pub fn render(mut d: cos.Doc, page: u32, side: u32) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } { render_as(mut d, page, side, false)? }
+/// One page of several, with what they share in `keep`.
+pub fn render_with(mut d: cos.Doc, mut keep: Keep, page: u32, side: u32) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } {
+    if d.mended() != keep.mended { keep = Keep.new(); keep.mended = d.mended() }
+    let k: Vec<Keep> = [std.mem.replace(mut keep, Keep.new())]
+    let r = try render_page(mut d, page, side, false, mut k)
+    if k.try_pop() is .Some(b) { keep = move b }
+    match move r { .Ok(b) => move b, .Err(e) => fail e }
+}
+/// The same; `plain` draws even a huge content by the general path, to compare with it.
+pub fn render_as(mut d: cos.Doc, page: u32, side: u32, plain: bool) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } { let none: Vec<Keep> = []; render_page(mut d, page, side, plain, mut none)? }
+/// `keep` has one, or none for a page on its own.
+fn render_page(mut d: cos.Doc, page: u32, side: u32, plain: bool, mut keep: Vec<Keep>) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } {
+    let r = try d.page(page)
+    let .Ok(p) = move r else { fail .NoPage }
+    if side == 0 || side > 32768 { fail .TooBig }
+    let b = p.crop
+    let w = b[2] - b[0]
+    let h = b[3] - b[1]
+    if !(w > 0.0) || !(h > 0.0) || !std.f64.is_finite(w * h) { fail .NoPage }
+    let turned = p.rotate == 90 || p.rotate == 270
+    let pw = if turned { h } else { w }
+    let ph = if turned { w } else { h }
+    let wpx = if pw >= ph { side } else { std.num.max(1, std.f64.floor(side.to_f64() * pw / ph + 0.5).to_u32()) }
+    let hpx = if pw >= ph { std.num.max(1, std.f64.floor(side.to_f64() * ph / pw + 0.5).to_u32()) } else { side }
+    let t0 = std.perf.now_ns()
+    let out = draw(mut d, p, wpx, hpx, 1, t0, plain, mut keep)
+    // Strokes of partial coverage lie edge to edge, and mixing two neighbours in one pixel one after the other lets the paper
+    // through twice. With several samples per pixel each sample belongs to one of them.
+    if out.faint && out.rgb.is_empty() {
+        let s = if out.items < 4096 { FINE } else { FINE / 2 }
+        let big = draw(mut d, p, wpx * s, hpx * s, s, t0, plain, mut keep)
+        out.rgb = shrink(big.rgb, wpx, hpx, s)
+    }
+    Bitmap { w: wpx, h: hpx, rgb: std.mem.take(mut out.rgb), wpt: pw * p.user_unit, hpt: ph * p.user_unit }
+}
+
+/// Samples per pixel side where neighbours of partial coverage must not mix.
+const FINE: u32 = 8
+
+struct Drawn { rgb: Vec<u8>, faint: bool, items: u64 }
+
+fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, t0: u64, plain: bool, mut keep: Vec<Keep>) -> Drawn needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    let b = p.crop
+    let w = b[2] - b[0]
+    let h = b[3] - b[1]
+    let turned = p.rotate == 90 || p.rotate == 270
+    let k = std.num.max(wpx, hpx).to_f64() / std.f64.max(w, h)
+    if turned { k = std.num.max(wpx, hpx).to_f64() / std.f64.max(h, w) }
+    // User space to pixels with y down, then the page's own rotation (clockwise).
+    let m = geo.Mat.translate(-b[0], -b[1])
+    m = m.then(match p.rotate {
+        90 => geo.Mat { a: 0.0, b: 1.0, c: 1.0, d: 0.0 },
+        180 => geo.Mat { a: -1.0, d: 1.0, e: w },
+        270 => geo.Mat { a: 0.0, b: -1.0, c: -1.0, d: 0.0, e: h, f: w },
+        _ => geo.Mat { d: -1.0, f: h },
+    }).then(geo.Mat.scale(k, k))
+    let c = Ctx.new()
+    let s = State { ctm: m, clip_box: geo.IRect { x1: wpx.to_i32(), y1: hpx.to_i32() } }
+    c.base = m
+    c.size = [wpx, hpx]
+    c.zoom = fine.to_f64()
+    c.deadline = t0 + time_for(std.u64.MAX / 64)
+    c.book.deadline = t0 + MAX_DRAW_NS
+    c.settle_by = t0 + MAX_DRAW_NS - 5_000_000_000
+    if keep.try_pop() is .Some(k) { c.borrow_keep(move k) }
+    if plain || !c.flood(mut d, p, s) {
+        let k: Option<Keep> = if c.keeping { .Some(c.give_back(false)) } else { .None }
+        c = Ctx.new()
+        if k is .Some(x) { c.borrow_keep(move x) }
+        c.base = m
+        c.size = [wpx, hpx]
+        c.zoom = fine.to_f64()
+        let all = if plain { [] } else { reels(mut d, p.obj) }
+        let src: Vec<u8> = if all.is_empty() { contents(mut d, p.obj) } else { [] }
+        let size = src.len()
+        for t in all { size += t.nums.len() * 8 }
+        c.deadline = t0 + time_for(size)
+        c.most_edges = MOST_EDGES + size * 24
+        c.book.deadline = t0 + MAX_DRAW_NS
+        c.settle_by = t0 + MAX_DRAW_NS - 5_000_000_000
+        if all.is_empty() { c.run(mut d, p.resources, src, s, 0) } else {
+            let f = Frame.new(s)
+            c.play_all(mut d, p.resources, [], mut f, move all, 0)
+        }
+    }
+    c.hidden = 0
+    annotations(mut c, mut d, p.obj, p.rotate.to_i64(), s)
+    let sc = c.seal([])
+    c.book.clear = c.blended
+    let faint = c.loose > 1
+    // The first pass only has to find out; the second one draws.
+    let quick = !c.stopped && std.perf.now_ns() - t0 < MAX_NS / 4
+    if faint && fine == 1 && quick && std.num.max(wpx, hpx) <= 2048 { if c.keeping { keep.push(c.give_back(true)) }; return Drawn { rgb: [], faint: true, items: c.book.scenes[sc.to_u64()].items.len() } }
+    ready_shadings(mut c.book)
+    ready_strips(mut c.book, wpx, hpx)
+    let crew = std.mem.take(mut c.keep.crew)
+    let rgb = rasterize_with(c.book, sc, wpx, hpx, mut crew)
+    if c.keeping {
+        crew_rest(mut crew)
+        c.keep.crew = move crew
+        keep.push(c.give_back(true))
+    }
+    Drawn { rgb: move rgb, faint: faint, items: 0 }
+}
+
+/// Pixels of shadings by long functions worked out ahead on one page, 16 bytes each; the rest are painted band by band.
+const MOST_AHEAD: u64 = 1 << 26
+/// Compiles long functions and bins meshes once, before the bands share them.
+fn ready_shadings(mut b: Book) needs { std.tasks.Tasks, color.Jit } {
+    let boxes: Vec<geo.IRect> = Vec.filled(b.sources.len(), geo.IRect {})
+    for sc in b.scenes {
+        for it in sc.items {
+            if it.source == NONE || it.op is .Skip | .Chain | .Strips || it.box.is_empty() { continue }
+            let k = it.source.to_u64()
+            boxes[k] = if boxes[k].is_empty() { it.box } else { join_box(boxes[k], it.box) }
+        }
+    }
+    // Tables of colors take long to fill and do not depend on each other.
+    let bare: Vec<u64> = []
+    for k in 0..boxes.len() {
+        if !boxes[k].is_empty() && b.sources[k] is .Shade(u) { if !u.shading.is_ready(u.fwd, boxes[k]) { bare.push(k) } }
+    }
+    let ramps: Vec<Option<color.Ramp>> = std.tasks.par_map_dynamic(bare, 1) { k => if b.sources[k] is .Shade(u) { u.shading.make_ramp() } else { .None } }
+    let next: u64 = 0
+    let ahead: u64 = 0
+    for k in 0..boxes.len() {
+        if boxes[k].is_empty() { continue }
+        let ramp: Option<color.Ramp> = .None
+        if next < bare.len() && bare[next] == k { ramp = std.mem.take(mut ramps[next]); next += 1 }
+        if b.sources[k] is .Shade(u) { ahead += u.shading.pixels_ahead(u.fwd, boxes[k]); if ahead > MOST_AHEAD { continue } }
+        if b.sources[k] is .Shade(_) {
+            let s = std.mem.replace(mut b.sources[k], Source.Tile(TileUse { texture: 0, inv: geo.Mat.identity(), taps: 1 }))
+            b.sources[k] = match move s { .Shade(u) => { u.shading.prepare_with(move ramp, u.inv, u.fwd, boxes[k]); .Shade(move u) }, x => x }
+        }
+    }
+}
+
+/// Averages `s` x `s` blocks.
+@overflow(wrap)
+fn shrink(src: [u8], w: u32, h: u32, s: u32) -> Vec<u8> needs { std.tasks.Tasks } {
+    let n = w.to_u64()
+    let k = s.to_u64()
+    let out: Vec<u8> = Vec.zeroed_u8(n * h.to_u64() * 3)
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), n * 3) { y, mut row =>
+        for x in 0..n {
+            for c in 0..3u64 {
+                let t: u32 = 0
+                for j in 0..k { let at = ((y * k + j) * n * k + x * k) * 3 + c; for i in 0..k { t += src[at + i * 3].to_u32() } }
+                row[x * 3 + c] = ((t + s * s / 2) / (s * s)).to_u8()
+            }
+        }
+    }
+    out
+}
+
+fn contents(mut d: cos.Doc, page: cos.Obj) -> Vec<u8> needs { std.tasks.Tasks, std.sys.Fs } {
+    let o = d.get(page, "Contents")
+    if o is .Stream(_) { let s = read(mut d, o, MAX_STREAM * 4); return std.mem.take(mut s.data) }
+    let all: Vec<u8> = []
+    for i in 0..std.num.min(d.arr_len(o), 4_000_000) {
+        let e = d.at(o, i)
+        if !(e is .Stream(_)) { continue }
+        let s = read(mut d, e, MAX_STREAM)
+        if all.is_empty() { all = std.mem.take(mut s.data) } else { all.push_bytes(s.data) }
+        // Tokens never span streams.
+        all.push(10)
+        if all.len() > MAX_STREAM * 4 { break }
+    }
+    all
+}
+
+/// Normal appearances of the visible annotations, on top of the page.
+fn annotations(mut c: Ctx, mut d: cos.Doc, page: cos.Obj, turn: i64, s: State) needs { std.tasks.Tasks, std.sys.Fs } {
+    let list = d.get(page, "Annots")
+    let form = NoteForm {}
+    for i in 0..std.num.min(d.arr_len(list), 20_000) {
+        let a = d.at(list, i)
+        if !is_dict(a) || c.stopped { continue }
+        let flags = int_of(mut d, a, "F", 0)
+        // Hidden and NoView.
+        if (flags & 2) != 0 || (flags & 32) != 0 { continue }
+        let st = d.get(a, "Subtype")
+        let kind = d.name(st)
+        if kind == "Popup" { continue }
+        let oc = d.get_raw(a, "OC")
+        if !(oc is .Null) && !d.oc_visible(oc) { continue }
+        let ap = d.get(a, "AP")
+        let f = d.get(ap, "N")
+        if f is .Dict(_) {
+            let on = d.get(a, "AS")
+            let n = d.name(on)
+            f = if n.is_empty() { cos.Obj.Null } else { d.get(f, n) }
+        }
+        let rv = numbers(mut d, a, "Rect")
+        if ap is .Null && kind != "Link" || !(ap is .Null) && kind == "Widget" && form.renew(mut d, a) { c.note(mut d, mut form, a, kind, if rv.len() < 4 { geo.Rect {} } else { rect_of(rv) }, s); continue }
+        if !(f is .Stream(_)) { continue }
+        let bv = numbers(mut d, f, "BBox")
+        if rv.len() < 4 || bv.len() < 4 { continue }
+        let r = rect_of(rv)
+        let q = rect_of(bv).transform(matrix_of(mut d, f, "Matrix"))
+        let qw = q.x1 - q.x0
+        let qh = q.y1 - q.y0
+        if !(qw > 0.0) || !(qh > 0.0) { continue }
+        let sx = (r.x1 - r.x0) / qw
+        let sy = (r.y1 - r.y0) / qh
+        let t = s
+        t.ctm = geo.Mat { a: sx, d: sy, e: r.x0 - q.x0 * sx, f: r.y0 - q.y0 * sy }.then(upright(flags, turn, r)).then(s.ctm)
+        c.form(mut d, .Null, f, t, 1, false)
+    }
+}
+
+/// NoRotate annotations stand upright on a page that is shown turned: they pivot on the upper left corner of their rectangle.
+fn upright(flags: i64, turn: i64, r: geo.Rect) -> geo.Mat {
+    if (flags & 16) == 0 || turn == 0 { return geo.Mat.identity() }
+    let m = if turn == 90 { geo.Mat { a: 0.0, b: 1.0, c: -1.0, d: 0.0 } } else if turn == 180 { geo.Mat { a: -1.0, d: -1.0 } } else if turn == 270 { geo.Mat { a: 0.0, b: -1.0, c: 1.0, d: 0.0 } } else { geo.Mat.identity() }
+    geo.Mat.translate(-r.x0, -r.y1).then(m).then(geo.Mat.translate(r.x0, r.y1))
+}

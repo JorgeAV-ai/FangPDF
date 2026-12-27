@@ -1,0 +1,147 @@
+/// Display list: flat items over shared pools, so every band can replay it without touching the document.
+namespace engine
+
+pub const NONE: u32 = 4294967295
+
+@derive(Copy, Eq)
+pub enum Op { Fill, Shade, Image, Dabs, Chain, Strips, Seam, Push, Pop, Skip }
+
+@derive(Copy, Eq)
+pub enum Blend { Normal, Multiply, Screen, Overlay, Darken, Lighten, Dodge, Burn, Hard, Soft, Difference, Exclusion, Hue, Saturation, Color, Luminosity }
+
+/// One drawing step. `shape` indexes `edges` (Fill), `source` the paint: NONE is the solid `rgb`, otherwise `sources`.
+@derive(Copy)
+pub struct Item {
+    pub op: Op,
+    pub blend: Blend = .Normal,
+    pub even_odd: bool = false,
+    pub isolated: bool = false,
+    pub knockout: bool = false,
+    pub smooth: bool = true,
+    pub shape: u32 = NONE,
+    pub clip: u32 = NONE,
+    pub source: u32 = NONE,
+    pub smask: u32 = NONE,
+    /// Index of the matching Pop for a Push. For an image, which of `Book.runs` it is part of, from 1.
+    pub mate: u32 = 0,
+    pub alpha: f32 = 1.0,
+    pub rgb: [f32; 3] = [0.0, 0.0, 0.0],
+    pub box: geo.IRect,
+}
+
+/// Clip node: the intersection of its own shape with every ancestor.
+@derive(Copy)
+pub struct Clip {
+    pub parent: u32,
+    pub shape: u32,
+    pub even_odd: bool,
+    pub depth: u32,
+    /// Meet of the pixel boxes of the whole chain.
+    pub box: geo.IRect,
+    /// False when `box` says everything (pixel-aligned rectangles).
+    pub masked: bool,
+    /// Something without a node of its own (a plain rectangle) made `box` smaller since the parent.
+    pub cut: bool = false,
+    /// Only pixels wholly inside: the others are drawn apart (seam).
+    pub whole: bool = false,
+    /// Not a shape but the first `parts` parts of a chain: what all its clips leave.
+    pub chain: u32 = NONE,
+    pub parts: u64 = 0,
+    /// In-place reuse: the only child that may consume this node's mask, once items pass `need`.
+    pub heir: u32 = NONE,
+    pub need: i64 = -1,
+    pub last: i64 = -1,
+}
+
+/// Raster source: RGBA float texels, premultiplied. `inv` maps device pixels to texels.
+pub struct Texture {
+    pub w: u32, pub h: u32,
+    pub px: Vec<f32>,
+    /// The same in half precision, instead of `px`: textures of groups.
+    pub thin: Vec<f16> = [],
+    pub inv: geo.Mat,
+    pub wrap: bool = false,
+    pub bilinear: bool = false,
+    /// Texels, whole or not, to the whole of the image, when that is not `w` by `h`: a decoder that leaves out detail rounds up.
+    pub real: [f64; 2] = [0.0, 0.0],
+    /// Samples per side and pixel, for reductions.
+    pub taps: u32 = 1,
+}
+
+pub struct ShadeUse { pub shading: color.Shading, pub inv: geo.Mat, pub fwd: geo.Mat }
+
+/// Another source's texels through a different matrix.
+@derive(Copy)
+pub struct TileUse { pub texture: u32, pub inv: geo.Mat, pub taps: u32, pub bilinear: bool = false, pub tint: [f32; 3] = [1.0, 1.0, 1.0] }
+
+/// `Film` is content drawn already (true: without its color), `Web` the lengths of a thin path, `Stamps` samples to be joined.
+pub enum Source { Texture(Texture), Shade(ShadeUse), Tile(TileUse), Cell(TileUse), Still(TileUse), Quad(TileUse), Fine(FineUse), Film(Grid, bool), Web(Web), Stamps(Vec<Stamp>), Frieze(Frieze) }
+
+pub struct SoftMask {
+    pub scene: u32,
+    pub luminosity: bool,
+    pub backdrop: [f32; 3],
+    /// Transfer function in 256 steps, or empty.
+    pub transfer: Vec<u8>,
+    pub box: geo.IRect,
+    pub parent: u32 = NONE,
+    /// Pixels of the painted surface to one of `scene`, each way.
+    pub step: i32 = 1,
+}
+
+pub struct Scene { pub items: Vec<Item> }
+
+pub struct Book {
+    pub scenes: Vec<Scene>,
+    pub edges: Vec<rast.Edges>,
+    pub clips: Vec<Clip>,
+    pub sources: Vec<Source>,
+    pub smasks: Vec<SoftMask>,
+    pub tapes: Vec<Tape>,
+    pub dabs: Vec<Dabs>,
+    pub chains: Vec<Chain>,
+    pub strips: Vec<Strips>,
+    pub seams: Vec<Seam> = [],
+    /// Boxes of the runs of pictures laid edge to edge (join).
+    pub runs: Vec<geo.IRect> = [],
+    /// Shadings that more than one item paints with: a worker keeps the last pixels it made of them.
+    pub again: Set<u32>,
+    /// The page is a group of its own (ISO 32000-1, 11.4.7): objects blend with one another but not with the paper, which only
+    /// shows at the end. Pages that never blend are painted straight on white, which gives the same.
+    pub clear: bool = false,
+    /// Drawing ends here, finished or not (monotonic nanoseconds).
+    pub deadline: u64 = 18446744073709551615,
+}
+pub fn Book.new() -> Book { Book { scenes: [], edges: [], clips: [], sources: [], smasks: [], tapes: [], dabs: [], chains: [], strips: [], again: Set.new() } }
+
+/// Works out which clip masks can be updated in place: walking a chain of clips then costs one mask, not one per node.
+pub fn Book.plan_clips(mut b: Book, scene: u64) {
+    let i: i64 = 0
+    for it in b.scenes[scene].items {
+        if it.clip != NONE {
+            let k = it.clip.to_u64()
+            b.clips[k].last = i
+            b.clips[k].need = i
+        }
+        i += 1
+    }
+    let k = b.clips.len()
+    while k > 0 {
+        k -= 1
+        let c = b.clips[k]
+        if c.parent != NONE && c.last >= 0 {
+            let p = b.clips[c.parent.to_u64()]
+            if p.heir == NONE {
+                p.heir = k.to_u32()
+            } else {
+                let h = b.clips[p.heir.to_u64()].last
+                if c.last > h {
+                    if h > p.need { p.need = h }
+                    p.heir = k.to_u32()
+                } else if c.last > p.need { p.need = c.last }
+            }
+            if c.last > p.last { p.last = c.last }
+            b.clips[c.parent.to_u64()] = p
+        }
+    }
+}
