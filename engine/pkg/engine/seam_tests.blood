@@ -31,3 +31,11 @@ test "seams keep what lies on them and the gaps between cells" {
         assert red > 800 && red < 2500
     }
 }
+
+test "a cell many times its step shows all that falls in it" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // Steps of 5 in a box of 40 x 30: what is drawn at (35, 25) comes from seven cells away, and fills every step.
+        let v = tiled("0 0 1 rg 35 25 5 5 re f", "", "/XStep 5/YStep 5")
+        for y in 0..100 { for x in 0..100 { let p = at(v, x, y); assert p[0] <= 4 && p[1] == 0 && p[2] >= 251 } }
+    }
+}

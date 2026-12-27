@@ -147,6 +147,9 @@ const CELL_POOL: u64 = 16_000_000
 /// Side of the texture whose mean stands for a cell too small to be seen.
 const DUST_SIDE: u32 = 32
 
+/// Most bytes of content run for the copies that spill over one cell.
+const SPILL: f64 = 4.0e5
+
 /// A pattern ready to be repeated: its content, box and steps, and the color of an uncolored one.
 struct Motif { data: [u8], res: cos.Obj, cell: geo.Rect, xs: f64, ys: f64, ink: Ink, colored: bool, depth: u32 }
 
@@ -163,10 +166,13 @@ fn Ctx.draw_cell(mut c: Ctx, mut d: cos.Doc, g: Motif, ink: Ink, to: geo.Mat, tw
     c.under = false
     c.grain = grain
     let q = State { ctm: to, clip_box: geo.IRect { x0: 0, y0: 0, x1: tw.to_i32(), y1: th.to_i32() } }
-    // A cell bigger than its step spills over its neighbours.
-    let nx = std.f64.clamp(std.f64.ceil((g.cell.x1 - g.cell.x0) / g.xs - 1.0e-9), 1.0, 4.0).to_i32()
-    let ny = std.f64.clamp(std.f64.ceil((g.cell.y1 - g.cell.y0) / g.ys - 1.0e-9), 1.0, 4.0).to_i32()
+    // A cell bigger than its step spills over its neighbours, near or far: as many as its content allows, and only a few inside
+    // another pattern, where they multiply.
+    let most = if c.nest > 0 { 4.0 } else { std.f64.clamp(std.f64.floor((SPILL / (g.data.len() + 64).to_f64()).sqrt()), 4.0, 32.0) }
+    let nx = std.f64.clamp(std.f64.ceil((g.cell.x1 - g.cell.x0) / g.xs - 1.0e-9), 1.0, most).to_i32()
+    let ny = std.f64.clamp(std.f64.ceil((g.cell.y1 - g.cell.y0) / g.ys - 1.0e-9), 1.0, most).to_i32()
     for j in 0..ny { for i in 0..nx {
+        if (i > 3 || j > 3) && c.late() { break }
         let t = geo.Mat.translate(-(i.to_f64()) * g.xs, -(j.to_f64()) * g.ys).then(to)
         let _ = c.run_cell(mut d, g.res, g.data, t, g.cell, q, ink, g.colored, g.depth)
     } }
