@@ -28,6 +28,9 @@ pub struct Options {
     pub reduce: u64 = 0,
     /// Leave palette indexes alone, for an image whose PDF colour space is /Indexed.
     pub indexed: bool = false,
+    /// How many colour channels are of use, opacity apart; 0 means all. One more than these may still come out, as it can be
+    /// an opacity that nothing names. Those left out are never decoded.
+    pub colours: u64 = 0,
 }
 
 const MAX_COMPONENTS: u64 = 64
@@ -47,7 +50,8 @@ pub fn decode_with(data: [u8], options: Options) -> Image needs { std.tasks.Task
     if st.comps.len() > MAX_COMPONENTS { fail .Unsupported }
     let pixels = st.out_w() * st.out_h()
     if pixels > options.max_pixels || (st.x1 - st.x0) * (st.y1 - st.y0) > 1 << 40 { fail .TooBig }
-    if pixels * st.comps.len() > std.num.max(options.max_pixels, 1 << 20) * 8 { fail .TooBig }
+    let count = if options.colours > 0 { std.num.min(st.comps.len(), options.colours + 1) } else { st.comps.len() }
+    if pixels * count > std.num.max(options.max_pixels, 1 << 20) * 8 { fail .TooBig }
     render(file, st, options)?
 }
 

@@ -79,3 +79,18 @@ test "too big, and not JPEG 2000 at all" {
     let n: Result<Image, Error> = try { .Ok(decode(b"%PDF-1.7", 1000)?) } catch { e => .Err(e) }
     assert n is .Err(.Malformed)
 }
+
+test "channels nobody wants are left out and the others stay the same" {
+    provide { std.tasks.PoolTasks } { for f in fixtures() {
+        let all = decode_with(f.data, Options {})?
+        let own = all.comps - (if all.alpha { 1u64 } else { 0u64 })
+        let im = decode_with(f.data, Options { colours: 1 })?
+        // One too many may be an opacity that nothing names.
+        let want = if all.alpha { 2u64 } else if own <= 2 { own } else { 1u64 }
+        assert "${f.name} ${im.comps} ${im.alpha}" == "${f.name} $want ${all.alpha}"
+        for i in 0..im.w * im.h {
+            assert im.data[i * im.comps] == all.data[i * all.comps]
+            if im.alpha { assert im.data[i * im.comps + 1] == all.data[i * all.comps + own] }
+        }
+    } }
+}

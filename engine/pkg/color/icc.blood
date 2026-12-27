@@ -2,7 +2,7 @@
 namespace color
 
 /// How the samples of an ICCBased space become sRGB.
-priv enum IccModel {
+pub enum IccModel {
     /// Treat them as the device space with the same number of components.
     Device
     /// Lab samples (L* 0..100, a* and b* -128..127) relative to D50.
@@ -12,7 +12,7 @@ priv enum IccModel {
     Gray { curve: Vec<f32> }
 }
 /// `r`, `g` and `b` are the transfer curves on `CURVE` + 1 points; `m` takes linear values to linear sRGB, row by row.
-priv struct IccMatrix { r: Vec<f32>, g: Vec<f32>, b: Vec<f32>, m: [f64; 9] }
+pub struct IccMatrix { r: Vec<f32>, g: Vec<f32>, b: Vec<f32>, m: [f64; 9] }
 
 const CURVE: u64 = 1024
 const D50: [f64; 3] = [0.9642, 1.0, 0.8249]
@@ -102,6 +102,12 @@ priv fn curve_at(c: [f32], x: f64) -> f64 {
     if k + 1 >= c.len() { return x }
     let a = c[k].to_f64()
     a + (c[k + 1].to_f64() - a) * (p - k.to_f64())
+}
+
+/// The space of a profile, which is read here once: working out its curves takes far longer than a color.
+pub fn icc_space(move alt: Box<Space>, profile: [u8]) -> Space {
+    let n = alt.view().comps()
+    Space.Icc { n: n, alt: alt, model: icc_model(profile, n) }
 }
 
 /// Largest difference (in levels of 255) that is still drawn as plain sRGB or gray.

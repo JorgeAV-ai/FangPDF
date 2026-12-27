@@ -237,9 +237,11 @@ priv fn read_section(mut d: Doc, off: u64, mut seen: Set<u64>) -> Obj needs { st
     if after == 0 { return .Null }
     let (t, _) = parse_value(d.data, after, mut d.ar)
     if !(t is .Dict(_)) { return .Null }
-    // A hybrid file hides its compressed objects from old readers in a stream that goes before the table.
+    // A hybrid file hides its compressed objects from old readers: the table says that they are free, and only then does the
+    // stream count. What is in neither is free after all.
     if d.get_raw(t, "XRefStm") is .Int(x) && x > 0 {
         if seen.insert(x.to_u64()) {
+            for s in secs { d.xr.secs.push(Sec { soft: true, ..s }) }
             let p = skip_ws(d.data, x.to_u64())
             if !starts_section(d.data, p) { p = skip_ws(d.data, x.to_u64().wrapping_add(d.base)) }
             let _ = read_xref_stream(mut d, p)

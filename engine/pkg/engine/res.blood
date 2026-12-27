@@ -119,7 +119,7 @@ pub fn load_space(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Optio
             if load_space(mut d, res, a, depth + 1) is .Some(s) { if k == 0 || s.comps().to_i64() == k { if !(s is .Pattern(_)) { alt = s.clone() } } }
         }
         let s = read(mut d, one, 67_108_864)
-        return .Some(.Icc { n: alt.comps(), alt: Box.new(move alt), profile: std.mem.take(mut s.data) })
+        return .Some(color.icc_space(Box.new(move alt), s.data))
     }
     if n == "Indexed" || n == "I" {
         let .Some(base) = load_space(mut d, res, one, depth + 1) else { return .None }

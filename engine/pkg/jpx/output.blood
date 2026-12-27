@@ -24,6 +24,9 @@ pub fn render(file: File, s: Stream, options: Options) -> Image needs { std.task
     // Components used as palette indexes keep their raw values.
     let paletted = !options.indexed && file.columns > 0 && !file.maps.is_empty()
     let raw = options.indexed || paletted
+    let p = plan(file, s, options, paletted)?
+    let used: Vec<bool> = Vec.filled<bool>(s.comps.len(), false)
+    for c in p.channels { used[c.comp] = true }
     let outs: Vec<TileOut> = []
     let next: u64 = 0
     while next < s.tiles.len() {
@@ -33,9 +36,9 @@ pub fn render(file: File, s: Stream, options: Options) -> Image needs { std.task
             samples += tile_samples(s, s.tiles[next].index)
             next += 1
         }
-        run_batch(s, from, next, raw, mut outs)?
+        run_batch(s, from, next, raw, used, mut outs)?
     }
-    finish(file, s, options, paletted, outs)?
+    finish(file, s, p, outs)?
 }
 
 priv fn tile_samples(s: Stream, index: u64) -> u64 {
@@ -46,7 +49,7 @@ priv fn tile_samples(s: Stream, index: u64) -> u64 {
 }
 
 /// Decodes tiles `from..to` and appends their samples.
-priv fn run_batch(s: Stream, from: u64, to: u64, raw: bool, mut outs: Vec<TileOut>) needs { std.tasks.Tasks } fails { Error } {
+priv fn run_batch(s: Stream, from: u64, to: u64, raw: bool, used: Vec<bool>, mut outs: Vec<TileOut>) needs { std.tasks.Tasks } fails { Error } {
     let active: Vec<Active> = []
     for t in from..to { active.push(Active { tile: t, lay: lay_out(s, s.tiles[t])?, first: [] }) }
     let open = active.view_of_mut()
@@ -56,9 +59,9 @@ priv fn run_batch(s: Stream, from: u64, to: u64, raw: bool, mut outs: Vec<TileOu
     for a in active { outs.push(TileOut { index: s.tiles[a.tile].index, comps: [] }) }
     let n = s.comps.len()
     if active.len() >= 4 {
-        let strips = decode_blocks(s, mut active, 0, to - from, 0, n)
+        let strips = decode_blocks(s, mut active, 0, to - from, 0, n, used)
         let fresh = outs.items.slice_mut(base, base + active.len())
-        std.tasks.par_for_chunks_mut(mut fresh, 1) { i, mut one => one[0].comps = rebuild(s, active[i], 0, n, strips, raw, false) }
+        std.tasks.par_for_chunks_mut(mut fresh, 1) { i, mut one => one[0].comps = rebuild(s, active[i], 0, n, strips, raw, used, false) }
         return
     }
     // Big tiles: finish one component (or the three that are mixed) before starting the next, so
@@ -67,24 +70,29 @@ priv fn run_batch(s: Stream, from: u64, to: u64, raw: bool, mut outs: Vec<TileOu
         let c: u64 = 0
         while c < n {
             let end = if c == 0 && n >= 3 && s.tiles[active[i].tile].params.mct { 3 } else { c + 1 }
-            let strips = decode_blocks(s, mut active, i, i + 1, c, end)
-            let pieces = rebuild(s, active[i], c, end, strips, raw, true)
+            let strips = decode_blocks(s, mut active, i, i + 1, c, end, used)
+            let pieces = rebuild(s, active[i], c, end, strips, raw, used, true)
             for p in move pieces { outs[base + i].comps.push(p) }
             c = end
         }
     }
 }
 
+/// Whether component `c` of a tile shows in the result, by itself or mixed with others.
+priv fn needed(s: Stream, a: Active, c: u64, used: Vec<bool>) -> bool {
+    if s.tiles[a.tile].params.mct && c < 3 && used.len() >= 3 { used[0] || used[1] || used[2] } else { used[c] }
+}
+
 /// Decodes the code-blocks of components `c0..c1` in tiles `t0..t1` of `active`, noting in `first`
 /// where each band's strips are.
-priv fn decode_blocks(s: Stream, mut active: Vec<Active>, t0: u64, t1: u64, c0: u64, c1: u64) -> Vec<Strip> needs { std.tasks.Tasks } {
+priv fn decode_blocks(s: Stream, mut active: Vec<Active>, t0: u64, t1: u64, c0: u64, c1: u64, used: Vec<bool>) -> Vec<Strip> needs { std.tasks.Tasks } {
     let slots: Vec<Slot> = []
     for t in t0..t1 {
         active[t].first.clear()
         for c in 0..active[t].lay.comps.len() {
             let marks: Vec<u64> = []
             let count = active[t].lay.comps[c].res.len()
-            for r in 0..(if c >= c0 && c < c1 { count - std.num.min(s.reduce, count - 1) } else { 0 }) {
+            for r in 0..(if c >= c0 && c < c1 && needed(s, active[t], c, used) { count - std.num.min(s.reduce, count - 1) } else { 0 }) {
                 for b in 0..3u64 {
                     marks.push(slots.len())
                     if b >= active[t].lay.comps[c].res[r].bands.len() { continue }
@@ -162,10 +170,10 @@ priv fn place_f(c: [i32], b: Block, w: u64, step: f32, mut out: [f32]) {
 }
 
 /// Wavelets, colour transform and conversion to bytes for components `c0..c1` of one tile.
-priv fn rebuild(s: Stream, a: Active, c0: u64, c1: u64, strips: Vec<Strip>, raw: bool, wide: bool) -> Vec<Piece> needs { std.tasks.Tasks } {
+priv fn rebuild(s: Stream, a: Active, c0: u64, c1: u64, strips: Vec<Strip>, raw: bool, used: Vec<bool>, wide: bool) -> Vec<Piece> needs { std.tasks.Tasks } {
     let out: Vec<Piece> = []
     let c = c0
-    if s.tiles[a.tile].params.mct && c0 == 0 && c1 >= 3 {
+    if s.tiles[a.tile].params.mct && c0 == 0 && c1 >= 3 && needed(s, a, 0, used) {
         let three: Vec<Final> = []
         for k in 0..3u64 { three.push(prepare(a, k, strips, wide)) }
         let l = three[0].out.clone()
@@ -178,6 +186,7 @@ priv fn rebuild(s: Stream, a: Active, c0: u64, c1: u64, strips: Vec<Strip>, raw:
         }
     }
     while c < c1 {
+        if !needed(s, a, c, used) { out.push(Piece { x0: 0, y0: 0, w: 0, h: 0, data: [] }); c += 1; continue }
         let one: Vec<Final> = [prepare(a, c, strips, wide)]
         let l = one[0].out.clone()
         let q = depth_of(s.comps[c], raw)
@@ -407,8 +416,11 @@ priv fn mix_f(p0: [f32], p1: [f32], p2: [f32], w: u64, q: [Depth; 3], mut out: [
 @derive(Copy)
 priv struct Source { comp: u64, column: u64, palette: bool }
 
-/// Puts channels in order (I.5.3.4 to I.5.3.6) and interleaves the rows.
-priv fn finish(file: File, s: Stream, options: Options, paletted: bool, outs: Vec<TileOut>) -> Image needs { std.tasks.Tasks } fails { Error } {
+/// The channels of the result, in order.
+priv struct Plan { channels: Vec<Source>, alpha: bool, premultiplied: bool }
+
+/// Puts channels in order (I.5.3.4 to I.5.3.6), without the ones nobody wants.
+priv fn plan(file: File, s: Stream, options: Options, paletted: bool) -> Plan fails { Error } {
     let n = s.comps.len()
     let channels: Vec<Source> = []
     if paletted {
@@ -431,13 +443,22 @@ priv fn finish(file: File, s: Stream, options: Options, paletted: bool, outs: Ve
             colours.sort_by { a, b => a.0.cmp(b.0) }
             channels.clear()
             for c in colours { channels.push(c.1) }
+            if opacity is .Some(_) && options.colours > 0 { channels.truncate(options.colours) }
             if opacity is .Some(o) { channels.push(o); alpha = true }
         }
     }
+    if !alpha && options.colours > 0 && channels.len() > options.colours + 1 { channels.truncate(options.colours) }
+    if channels.len() > 64 { fail .Unsupported }
+    Plan { channels, alpha, premultiplied }
+}
+
+/// Interleaves the rows.
+priv fn finish(file: File, s: Stream, p: Plan, outs: Vec<TileOut>) -> Image needs { std.tasks.Tasks } fails { Error } {
+    let channels = p.channels.clone()
+    let alpha = p.alpha
     let w = s.out_w()
     let h = s.out_h()
     let count = channels.len()
-    if count > 64 { fail .Unsupported }
     let data = Vec.filled<u8>(w * h * count, 0)
     let grid = Vec.filled<u32>(s.across * s.down, 0)
     for i in 0..outs.len() { grid[outs[i].index] = i.to_u32() + 1 }
@@ -452,7 +473,7 @@ priv fn finish(file: File, s: Stream, options: Options, paletted: bool, outs: Ve
         let k = count - (if alpha { 1u64 } else { 0u64 })
         if k == 1 { Space.Gray } else if k == 3 { Space.Rgb } else if k == 4 { Space.Cmyk } else { Space.Unknown }
     }
-    Image { w, h, comps: count, space, alpha, data, bits: s.comps[0].bits, premultiplied }
+    Image { w, h, comps: count, space, alpha, data, bits: s.comps[0].bits, premultiplied: p.premultiplied }
 }
 
 /// Output rows `first..`: gathers each component's row from the tiles, then interleaves.

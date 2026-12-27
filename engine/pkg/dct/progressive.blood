@@ -79,12 +79,14 @@ pub fn Jobs.run(js: Jobs, d: [u8], mut dec: Decoder) needs { std.tasks.Tasks } {
     let longest: u64 = 1
     for c in 0..dec.comps.len() {
         let chain: Vec<u64> = []
-        for j in 0..js.jobs.len() { if js.jobs[j].scan.ss > 0 && js.jobs[j].scan.comps[0].comp == c { chain.push(j) } }
+        // One sample a block is its DC term: the rest is neither read nor kept.
+        let rest = dec.comps[c].size > 1
+        for j in 0..js.jobs.len() { if rest && js.jobs[j].scan.ss > 0 && js.jobs[j].scan.comps[0].comp == c { chain.push(j) } }
         longest = std.num.max(longest, chain.len())
         chains.push(chain)
         dec.dc_planes.push(Vec.filled<i16>(dec.comps[c].alloc_x * dec.comps[c].alloc_y, 0))
         let blocks = dec.comps[c].alloc_x * dec.comps[c].v * every
-        for _ in 0..count { dec.comps[c].bands.push(Band { coeffs: Vec.filled<i16>(blocks * 64, 0), live: Vec.filled<u64>(blocks, 0) }) }
+        for _ in 0..(if rest { count } else { 0 }) { dec.comps[c].bands.push(Band { coeffs: Vec.filled<i16>(blocks * 64, 0), live: Vec.filled<u64>(blocks, 0) }) }
     }
     let walks = if small { open_all(js, d) } else { std.tasks.par_map_dynamic(js.jobs, 1, { job => Walk.open(d, job) }) }
     let tasks: Vec<Task> = []
@@ -363,6 +365,13 @@ priv fn place_row(dec: Decoder, r: u64, mut strip: [u8]) {
     let deep = dec.precision > 8
     for i in 0..dec.comps.len() {
         let comp = dec.comps[i]
+        if comp.size == 1 {
+            let none: [i16; 64] = [0; 64]
+            for by in 0..comp.v {
+                for bx in 0..comp.alloc_x { idct(none, 0, dec.dc_planes[i][(r * comp.v + by) * comp.alloc_x + bx].to_i32(), comp.quant, deep, 1, mut strip, comp.offset + by * comp.stride + bx, comp.stride) }
+            }
+            continue
+        }
         let band = comp.bands[r / dec.band_rows]
         let coeffs = band.coeffs.view_of()
         let live = band.live.view_of()

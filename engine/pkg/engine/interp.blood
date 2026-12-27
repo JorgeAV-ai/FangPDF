@@ -215,6 +215,8 @@ const TOL: f64 = 0.05
 /// The visible area with room for anti-aliasing at its border.
 fn roomy(b: geo.IRect) -> geo.IRect { geo.IRect { x0: b.x0 - 4, y0: b.y0 - 4, x1: b.x1 + 4, y1: b.y1 + 4 } }
 const MAX_DIRECT: u64 = 6000
+/// A letter with no side longer than this many pixels: tens of thousands of them on one pixel would not change it.
+const NOTHING: f64 = 0.0003
 
 fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Item, ink: Ink, alpha: f32, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
     if depth > MAX_DEPTH || c.late() { return }
@@ -652,7 +654,7 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
             let big: Option<Raster> = if data is .None { area_blocks(mut d, res, o, dw, dh, ink, stencil) } else { .None }
             let done = if big is .Some(_) { move big } else { load_raster(mut d, res, o, if data is .Some(x) { x.clone() } else { image_data(mut d, o) }, dw, dh, ink) }
             let .Some(r) = move done else { return }
-            c.book.sources.push(.Texture(Texture { w: r.w.to_u32(), h: r.h.to_u32(), px: std.mem.take(mut r.px), inv: geo.Mat.identity(), bilinear: r.smooth, real: r.real }))
+            c.book.sources.push(.Texture(Texture { w: r.w.to_u32(), h: r.h.to_u32(), px: std.mem.take(mut r.px), raw: std.mem.take(mut r.raw), tone: std.mem.take(mut r.tone), inv: geo.Mat.identity(), bilinear: r.smooth, real: r.real }))
             at = (c.book.sources.len() - 1).to_u32()
             if id != 0 { c.rasters.insert(key, at) }
         }
@@ -791,6 +793,7 @@ fn Ctx.draw_glyph(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, mut t: Tex
     if fills {
         let v = roomy(s.clip_box)
         let g = c.fonts[fi].bounds(k, m)
+        if mode == 0 && !bold && g.x1 - g.x0 < NOTHING && g.y1 - g.y0 < NOTHING { return }
         let q = Pending { at: 0, path: geo.Path.new(), font: fi.to_u32(), glyph: k.to_u32(), m: m, view: v }
         c.paint_shape(mut d, res, s, move q, g.cover(), false, s.fill, s.fill_alpha, depth)
         if bold {
@@ -833,7 +836,8 @@ fn Ctx.pick_space(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, name: str) -> u32 ne
     if name == "DeviceCMYK" || name == "CMYK" { return 2 }
     let list = d.get(res, "ColorSpace")
     let raw = d.get_raw(list, name)
-    let k = ref_key(raw)
+    // An array written in the dictionary itself is as good a key as a reference.
+    let k = if raw is .Arr(i) { i.to_u64() ^ (1u64 << 63) } else { ref_key(raw) }
     if k != 0 { if c.space_ids.get_cloned(k) is .Some(v) { return v } }
     let sp = if raw is .Null {
         if name == "Pattern" { color.Space.Pattern(.None) } else { return NONE }

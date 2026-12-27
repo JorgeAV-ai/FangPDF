@@ -177,3 +177,12 @@ test "what was put back by Q long ago does not change a long drawing that follow
         for i in 0..30_000u64 { assert std.num.max(got[0][i], got[1][i]) - std.num.min(got[0][i], got[1][i]) <= 6 }
     }
 }
+
+test "color spaces written in the resources themselves keep apart" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let v = shot("", "/ColorSpace<</A[/ICCBased 10 0 R]/B[/ICCBased 11 0 R]>>", "/A cs 1 0 0 sc 0 0 50 100 re f /B cs 0 sc 50 0 50 100 re f /A cs 0 1 0 sc 0 0 50 50 re f", "10 0 obj<</N 3/Length 1>>stream\nx\nendstream endobj\n11 0 obj<</N 1/Length 1>>stream\nx\nendstream endobj\n")
+        assert at(v, 25, 25) == [255u8, 0, 0]
+        assert at(v, 75, 50) == [0u8, 0, 0]
+        assert at(v, 25, 75) == [0u8, 255, 0]
+    }
+}

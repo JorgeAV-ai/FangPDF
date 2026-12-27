@@ -516,3 +516,31 @@ test "a spine walked in stretches ends where one step after another does" {
         }
     }
 }
+
+test "in a hybrid file the table goes first, but for what it says is free" {
+    provide { std.tasks.PoolTasks } {
+        // Object 4 is in the table and, as it was before, in the stream; object 5 is free in the table; nobody has object 6.
+        let b = std.bytes.of_str("%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R /Old 5 0 R /Gone 6 0 R >>\nendobj\n")
+        let ats: Vec<u64> = [0, 9, find_last(b, b"2 0 obj"), find_last(b, b"3 0 obj")]
+        let old = b.len()
+        b.push_str("4 0 obj\n${stream_of("", "0 g")}\nendobj\n")
+        let hidden = b.len()
+        b.push_str("5 0 obj\n77\nendobj\n")
+        ats.push(b.len())
+        b.push_str("4 0 obj\n${stream_of("", "1 g")}\nendobj\n")
+        let rows: Vec<u8> = []
+        for at in [old, hidden] { rows.push(1); rows.push_u16_be(at.to_u16()); rows.push(0) }
+        rows.push(0); rows.push_u16_be(0); rows.push(0)
+        let stm = b.len()
+        b.push_str("7 0 obj\n<< /Type /XRef /W [1 2 1] /Index [4 3] /Size 8 /Root 1 0 R /Length ${rows.len()} >>\nstream\n")
+        b.push_bytes(rows)
+        b.push_str("\nendstream\nendobj\n")
+        let start = b.len()
+        b.push_str("xref\n0 7\n0000000000 65535 f \n")
+        for i in 1..5u64 { push_padded(mut b, ats[i], 10); b.push_str(" 00000 n \n") }
+        b.push_str("0000000000 65535 f \n0000000000 65535 f \ntrailer\n<< /Size 8 /Root 1 0 R /XRefStm $stm >>\nstartxref\n$start\n%%EOF")
+        let d = Doc.open(b)?
+        assert !d.repaired && text_of(mut d, 1) == "1 g"
+        assert d.resolve(Obj.Ref { num: 5, gen: 0 }) == Obj.Int(77) && d.resolve(Obj.Ref { num: 6, gen: 0 }) == Obj.Null
+    }
+}

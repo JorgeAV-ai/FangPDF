@@ -165,10 +165,15 @@ fn contents(mut d: cos.Doc, page: cos.Obj) -> Vec<u8> needs { std.tasks.Tasks, s
     let o = d.get(page, "Contents")
     if o is .Stream(_) { let s = read(mut d, o, MAX_STREAM * 4); return std.mem.take(mut s.data) }
     let all: Vec<u8> = []
+    // The same trust in how much they unpack to as `read`, but for all of them together: one can be there many times.
+    let room: u64 = 67_108_864
     for i in 0..std.num.min(d.arr_len(o), 4_000_000) {
         let e = d.at(o, i)
         if !(e is .Stream(_)) { continue }
-        let s = read(mut d, e, MAX_STREAM)
+        let (_, len, _) = d.stream_raw(e)
+        room += len * 64
+        if all.len() >= room { continue }
+        let s = read(mut d, e, std.num.min(room - all.len(), MAX_STREAM))
         if all.is_empty() { all = std.mem.take(mut s.data) } else { all.push_bytes(s.data) }
         // Tokens never span streams.
         all.push(10)

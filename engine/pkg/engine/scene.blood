@@ -57,6 +57,10 @@ pub struct Clip {
 pub struct Texture {
     pub w: u32, pub h: u32,
     pub px: Vec<f32>,
+    /// Bytes instead of `px`, one a texel, or three without opacity: what an image has before it is averaged. See [[Texture.tone_at]].
+    pub raw: Vec<u8> = [],
+    /// The texel of each byte. With three a texel they share out its first number, and all are opaque.
+    pub tone: Vec<f32> = [],
     /// The same in half precision, instead of `px`: textures of groups.
     pub thin: Vec<f16> = [],
     pub inv: geo.Mat,

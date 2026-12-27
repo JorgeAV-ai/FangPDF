@@ -45,7 +45,7 @@ test "bulk conversion gives the same colors as one at a time" {
             func: Box.new(Func.Calc { domain: [0.0, 1.0, 0.0, 1.0], range: [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0], prog: Program.compile_in("{ 2 copy mul 3 1 roll 0 }", [0.0, 1.0, 0.0, 1.0], 4)? })
             none: false
         }
-        .Icc { n: 4, alt: Box.new(Space.Cmyk), profile: [] }
+        icc_space(Box.new(Space.Cmyk), [])
     ]
     let r = std.rand.seeded(5)
     for s in spaces {
@@ -113,7 +113,7 @@ test "ICC: sRGB-like profiles are device RGB, wide ones are converted, gray and 
     let srgb: [[f64; 3]; 3] = [[0.4361, 0.2225, 0.0139], [0.3851, 0.7169, 0.0971], [0.1431, 0.0606, 0.7141]]
     let adobe: [[f64; 3]; 3] = [[0.6097, 0.3111, 0.0195], [0.2053, 0.6257, 0.0609], [0.1492, 0.0632, 0.7446]]
     assert icc_model(profile(SIG_RGB, 2.2, srgb), 3) is .Device
-    let wide = Space.Icc { n: 3, alt: Box.new(Space.Rgb), profile: profile(SIG_RGB, 2.2, adobe) }
+    let wide = icc_space(Box.new(Space.Rgb), profile(SIG_RGB, 2.2, adobe))
     assert near(wide.rgb([1.0, 1.0, 1.0]), 255.0, 255.0, 255.0, 2.0)
     assert near(wide.rgb([0.5, 0.5, 0.5]), 127.0, 127.0, 127.0, 3.0)
     // Adobe RGB (0.5, 0.25, 0.25) is more saturated in sRGB.
@@ -122,9 +122,9 @@ test "ICC: sRGB-like profiles are device RGB, wide ones are converted, gray and 
     let out: Vec<u8> = []
     wide.rgb8([128, 64, 64, 255, 255, 255], 2, mut out)
     assert (out[0].to_i32() - level(c[0]).to_i32()).abs() <= 2 && out[3] >= 253
-    let linear = Space.Icc { n: 1, alt: Box.new(Space.Gray), profile: profile(SIG_GRAY, 1.0, srgb) }
+    let linear = icc_space(Box.new(Space.Gray), profile(SIG_GRAY, 1.0, srgb))
     assert near(linear.rgb([0.2140]), 127.5, 127.5, 127.5, 1.5)
-    let lab = Space.Icc { n: 3, alt: Box.new(Space.Rgb), profile: profile(SIG_LAB, 1.0, srgb) }
+    let lab = icc_space(Box.new(Space.Rgb), profile(SIG_LAB, 1.0, srgb))
     assert near(lab.rgb([60.0, 0.0, 0.0]), 145.0, 145.0, 145.0, 1.0) && lab.decode(8)[1] == 100.0
     // Damage: every truncation and some noise.
     let whole = profile(SIG_RGB, 2.2, adobe)
@@ -133,7 +133,7 @@ test "ICC: sRGB-like profiles are device RGB, wide ones are converted, gray and 
     for _ in 0..300 {
         let bad = whole.clone()
         for _ in 0..6 { bad[128 + r.below(bad.len() - 128)] = r.below(256).to_u8() }
-        let s = Space.Icc { n: 3, alt: Box.new(Space.Rgb), profile: bad }
+        let s = icc_space(Box.new(Space.Rgb), bad)
         let _ = s.rgb([0.3, 0.6, 0.9])
     }
     assert whole.len() > 200

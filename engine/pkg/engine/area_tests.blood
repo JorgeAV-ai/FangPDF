@@ -83,3 +83,28 @@ test "averages go through a profile color by color, not plane by plane" {
     profiled(.Rgb, [0.1, 0.5, 0.9, 0.2, 0.6, 1.0, 0.0, 0.25, 0.75], 3, mut out)
     assert out == [0.1f32, 0.5, 0.9, 0.2, 0.6, 1.0, 0.0, 0.25, 0.75]
 }
+
+test "bytes that become texels as they are read give what the texels would" {
+    let (w, h) = (23u64, 17u64)
+    for n in [1u64, 3] {
+        let raw: Vec<u8> = [((i * 97 + i / 7 * 31) % 256).to_u8() for i in 0..w * h * n]
+        let tone: Vec<f32> = []
+        for i in 0..256u64 { let k = i.to_f32() / 255.0f32; tone.push(k); tone.push(k); tone.push(k); tone.push(1.0) }
+        let px: Vec<f32> = []
+        for i in 0..w * h { for c in 0..3u64 { px.push(raw[if n == 3 { i * 3 + c } else { i }].to_f32() / 255.0f32) }; px.push(1.0) }
+        let id = geo.Mat.identity()
+        let small = Texture { w: 23, h: 17, px: [], raw: move raw, tone: move tone, inv: id }
+        let big = Texture { w: 23, h: 17, px: move px, inv: id }
+        let box = geo.IRect { x0: -2, y0: -2, x1: 9, y1: 8 }
+        for m in [geo.Mat { a: 2.3, b: 0.2, c: -0.2, d: 2.3, e: 0.4, f: 0.1 }, geo.Mat { a: 1.0, d: 1.0 }] {
+            for taps in [1u32, 2, 3, 4] { for smooth in [false, true] {
+                let a: Vec<f32> = []
+                let b: Vec<f32> = []
+                sample(small, m, taps, smooth, box, mut a)
+                sample(big, m, taps, smooth, box, mut b)
+                assert a.len() == b.len() && a.len() > 0
+                assert a == b
+            } }
+        }
+    }
+}

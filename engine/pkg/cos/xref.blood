@@ -6,8 +6,8 @@ namespace cos
 
 /// A run of entries. `kind` 0: 20-byte rows of the file at `at`. 1: rows of `w0 + w1 + w2` bytes of `bufs[buf]` at
 /// `at`. 2: `rows[at..]`, for tables whose rows are not where the format puts them. 3: words of `words[buf]` from `at` on, for
-/// big streams that many workers read (see [[Words]]).
-@derive(Copy) priv struct Sec { kind: u8, first: u64, count: u64, at: u64, w0: u64 = 0, w1: u64 = 0, w2: u64 = 0, buf: u64 = 0 }
+/// big streams that many workers read (see [[Words]]). `soft`: what it says is free may still be in a later section.
+@derive(Copy) priv struct Sec { kind: u8, first: u64, count: u64, at: u64, w0: u64 = 0, w1: u64 = 0, w2: u64 = 0, buf: u64 = 0, soft: bool = false }
 
 /// Newest section first: the first one that knows a number wins.
 priv struct Xref {
@@ -78,12 +78,13 @@ priv fn word_loc(w: u64) -> Loc {
 
 @inline
 priv fn sec_loc(x: Xref, data: [u8], s: Sec, i: u64) -> Loc {
-    match s.kind {
+    let l = match s.kind {
         0 => row_loc(data, s.at + i * 20)
         3 => word_loc(word_at(x.words[s.buf], s.at + i))
         1 => stream_loc(x.bufs[s.buf], s.at + i * (s.w0 + s.w1 + s.w2), s)
         _ => x.rows[s.at + i]
     }
+    if s.soft && l is .Free { .None } else { l }
 }
 priv fn find_loc(x: Xref, data: [u8], num: u64) -> Loc {
     if num < x.dense.len() { return x.dense[num] }

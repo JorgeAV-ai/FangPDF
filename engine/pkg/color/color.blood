@@ -20,8 +20,8 @@ pub enum Func {
 pub enum Space {
     Gray, Rgb, Cmyk,
     CalGray { gamma: f64 }, CalRgb { gamma: Vec<f64>, matrix: Vec<f64>, white: Vec<f64> }, Lab { white: Vec<f64>, range: Vec<f64> },
-    /// ICC profiles are drawn through their N-component device space unless `profile` says otherwise.
-    Icc { n: u32, alt: Box<Space>, profile: Vec<u8> },
+    /// ICC profiles are drawn through their N-component device space unless `model` says otherwise. See [[icc_space]].
+    Icc { n: u32, alt: Box<Space>, model: IccModel },
     Indexed { base: Box<Space>, hival: u32, table: Vec<u8> },
     /// Separation and DeviceN. `none` = every colorant is /None (paints nothing).
     Tint { n: u32, alt: Box<Space>, func: Box<Func>, none: bool },
