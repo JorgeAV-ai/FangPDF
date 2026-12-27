@@ -212,7 +212,8 @@ priv fn read_xrefs(mut d: Doc) -> bool needs { std.tasks.Tasks } {
         let t = read_section(mut d, at, mut seen)
         // The first one decides; without an older one, what the newer ones have may do.
         if t is .Null {
-            if n == 0 { return false }
+            // Nothing at a place that is in the file: the objects of the older section would be missing.
+            if n == 0 || at < d.data.len() { return false }
             break
         }
         n += 1

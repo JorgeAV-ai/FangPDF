@@ -208,3 +208,17 @@ test "dashes match one polygon per piece" (seed: u64) {
         compare(stroke(p, st, m, 0.01, 0.0), pile.lines, 6.0, 0.15, "k $k n $n")
     }
 }
+
+test "a pen millions of pages wide takes few points, and paints what a plain disc would" {
+    // The end of a line whose cap crosses the view: right of it nothing is painted.
+    for half in [40_000.0f64, 1.0e7, 1.0e12] {
+        let p = geo.Path.new()
+        p.move_to(-half * 3.0, 50.0)
+        p.line_to(50.0 - half, 50.0)
+        let e = stroke(p, Stroke { width: half * 2.0, cap: .Round }, geo.Mat.identity(), 0.05, 0.0)
+        assert e.lines.len() < 200_000
+        let k = stroke_ink(p, Stroke { width: half * 2.0, cap: .Round }, geo.Mat.identity(), 0.05, 0.0, geo.IRect { x1: 100, y1: 100 })
+        assert k.edges.lines.len() < 2000 && k.edges.box.x1 <= 52
+        assert k.edges.box.x1 >= 49
+    }
+}

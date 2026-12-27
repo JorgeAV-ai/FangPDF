@@ -97,6 +97,8 @@ pub struct Ctx {
     raw: Vec<u32>,
     /// Shadings already loaded, by identity.
     shadings: Map<u64, color.Shading>,
+    /// Painting the pattern of a stencil, whose edge is the only one that counts.
+    masked: bool = false,
     /// What is known of each form XObject, by identity.
     forms: Map<u64, FormUse>,
     echoes: Map<(u64, u64), Echo>,
@@ -302,7 +304,15 @@ fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Ite
     let dh = (hx * hx + hy * hy).sqrt()
     // Cells inside cells multiply, so nested patterns only get a handful of direct tiles each.
     // Many small ones are better from a texture too: drawn in place, the edges they share are mixed twice.
-    let few = if c.nest == 0 { !(count > 16.0 && dw < 64.0 && dh < 64.0) && count * (st.data.len() + 64).to_f64() < 4.0e5 } else if count > 400.0 || dw < 128.0 || dh < 128.0 { false } else {
+    let met = count
+    if count <= 16.0 {
+        // Only the ones that are seen are drawn: with steps far longer than the cell, one or none.
+        met = 0.0
+        for j in 0..(j1 - j0 + 1.0).to_u64() { for i in 0..(i1 - i0 + 1.0).to_u64() {
+            if !cell.transform(geo.Mat.translate((i0 + i.to_f64()) * xs, (j0 + j.to_f64()) * ys).then(m)).cover().meet(it.box).is_empty() { met += 1.0 }
+        } }
+    }
+    let few = if c.nest == 0 { !(count > 16.0 && dw < 64.0 && dh < 64.0) && met * (st.data.len() + 64).to_f64() < 4.0e5 } else if count > 400.0 || dw < 128.0 || dh < 128.0 { false } else {
         // The count is of a box around the area, which turned patterns fill badly.
         let seen: u32 = 0
         for j in 0..(j1 - j0 + 1.0).to_u64() { for i in 0..(i1 - i0 + 1.0).to_u64() {
@@ -786,6 +796,7 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     let p = geo.Path.new()
     p.rect(0.0, 0.0, 1.0, 1.0)
     let e = rast.flatten_in(p, s.ctm, TOL, roomy(s.clip_box))
+    if c.masked && square_on(s.ctm) { e = whole_pixels(s.ctm, roomy(s.clip_box), true) }
     let box = e.box.meet(s.clip_box)
     if box.is_empty() || c.hidden > 0 || c.late() { return }
     let m = s.ctm
@@ -831,12 +842,33 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
         c.join_image(it, geo.Rect { x1: 1.0, y1: 1.0 }.transform(m), !stencil && own is .Null && d.get(o, "Mask") is .Null && int_of(mut d, o, "SMaskInData", 0) == 0)
         return
     }
-    // A stencil painted with a pattern: the pattern under a soft mask made of the stencil.
+    // A stencil painted with a pattern: the pattern under a soft mask made of the stencil. The edge of the stencil is the only
+    // one that counts, and it goes to whole pixels: photographs come cut in strips like these.
+    let straight = square_on(m)
+    if straight { shape = c.shape(whole_pixels(m, roomy(s.clip_box), false)); box = c.book.edges[shape.to_u64()].box.meet(s.clip_box); if box.is_empty() { return } }
     c.book.scenes.push(Scene { items: [Item { op: .Image, shape: shape, source: source, box: box }] })
     c.book.smasks.push(SoftMask { scene: (c.book.scenes.len() - 1).to_u32(), luminosity: false, backdrop: [0.0, 0.0, 0.0], transfer: [], box: box, parent: s.smask })
     let q = s
     q.smask = (c.book.smasks.len() - 1).to_u32()
-    c.paint_edges(mut d, res, q, rast.flatten_in(p, s.ctm, TOL, roomy(s.clip_box)), false, s.fill, s.fill_alpha, depth)
+    let was = c.masked
+    c.masked = true
+    c.paint_edges(mut d, res, q, if straight { whole_pixels(m, roomy(s.clip_box), true) } else { rast.flatten_in(p, s.ctm, TOL, roomy(s.clip_box)) }, false, s.fill, s.fill_alpha, depth)
+    c.masked = was
+}
+/// Half a pixel and a bit: strips side by side end at halves that differ in the last digits.
+const HALF: f64 = 0.51
+/// Do the sides of the unit square stay along the axes?
+fn square_on(m: geo.Mat) -> bool { std.f64.abs(m.b) + std.f64.abs(m.c) < SAME_EDGE || std.f64.abs(m.a) + std.f64.abs(m.d) < SAME_EDGE }
+/// The unit square under `m` with its sides at the nearest whole pixels, or at the next ones outwards.
+fn whole_pixels(m: geo.Mat, room: geo.IRect, outwards: bool) -> rast.Edges {
+    let r = geo.Rect { x1: 1.0, y1: 1.0 }.transform(m)
+    let b = if outwards { [std.f64.floor(r.x0), std.f64.floor(r.y0), std.f64.ceil(r.x1), std.f64.ceil(r.y1)] } else { [std.f64.floor(r.x0 + HALF), std.f64.floor(r.y0 + HALF), std.f64.floor(r.x1 + HALF), std.f64.floor(r.y1 + HALF)] }
+    // Thinner than a pixel, but there.
+    if b[2] <= b[0] { b[0] = std.f64.floor(r.x0); b[2] = b[0] + 1.0 }
+    if b[3] <= b[1] { b[1] = std.f64.floor(r.y0); b[3] = b[1] + 1.0 }
+    let p = geo.Path.new()
+    p.rect(b[0], b[1], b[2] - b[0], b[3] - b[1])
+    rast.flatten_in(p, geo.Mat.identity(), TOL, room)
 }
 fn is_stencil(mut d: cos.Doc, o: cos.Obj) -> bool { let v = image_key(mut d, o, "ImageMask", "IM"); v is .Bool(true) }
 
@@ -1289,12 +1321,13 @@ fn Ctx.step(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, m
     f.last = .Null
     f.str_ = (0, 0)
     let inside = false
+    let named = false
     loop {
         let tok = next(mut d, src, mut at, mut f.text)
         match tok {
             .End => return false,
             .Num(x) => { if inside { f.list.push(tok) } else { if f.num.len() >= STACK { f.num.clear() }; f.num.push(x) } },
-            .Name { a, b } => { f.name = (a, b) },
+            .Name { a, b } => { f.name = (a, b); named = true },
             .Str { a, b } => { if inside { f.list.push(tok) } else { f.str_ = (a, b) } },
             .Open => { inside = true; f.list.clear() },
             .Shut => { inside = false },
@@ -1305,6 +1338,8 @@ fn Ctx.step(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, m
                     if !(v is .Unknown | .Nop) && !f.list.is_empty() && f.list[f.list.len() - 1] is .Num(_) { let _ = f.list.try_pop() }
                     continue
                 }
+                // In damaged contents, one without a name is not one more of the last shading, which may fill the page.
+                if v is .Shade && !named { return c.tick() }
                 if v is .Inline { at = c.inline_image(mut d, res, src, at, f.s, depth) } else { c.exec(mut d, res, src, mut f, v, at, depth) }
                 return c.tick()
             },

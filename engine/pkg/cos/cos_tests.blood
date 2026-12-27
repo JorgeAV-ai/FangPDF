@@ -597,3 +597,27 @@ test "a list of parameters does not go with a single Flate filter" {
     let (e, p) = parse("<</Filter[/FlateDecode]/DecodeParms[<</Predictor 15>>]>>")
     assert filters_of(mut e, p, false)[0].parms is .Dict(_)
 }
+
+test "a /Prev that leads nowhere in the file sends to look for the objects" {
+    provide { std.tasks.PoolTasks } {
+        let f = file_of(simple("0 g"), "")
+        let x = f.len()
+        f.push_str("xref\n9 1\n0000000000 00001 f \ntrailer\n<< /Size 10 /Root 1 0 R /Prev 12 >>\nstartxref\n$x\n%%EOF")
+        let d = Doc.open(f)?
+        assert d.repaired && text_of(mut d, 1) == "0 g"
+    }
+}
+
+test "what a first look did not find is there after looking everywhere" {
+    provide { std.tasks.PoolTasks } {
+        // The table has the catalog alone; the tree is in an object stream that only the scan sees.
+        let f = packed(false)
+        let at = f.len()
+        f.push_str("1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\nxref\n1 1\n")
+        let x = at + std.bytes.of_str("1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n").len()
+        push_padded(mut f, at, 10)
+        f.push_str(" 00000 n \ntrailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n$x\n%%EOF")
+        let d = Doc.open(f)?
+        assert text_of(mut d, 1) == "0 g"
+    }
+}

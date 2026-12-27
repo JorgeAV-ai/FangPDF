@@ -137,7 +137,12 @@ priv fn type2_run(d: [u8], c: Cff, fd: Fd, gid: u32, ox: f64, oy: f64, width_onl
                 n = 0
                 at += (stems + 7) / 8
             }
-            21 => { if n >= 2 { pen_move_by(mut p, s[n - 2], s[n - 1], mut out) }; n = 0 }
+            21 => {
+                // Vertical stems whose operator was left out, as before a mask: the mask counts them.
+                if stems > 0 && n >= 4 && n % 2 == 0 { stems += n / 2 - 1 }
+                if n >= 2 { pen_move_by(mut p, s[n - 2], s[n - 1], mut out) }
+                n = 0
+            }
             22 => { if n >= 1 { pen_move_by(mut p, s[n - 1], 0.0, mut out) }; n = 0 }
             4 => { if n >= 1 { pen_move_by(mut p, 0.0, s[n - 1], mut out) }; n = 0 }
             5 => {

@@ -205,3 +205,66 @@ test "ICC: profiles of four inks go through their table, and their black is blac
     }
     assert press_space(Box.new(Space.Cmyk), []).rgb([0.0, 0.0, 0.0, 0.0])[0] == 1.0
 }
+
+/// An RGB profile with a table, whose light in X, Y and Z is that of a gray as light as its green.
+priv fn cube_profile(modern: bool) -> Vec<u8> {
+    let v: Vec<u8> = Vec.filled(128, 0)
+    v.put_u32_be(16, SIG_RGB)
+    v.put_u32_be(20, SIG_XYZ)
+    v.put_u32_be(36, 0x61637370)
+    put32(mut v, 1)
+    put32(mut v, 0x41324230)
+    put32(mut v, 144)
+    put32(mut v, 0)
+    let white = [31595u64, 32768, 27030]
+    if modern {
+        put32(mut v, 0x6d414220)
+        put32(mut v, 0)
+        for b in [3u8, 3, 0, 0] { v.push(b) }
+        // Curves that do nothing at 32 for both ends, and the grid at 68.
+        for at in [32u32, 0, 0, 68, 32] { put32(mut v, at) }
+        for _ in 0..3u64 { put32(mut v, 0x63757276); put32(mut v, 0); put32(mut v, 0) }
+        for i in 0..16u64 { v.push(if i < 3 { 2 } else { 0 }) }
+        for b in [2u8, 0, 0, 0] { v.push(b) }
+        for k in 0..8u64 { for i in 0..3u64 { v.push_u16_be((if k & 2 != 0 { white[i] } else { 0 }).to_u16()) } }
+    } else {
+        put32(mut v, 0x6d667432)
+        put32(mut v, 0)
+        for b in [3u8, 3, 2, 0] { v.push(b) }
+        for _ in 0..9 { put32(mut v, 0) }
+        v.push_u16_be(2)
+        v.push_u16_be(2)
+        for _ in 0..3u64 { v.push_u16_be(0); v.push_u16_be(65535) }
+        for k in 0..8u64 { for i in 0..3u64 { v.push_u16_be((if k & 2 != 0 { white[i] } else { 0 }).to_u16()) } }
+        for _ in 0..3u64 { v.push_u16_be(0); v.push_u16_be(65535) }
+    }
+    v.put_u32_be(140, (v.len() - 144).to_u32())
+    v
+}
+test "ICC: RGB profiles with a table go through it" {
+    for modern in [true, false] {
+        let whole = cube_profile(modern)
+        assert has_cube(whole)
+        let t = cube_table(whole)
+        assert t.len() == CUBE_BYTES
+        let s = cube_space(Box.new(Space.Rgb), t)
+        // Half the light is 188; red and blue do nothing.
+        assert near(s.rgb([1.0, 0.5, 0.0]), 188.0, 188.0, 188.0, 1.5)
+        assert near(s.rgb([0.0, 1.0, 1.0]), 255.0, 255.0, 255.0, 1.5) && near(s.rgb([1.0, 0.0, 1.0]), 0.0, 0.0, 0.0, 1.0)
+        let r = std.rand.seeded(8)
+        let src: Vec<u8> = []
+        for _ in 0..3000 { src.push(r.below(256).to_u8()) }
+        let out: Vec<u8> = []
+        s.rgb8(src, 1000, mut out)
+        for i in 0..1000u64 {
+            let c = s.rgb([src[3 * i].to_f64() / 255.0, src[3 * i + 1].to_f64() / 255.0, src[3 * i + 2].to_f64() / 255.0])
+            for k in 0..3u64 { assert (out[3 * i + k].to_i32() - level(c[k]).to_i32()).abs() <= 2 }
+        }
+        for n in 0..whole.len() { let _ = cube_table(whole.view_of()[0..n]) }
+        for _ in 0..40 {
+            let bad = whole.clone()
+            for _ in 0..4 { bad[128 + r.below(bad.len() - 128)] = r.below(256).to_u8() }
+            let _ = cube_table(bad)
+        }
+    }
+}

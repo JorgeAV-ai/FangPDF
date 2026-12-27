@@ -64,6 +64,8 @@ struct Pen {
     cap: Cap, join: Join, miter: f64
     // Cosine of the turns so small that a corner point is within tolerance, and the arc step.
     slight: f64, step: f64, tol: f64
+    // A disc of pen space with all of the view, seen from where the coordinates start.
+    eye: [f64; 3] = [0.0, 0.0, 1.0e300]
 }
 
 @inline priv fn finite4(a: f64, b: f64, c: f64, d: f64) -> bool { std.f64.is_finite(std.f64.abs(a) + std.f64.abs(b) + std.f64.abs(c) + std.f64.abs(d)) }
@@ -108,7 +110,9 @@ fn Pen.new(s: Stroke, m: geo.Mat, tol: f64, min_px: f64) -> Option<Pen> {
     let z = 1.0 / (1.0 + over)
     p.slight = 2.0 * z * z - 1.0
     // Arcs keep their area, which leaves a third of the usual error.
-    p.step = std.f64.min(2.0 * std.f64.acos(1.0 - std.f64.min(tol * 1.5 / big, 0.3)), 0.8)
+    let off = std.f64.min(tol * 1.5 / big, 0.3)
+    // The cosine of a tiny angle is 1.
+    p.step = if off < 1.0e-9 { (off * 8.0).sqrt() } else { std.f64.min(2.0 * std.f64.acos(1.0 - off), 0.8) }
     if m.invert() is .Some(i) {
         let (x, y) = i.vec(a, b)
         let (u, v) = i.vec(c, d)
@@ -262,6 +266,7 @@ priv fn Stroker.subpath(mut t: Stroker, closed: bool, m: geo.Mat, dash: Dash) {
     t.soft.clear()
     t.sink.ox = ox
     t.sink.oy = oy
+    t.look()
     if t.nodes.len() == 1 {
         // A point. Round caps make it a disc. Square ones need a direction: a segment that goes nowhere takes
         // the x axis, a closed point has none and paints nothing (ISO 32000-1, 8.5.3.2).
@@ -284,6 +289,17 @@ priv fn Stroker.subpath(mut t: Stroker, closed: bool, m: geo.Mat, dash: Dash) {
     }
 }
 
+/// Where the view is, for [[long_arc]].
+fn Stroker.look(mut t: Stroker) {
+    let (x, y) = t.pen.back((t.sink.x0 + t.sink.x1) * 0.5 - t.sink.ox, (t.sink.y0 + t.sink.y1) * 0.5 - t.sink.oy)
+    let far: f64 = 0.0
+    for (u, v) in [(t.sink.x0, t.sink.y0), (t.sink.x1, t.sink.y0), (t.sink.x0, t.sink.y1), (t.sink.x1, t.sink.y1)] {
+        let (a, b) = t.pen.back(u - t.sink.ox, v - t.sink.oy)
+        far = std.f64.max(far, ((a - x) * (a - x) + (b - y) * (b - y)).sqrt())
+    }
+    t.pen.eye = if finite4(x, y, far, 0.0) { [x, y, far * 1.01] } else { [0.0, 0.0, 1.0e300] }
+}
+
 /// The two caps of a dash of no length whose line runs along (`dx`, `dy`).
 fn Stroker.dot(mut t: Stroker, x: f64, y: f64, dx: f64, dy: f64) {
     if t.pen.cap == .Butt { return }
@@ -295,6 +311,14 @@ fn Stroker.dot(mut t: Stroker, x: f64, y: f64, dx: f64, dy: f64) {
     } else {
         let n = std.f64.ceil(2.0 * std.f64.PI / t.pen.step).to_u64()
         if n < 8 { n = 8 }
+        if n > ARC_MANY {
+            let round: Vec<f64> = [x + 1.0, y]
+            long_arc(mut round, x, y, 1.0, 0.0, -2.0 * std.f64.PI, n, t.pen.eye)
+            let k: u64 = 0
+            while k < round.len() { t.put(round[k], round[k + 1]); k += 2 }
+            t.sink.end()
+            return
+        }
         let h = 2.0 * std.f64.PI / n.to_f64()
         let (s, c) = std.f64.sin_cos(h)
         // Same area as the circle.
@@ -318,9 +342,10 @@ fn Stroker.dot(mut t: Stroker, x: f64, y: f64, dx: f64, dy: f64) {
 
 /// Adds the points strictly between the ends of an arc of radius 1 around (`x`, `y`) that starts at the unit
 /// vector (`u`, `v`) and turns by `angle`.
-priv fn arc(mut out: Vec<f64>, x: f64, y: f64, u: f64, v: f64, angle: f64, step: f64) {
-    let n = std.f64.ceil(std.f64.abs(angle) / step).to_u64()
+priv fn arc(mut out: Vec<f64>, x: f64, y: f64, u: f64, v: f64, angle: f64, pen: Pen) {
+    let n = std.f64.ceil(std.f64.abs(angle) / pen.step).to_u64()
     if n < 2 { return }
+    if n > ARC_MANY { long_arc(mut out, x, y, u, v, angle, n, pen.eye); return }
     let h = angle / n.to_f64()
     let (s, c) = std.f64.sin_cos(h)
     // Out by enough to keep the arc's area.
@@ -332,6 +357,34 @@ priv fn arc(mut out: Vec<f64>, x: f64, y: f64, u: f64, v: f64, angle: f64, step:
         a = w
         out.push(x + a * r)
         out.push(y + b * r)
+    }
+}
+
+/// Steps in an arc from which it is worth asking which ones can be seen.
+const ARC_MANY: u64 = 256
+/// The `n` steps of [[arc]] where the view is, and as few as possible elsewhere: a pen may be millions of pages wide.
+priv fn long_arc(mut out: Vec<f64>, x: f64, y: f64, u: f64, v: f64, angle: f64, n: u64, eye: [f64; 3]) {
+    let h = angle / n.to_f64()
+    let r = 1.0 + h * h / 12.0
+    let todo: Vec<(u64, u64)> = [(0, n)]
+    while todo.try_pop() is .Some((i, j)) {
+        let (s0, c0) = std.f64.sin_cos(h * i.to_f64())
+        let (s1, c1) = std.f64.sin_cos(h * j.to_f64())
+        let (ax, ay) = (x + (u * c0 - v * s0) * r, y + (u * s0 + v * c0) * r)
+        let (bx, by) = (x + (u * c1 - v * s1) * r, y + (u * s1 + v * c1) * r)
+        // How far the arc goes from its chord, and the view from both.
+        let turn = std.f64.abs(h) * (j - i).to_f64()
+        let q = std.f64.sin(turn * 0.25)
+        let bulge = if turn < std.f64.PI { 2.0 * q * q } else { 2.0 }
+        let (dx, dy) = (bx - ax, by - ay)
+        let l = dx * dx + dy * dy
+        let k = if l > 0.0 { std.f64.clamp(((eye[0] - ax) * dx + (eye[1] - ay) * dy) / l, 0.0, 1.0) } else { 0.0 }
+        let (gx, gy) = (ax + dx * k - eye[0], ay + dy * k - eye[1])
+        if j - i > 1 && (turn > 1.0 || (gx * gx + gy * gy).sqrt() <= bulge * 1.01 + eye[2]) {
+            let m = i + (j - i) / 2
+            todo.push((m, j))
+            todo.push((i, m))
+        } else if j < n { out.push(bx); out.push(by) }
     }
 }
 
@@ -353,7 +406,6 @@ fn Stroker.outline(mut t: Stroker, nodes: [Node], closed: bool) {
     let right = std.mem.take(mut t.right)
     left.clear()
     right.clear()
-    let step = t.pen.step
     if closed {
         let prev = leg(nodes[n - 1], nodes[0])
         // Its start is joined last: half of it is kept for that.
@@ -383,7 +435,7 @@ fn Stroker.outline(mut t: Stroker, nodes: [Node], closed: bool) {
         // From the right side back to the left one, around the start.
         if cap == .Round {
             left.push(p.x + prev.dy); left.push(p.y - prev.dx)
-            arc(mut left, p.x, p.y, prev.dy, -prev.dx, -std.f64.PI, step)
+            arc(mut left, p.x, p.y, prev.dy, -prev.dx, -std.f64.PI, t.pen)
             left.push(p.x - prev.dy); left.push(p.y + prev.dx)
         } else {
             let e = if cap == .Square { 1.0 } else { 0.0 }
@@ -398,7 +450,7 @@ fn Stroker.outline(mut t: Stroker, nodes: [Node], closed: bool) {
         let q = nodes[n - 1]
         if cap == .Round {
             left.push(q.x - prev.dy); left.push(q.y + prev.dx)
-            arc(mut left, q.x, q.y, -prev.dy, prev.dx, -std.f64.PI, step)
+            arc(mut left, q.x, q.y, -prev.dy, prev.dx, -std.f64.PI, t.pen)
             left.push(q.x + prev.dy); left.push(q.y - prev.dx)
         } else {
             let e = if cap == .Square { 1.0 } else { 0.0 }
@@ -445,10 +497,10 @@ priv fn join(mut left: Vec<f64>, mut right: Vec<f64>, p: Node, a: Leg, mut b: Le
     let round = !corner && (p.smooth || pen.join == .Round)
     if turn_left {
         inner(mut left, p, ax, ay, bx, by, ox, oy, fits)
-        outer(mut right, p, -ax, -ay, -bx, -by, -ox, -oy, corner, round, cross, dot, pen.step)
+        outer(mut right, p, -ax, -ay, -bx, -by, -ox, -oy, corner, round, cross, dot, pen)
     } else {
         inner(mut right, p, -ax, -ay, -bx, -by, -ox, -oy, fits)
-        outer(mut left, p, ax, ay, bx, by, ox, oy, corner, round, cross, dot, pen.step)
+        outer(mut left, p, ax, ay, bx, by, ox, oy, corner, round, cross, dot, pen)
     }
 }
 
@@ -467,13 +519,13 @@ priv fn inner(mut out: Vec<f64>, p: Node, ax: f64, ay: f64, bx: f64, by: f64, ox
 @inline
 priv fn outer(
     mut out: Vec<f64>, p: Node, ax: f64, ay: f64, bx: f64, by: f64, ox: f64, oy: f64,
-    corner: bool, round: bool, cross: f64, dot: f64, step: f64,
+    corner: bool, round: bool, cross: f64, dot: f64, pen: Pen,
 ) {
     if corner {
         out.push(p.x + ox); out.push(p.y + oy)
         return
     }
     out.push(p.x + ax); out.push(p.y + ay)
-    if round { arc(mut out, p.x, p.y, ax, ay, if cross > 0.0 { std.f64.atan2(cross, dot) } else { -std.f64.atan2(-cross, dot) }, step) }
+    if round { arc(mut out, p.x, p.y, ax, ay, if cross > 0.0 { std.f64.atan2(cross, dot) } else { -std.f64.atan2(-cross, dot) }, pen) }
     out.push(p.x + bx); out.push(p.y + by)
 }

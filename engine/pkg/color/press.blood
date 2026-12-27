@@ -12,7 +12,7 @@ const SIG_CMYK: u32 = 0x434d594b
 /// A lookup table of a profile: curves, a grid with the first input slowest, and curves again.
 struct Lut { ins: u64, outs: u64, grid: u64, wide: bool, before: Vec<f32>, entries: u64, nodes: Vec<f32>, after: Vec<f32>, exits: u64 }
 
-priv fn Lut.read(t: [u8], ins: u64, outs: u64) -> Option<Lut> {
+priv fn lut_of(t: [u8], ins: u64, outs: u64) -> Option<Lut> {
     let kind = be32(t, 0)
     let wide = kind == 0x6d667432
     if (!wide && kind != 0x6d667431) || t.len() < 52 || t[8].to_u64() != ins || t[9].to_u64() != outs { return .None }
@@ -83,7 +83,7 @@ priv fn Lut.tone(q: Lut, v: [f32]) -> [f64; 3] {
 }
 /// Luminance of the black that the profile itself prints for black.
 priv fn press_black(d: [u8], q: Lut) -> f64 {
-    let .Some(r) = Lut.read(icc_tag(d, 0x42324130), 3, 4) else { return 0.0 }
+    let .Some(r) = lut_of(icc_tag(d, 0x42324130), 3, 4) else { return 0.0 }
     let zero: f32 = if r.wide { 0.5019608f32 * 65280.0f32 / 65535.0f32 } else { 0.5019608f32 }
     let ink = r.nodes_at([[0.0f32], [zero], [zero]])
     let xs: [Vec<f32>; 4] = [[], [], [], []]
@@ -97,7 +97,7 @@ pub fn press_table(d: [u8]) -> Vec<u8> {
     if d.len() < 132 || be32(d, 36) != 0x61637370 || be32(d, 16) != SIG_CMYK || be32(d, 20) != SIG_LAB { return [] }
     let t = icc_tag(d, 0x41324231)
     if t.is_empty() { t = icc_tag(d, 0x41324230) }
-    let .Some(q) = Lut.read(t, 4, 3) else { return [] }
+    let .Some(q) = lut_of(t, 4, 3) else { return [] }
     let dark = press_black(d, q)
     let steps: Vec<f32> = []
     for i in 0..PRESS { steps.push(std.num.min(i * 16, 255).to_f32() / 255.0f32) }

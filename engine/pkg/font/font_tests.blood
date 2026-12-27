@@ -293,24 +293,27 @@ priv fn index_of(items: Vec<Vec<u8>>) -> Vec<u8> {
 /// 16-bit number of a DICT.
 priv fn num16(v: u64) -> Vec<u8> { [28, (v / 256).to_u8(), (v % 256).to_u8()] }
 /// A CFF whose glyphs are `.notdef`, A and acute; `cid` makes it CID-keyed, with the CIDs 5 and 9.
-priv fn small_cff(glyphs: Vec<Vec<u8>>, cid: bool) -> Vec<u8> {
+priv fn small_cff(glyphs: Vec<Vec<u8>>, cid: bool) -> Vec<u8> { cff_with(glyphs, cid, false) }
+/// With `odd`, the font has the usual matrix and its part one of a million.
+priv fn cff_with(glyphs: Vec<Vec<u8>>, cid: bool, odd: bool) -> Vec<u8> {
     let names = index_of([b"T"])
     let gsubrs = index_of([charstring([100, 1006, 1011])])
     let strings = index_of([])
     let chars = index_of(glyphs)
     let charset: Vec<u8> = if cid { b"\x00\x00\x05\x00\x09" } else { b"\x00\x00\x22\x00\x7d" }
     let private: Vec<u8> = [139 + 50, 20, 139 + 100, 21]
-    let top_len: u64 = if cid { 3 * 7 + 10 } else { 3 * 4 + 5 }
+    let top_len: u64 = if odd { 3 * 7 + 24 } else if cid { 3 * 7 + 10 } else { 3 * 4 + 5 }
     let at = 4 + names.len() + (2 + 1 + 4 + top_len) + strings.len() + gsubrs.len()
     let top = std.bytes.Bytes.new()
     if cid { for v in [391u64, 391u64, 0u64] { top.push_bytes(num16(v)) }; top.push_bytes(b"\x0c\x1e") }
+    if odd { top.push_bytes(b"\x1e\x0a\x00\x1f\x8b\x8b\x1e\x0a\x00\x1f\x8b\x8b\x0c\x07") }
     top.push_bytes(num16(at))
     top.push_byte(15)
     top.push_bytes(num16(at + charset.len()))
     top.push_byte(17)
     let priv_at = at + charset.len() + chars.len()
     let fd = std.bytes.Bytes.new()
-    fd.push_bytes(b"\x1e\x0a\x00\x2f\x8b\x8b\x1e\x0a\x00\x2f\x8b\x8b\x0c\x07")
+    if odd { fd.push_bytes(b"\x1e\x1b\x6f\x8b\x8b\x1e\x1b\x6f\x8b\x8b\x0c\x07") } else { fd.push_bytes(b"\x1e\x0a\x00\x2f\x8b\x8b\x1e\x0a\x00\x2f\x8b\x8b\x0c\x07") }
     fd.push_bytes(num16(private.len()))
     fd.push_bytes(num16(priv_at))
     fd.push_byte(18)
@@ -352,6 +355,16 @@ test "Type 2: widths, subroutines, hint masks, arithmetic and endchar as seac" {
     assert p.is_empty()
 }
 
+test "Type 2: a mask counts the stems left without their operator" {
+    // One stem across and eight more before the move: the mask takes two bytes.
+    let a = charstring([1, 2, 1018, 1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 1021, 1019])
+    a.push(0xE0)
+    a.push(14)
+    for c in charstring([100, 1006, 100, 1007, 1014]) { a.push(c) }
+    let f = Face.parse(small_cff([a, [14], [14]], false))?
+    assert near(box(f, 0), 0.0, 0.0, 100.0, 100.0)
+}
+
 test "Type 2: every curve operator ends where it should" {
     // (operator, arguments, last point)
     for (v, x, y) in [
@@ -373,6 +386,8 @@ test "Type 2: every curve operator ends where it should" {
 
 test "CID-keyed CFF: CIDs go through the charset and the matrix of the font dictionary scales" {
     let sq = charstring([0, 0, 1021, 100, 1006, 100, 1007, -100, 1006, 1014])
+    let odd = Face.parse(cff_with([[14], sq.clone(), sq.clone()], true, true))?
+    assert near(box(odd, 1), 0.0, 0.0, 100.0, 100.0)
     let f = Face.parse(small_cff([[14], sq.clone(), sq], true))?
     assert f.cid_keyed && f.glyphs == 3
     assert f.gid_by_cid(5) == 1 && f.gid_by_cid(9) == 2 && f.gid_by_cid(1) == 0 && f.gid_by_cid(0) == 0

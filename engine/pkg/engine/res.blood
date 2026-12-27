@@ -91,11 +91,12 @@ fn load_func_as(mut d: cos.Doc, o: cos.Obj, inputs: u32, depth: u32, later: bool
     .None
 }
 
-/// CMYK profiles worked out for one document: the next ones are drawn as DeviceCMYK.
+/// Profiles with tables worked out for one document: the next ones are drawn as the device space.
 const PRESSES: u64 = 32
 
-/// The table of a CMYK profile. Many files have a copy for each image, so it goes by what is in it.
-fn press_of(mut d: cos.Doc, o: cos.Obj) -> Vec<u8> needs { std.tasks.Tasks } {
+fn press_of(mut d: cos.Doc, o: cos.Obj) -> Vec<u8> needs { std.tasks.Tasks } { table_of(mut d, o, []) }
+/// The table of a CMYK profile, or of an RGB one, `rgb`. Many files have a copy for each image, so it goes by what is in it.
+fn table_of(mut d: cos.Doc, o: cos.Obj, rgb: [u8]) -> Vec<u8> needs { std.tasks.Tasks } {
     let (from, len, _) = d.stream_raw(o)
     let end = std.num.min(from + len, d.data.len())
     if from >= end { return [] }
@@ -108,8 +109,8 @@ fn press_of(mut d: cos.Doc, o: cos.Obj) -> Vec<u8> needs { std.tasks.Tasks } {
     }
     if d.worked.get_cloned(key) is .Some(v) { return v }
     if d.worked.len() >= PRESSES { return [] }
-    let s = read(mut d, o, 67_108_864)
-    let t = color.press_table(s.data)
+    let t: Vec<u8> = []
+    if rgb.is_empty() { let s = read(mut d, o, 67_108_864); t = color.press_table(s.data) } else { t = color.cube_table(rgb) }
     d.worked.insert(key, t.clone())
     t
 }
@@ -164,6 +165,8 @@ pub fn load_space(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Optio
         return .Some(.Lab { white: numbers(mut d, one, "WhitePoint"), range: move range })
     }
     if n == "ICCBased" {
+        // Without its stream there is no space: the operator does nothing.
+        if one is .Null { return .None }
         let k = int_of(mut d, one, "N", 0)
         let alt: color.Space = if k == 1 { .Gray } else if k == 4 { .Cmyk } else { .Rgb }
         let a = d.get(one, "Alternate")
@@ -174,6 +177,10 @@ pub fn load_space(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Optio
         if own == 4 { return .Some(color.press_space(Box.new(move alt), press_of(mut d, one))) }
         if own != 1 && own != 3 { return .Some(color.icc_space(Box.new(move alt), [])) }
         let s = read(mut d, one, 67_108_864)
+        if own == 3 && color.has_cube(s.data) {
+            let t = table_of(mut d, one, s.data)
+            if !t.is_empty() { return .Some(color.cube_space(Box.new(move alt), t)) }
+        }
         return .Some(color.icc_space(Box.new(move alt), s.data))
     }
     if n == "Indexed" || n == "I" {

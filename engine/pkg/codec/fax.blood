@@ -82,7 +82,10 @@ pub fn ccitt(input: [u8], p: Fax, max_out: u64, mut out: Vec<u8>) -> bool {
         if ahead != 0 && (peek_be(input, ahead + (if p.k > 0 { 1u64 } else { 0u64 })) >> 52) == 1 { return clean }
         // Some writers align the end of the end-of-line code instead of its start. Fill in front of a row can look
         // like that too, so it only counts when such codes are promised.
-        if p.byte_align && !(p.end_of_line && ahead != 0 && ahead % 8 == 0) { r.bit = (r.bit + 7) & ~7 }
+        // Others do not align anything: then the code would be lost.
+        let next_byte = (r.bit + 7) & ~7
+        let kept = p.end_of_line && ahead != 0 && (ahead % 8 == 0 || (lines && eol_here(input, next_byte) == 0))
+        if p.byte_align && !kept { r.bit = next_byte }
         // End-of-line codes, with any fill in front, may come before every row; two in a row end the page.
         let flat = p.k >= 0
         let codes: u64 = 0

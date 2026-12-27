@@ -105,6 +105,7 @@ priv fn icc_rgb(model: IccModel, n: u32, c: [f64]) -> [f32; 3] {
         .Matrix(m) => matrix_rgb(m, at_or(c, 0, 0.0), at_or(c, 1, 0.0), at_or(c, 2, 0.0))
         .Gray(curve) => gray(srgb_encode(curve_at(curve, at_or(c, 0, 0.0))))
         .Press(t) => press_rgb(t, c)
+        .Cube(t) => cube_rgb(t, c)
         .Device => if n == 1 { gray(at_or(c, 0, 0.0)) } else if n == 3 { rgb3(c) } else { cmyk(c) }
     }
 }
@@ -256,6 +257,7 @@ pub fn Space.rgb8(s: Space, src: [u8], n: u64, mut out: Vec<u8>) {
                 match model {
                     .Matrix(m) => matrix_bytes(m, src, n, mut dst)
                     .Press(t) => press_bytes(t, src, n, mut dst)
+                    .Cube(t) => cube_bytes(t, src, n, mut dst)
                     _ => general_bytes(s, src, n, comps, mut dst)
                 }
             }

@@ -200,6 +200,8 @@ priv fn repair(mut d: Doc) fails { Error } {
     if d.trailer is .Null && d.trailers.len() > 0 { d.trailer = d.trailers[0] }
     if !had { setup_crypt(mut d)? }
     scan_packs(mut d)
+    // What was not found before may be there now.
+    d.slots = Slots { top: [], cells: [] }
     // Found among the packed objects, the right one may be another.
     if !has_pages(mut d) {
         for i in 0..d.trailers.len() {

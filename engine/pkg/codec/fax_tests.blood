@@ -238,3 +238,12 @@ test "a run of no pixels is no change of colour for the next row" {
     let _ = ccitt(s.out, Fax { k: -1, columns: 16, rows: 2 }, 100, mut out)
     assert out == [255u8, 255, 255, 255]
 }
+
+test "rows said to be aligned that are not go on where their code is" {
+    let width: u64 = 300
+    let d = fax_picture(78, width, 40)
+    let z = fax_encode(d, width, FaxHow { k: 0, eol: true, align: false, block: true })
+    let out: Vec<u8> = []
+    let _ = ccitt(z, Fax { k: 0, columns: width.to_i64(), rows: 40, end_of_line: true, byte_align: true, black_is_1: true }, 1u64 << 40, mut out)
+    assert out == d
+}

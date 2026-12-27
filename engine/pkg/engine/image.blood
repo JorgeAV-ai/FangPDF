@@ -201,7 +201,7 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
                 out.comps = c - 1
             } else { out.data = std.mem.take(mut im.data) }
             if out.space is .None {
-                out.space = .Some(if im.space is .Lab { color.Space.Lab { white: [0.9642, 1.0, 0.8249], range: [-128.0, 127.0, -128.0, 127.0] } } else if out.comps == 1 { color.Space.Gray } else if out.comps == 4 { color.Space.Cmyk } else { color.Space.Rgb })
+                out.space = .Some(if im.space is .Lab { color.Space.Lab { white: [0.9642, 1.0, 0.8249], range: [-128.0, 127.0, -128.0, 127.0] } } else if out.comps == 1 { color.Space.Gray } else if out.comps == 4 && !(im.space is .Rgb) { color.Space.Cmyk } else { color.Space.Rgb })
             }
         },
         .Jbig2 { globals } => {
@@ -309,6 +309,15 @@ fn replane(v: [u8], w: u64, h: u64, tw: u64, th: u64) -> Vec<u8> {
 /// per pixel. The taps of the sampler do the exact rest.
 fn block(n: u64, px: f64) -> u64 { std.f64.max(1.0, std.f64.floor(n.to_f64() / std.f64.max(1.0, px) / 3.0)).to_u64() }
 
+/// Texels from which an image is held with fewer of them, one and a half per pixel at least: each one takes 16 bytes.
+const TEXELS_MANY: u64 = 33_554_432
+/// [[block]] for both axes.
+fn blocks(w: u64, h: u64, dw: f64, dh: f64) -> (u64, u64) {
+    let (x, y) = (block(w, dw), block(h, dh))
+    if (w / x) * (h / y) <= TEXELS_MANY { return (x, y) }
+    (std.num.max(x, block(w * 2, dw)), std.num.max(y, block(h * 2, dh)))
+}
+
 /// Averages of a byte plane in blocks, 0..1.
 @overflow(wrap)
 fn reduce_plane(v: [u8], w: u64, h: u64, fx: u64, fy: u64, mut out: Vec<f32>) -> (u64, u64) needs { std.tasks.Tasks } {
@@ -361,7 +370,8 @@ struct Raster { w: u64, h: u64, px: Vec<f32>, raw: Vec<u8> = [], tone: Vec<f32> 
 fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Decoded>, move kept: Again, dw: f64, dh: f64, ink: [f32; 3]) -> Option<Raster> needs { std.tasks.Tasks } {
     let sv = image_key(mut d, o, "ImageMask", "IM")
     let stencil = sv is .Bool(true)
-    let spare = std.num.min(block(std.num.max(0, image_int(mut d, o, "Width", "W", 0)).to_u64(), dw), block(std.num.max(0, image_int(mut d, o, "Height", "H", 0)).to_u64(), dh))
+    let (sx, sy) = blocks(std.num.max(0i64, image_int(mut d, o, "Width", "W", 0)).to_u64(), std.num.max(0i64, image_int(mut d, o, "Height", "H", 0)).to_u64(), dw, dh)
+    let spare = std.num.min(sx, sy)
     let .Some(s) = kept.take_or(mut d, res, o, move src, stencil, spare) else { return .None }
     let w = s.w
     let h = s.h
@@ -370,8 +380,7 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
     let raw: Vec<u8> = []
     let tone: Vec<f32> = []
     let size: (u64, u64) = (0, 0)
-    let fx = block(w, dw)
-    let fy = block(h, dh)
+    let (fx, fy) = blocks(w, h, dw, dh)
     if stencil {
         let v = to_plane(mut d, o, move s, true)
         if fx == 1 && fy == 1 && v.len() >= w * h {
@@ -397,7 +406,8 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
             let im = d.get(mask, "ImageMask")
             let hard = !(sm is .Stream(_)) && im is .Bool(true)
             let ms = read(mut d, mask, MAX_STREAM)
-            let spare = std.num.min(block(std.num.max(0, int_of(mut d, mask, "Width", 0)).to_u64(), dw), block(std.num.max(0, int_of(mut d, mask, "Height", 0)).to_u64(), dh))
+            let (nx, ny) = blocks(std.num.max(0i64, int_of(mut d, mask, "Width", 0)).to_u64(), std.num.max(0i64, int_of(mut d, mask, "Height", 0)).to_u64(), dw, dh)
+            let spare = std.num.min(nx, ny)
             if samples(mut d, .Null, mask, move ms, hard, spare) is .Some(q) {
                 let mw = q.w
                 let mh = q.h
@@ -414,7 +424,8 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
                         if t > 0.0 { for c in 0..3u64 { let b = matte[c] * 255.0; p.rgb[i * 3 + c] = std.f64.clamp(b + (p.rgb[i * 3 + c].to_f64() - b) / t + 0.5, 0.0, 255.0).to_u8() } }
                     }
                 }
-                grid = reduce_plane(v, mw, mh, block(mw, dw), block(mh, dh), mut a)
+                let (kx, ky) = blocks(mw, mh, dw, dh)
+                grid = reduce_plane(v, mw, mh, kx, ky, mut a)
             }
         }
         if fx == 1 && fy == 1 && a.is_empty() && p.alpha.is_empty() && p.rgb.len() >= w * h * (if p.gray { 1 } else { 3 }) {

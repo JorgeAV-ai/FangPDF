@@ -12,6 +12,8 @@ pub enum IccModel {
     Gray { curve: Vec<f32> }
     /// The table of [[press_table]].
     Press(Vec<u8>)
+    /// The table of [[cube_space]].
+    Cube(Vec<f32>)
 }
 /// `r`, `g` and `b` are the transfer curves on `CURVE` + 1 points; `m` takes linear values to linear sRGB, row by row.
 pub struct IccMatrix { r: Vec<f32>, g: Vec<f32>, b: Vec<f32>, m: [f64; 9] }
@@ -132,7 +134,7 @@ priv fn icc_model(d: [u8], n: u32) -> IccModel {
         return if far { .Gray { curve: curve } } else { .Device }
     }
     if space != SIG_RGB || n != 3 || pcs != SIG_XYZ { return .Device }
-    // A lookup table (A2B0) wins over the matrix; those profiles stay in device space.
+    // A lookup table (A2B0) wins over the matrix: see [[cube_table]].
     if icc_tag(d, 0x41324230).len() > 0 { return .Device }
     let xs = icc_tag(d, 0x7258595a)
     let ys = icc_tag(d, 0x6758595a)

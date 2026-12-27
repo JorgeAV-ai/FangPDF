@@ -1,0 +1,177 @@
+/// RGB profiles with a lookup table (ICC.1, lut8Type, lut16Type and lutAToBType) as a table to linear sRGB: with black point
+/// compensation, as most readers do.
+namespace color
+
+/// Levels of each input in the table. It holds light, not sRGB, so dark colors need no more of them.
+const CUBE: u64 = 33
+const CUBE_BYTES: u64 = 215622
+
+/// The steps from the samples to the connection space, in order; empty ones do nothing.
+struct Pipe { before: Vec<Vec<f32>>, grid: [u64; 3], nodes: Vec<f32>, middle: Vec<Vec<f32>>, matrix: Vec<f64>, after: Vec<Vec<f32>>, lab: bool, legacy: bool }
+
+/// Three curves in a row, each one padded to four bytes.
+priv fn curves_of(t: [u8], from: u64) -> Option<Vec<Vec<f32>>> {
+    let at = from
+    let out: Vec<Vec<f32>> = []
+    for _ in 0..3u64 {
+        if at + 12 > t.len() { return .None }
+        let c = icc_curve(t[at..t.len()])?
+        out.push(move c)
+        let size: u64 = if be32(t, at) == 0x63757276 { 12 + 2 * be32(t, at + 8).to_u64() } else { 12 + 4 * [1u64, 3, 4, 5, 7][std.num.min(be16(t, at + 8).to_u64(), 4)] }
+        at += (size + 3) & ~3
+    }
+    .Some(move out)
+}
+
+priv fn Pipe.take_lut(mut p: Pipe, t: [u8]) -> bool {
+    let .Some(q) = lut_of(t, 3, 3) else { return false }
+    for i in 0..3u64 {
+        p.before.push(std.slice.to_vec(q.before.view_of()[i * q.entries..(i + 1) * q.entries]))
+        p.after.push(std.slice.to_vec(q.after.view_of()[i * q.exits..(i + 1) * q.exits]))
+    }
+    p.grid = [q.grid, q.grid, q.grid]
+    p.nodes = q.nodes.clone()
+    p.legacy = q.wide
+    true
+}
+priv fn pipe_of(t: [u8], lab: bool) -> Option<Pipe> {
+    let p = Pipe { before: [], grid: [0, 0, 0], nodes: [], middle: [], matrix: [], after: [], lab: lab, legacy: false }
+    if be32(t, 0) != 0x6d414220 {
+        if !p.take_lut(t) { return .None }
+        return .Some(move p)
+    }
+    if t.len() < 32 || t[8] != 3 || t[9] != 3 { return .None }
+    let at: [u64; 5] = [0; 5]
+    for i in 0..5u64 { at[i] = be32(t, 12 + 4 * i).to_u64(); if at[i] >= t.len() { return .None } }
+    if at[0] == 0 { return .None }
+    p.after = curves_of(t, at[0])?
+    if at[1] != 0 {
+        if at[1] + 48 > t.len() { return .None }
+        for i in 0..12u64 { p.matrix.push(s15f16(t, at[1] + 4 * i)) }
+    }
+    if at[2] != 0 { p.middle = curves_of(t, at[2])? }
+    if at[3] != 0 {
+        if at[3] + 20 > t.len() || at[4] == 0 { return .None }
+        let count: u64 = 3
+        for i in 0..3u64 { p.grid[i] = t[at[3] + i].to_u64(); if p.grid[i] < 2 { return .None }; count *= p.grid[i] }
+        let wide = t[at[3] + 16] == 2
+        let end = at[3] + 20 + count * (if wide { 2u64 } else { 1 })
+        if end > t.len() { return .None }
+        p.nodes = lut_values(t[at[3] + 20..end], wide)
+        p.before = curves_of(t, at[4])?
+    }
+    .Some(move p)
+}
+
+/// X, Y and Z of a color, with 1 for the Y of white.
+priv fn Pipe.xyz(p: Pipe, c: [f32; 3]) -> [f64; 3] {
+    let v = c
+    if !p.before.is_empty() { for i in 0..3u64 { v[i] = along(p.before[i], v[i]) } }
+    if !p.nodes.is_empty() {
+        let k: [u64; 3] = [0, 0, 0]
+        let f: [f32; 3] = [0.0, 0.0, 0.0]
+        for i in 0..3u64 {
+            let x = unit(v[i].to_f64()).to_f32() * (p.grid[i] - 1).to_f32()
+            k[i] = std.num.min(x.to_u64(), p.grid[i] - 2)
+            f[i] = x - k[i].to_f32()
+        }
+        v = [0.0, 0.0, 0.0]
+        for s in 0..8u64 {
+            let w: f32 = 1.0
+            let at: u64 = 0
+            for i in 0..3u64 { let up = (s >> i) & 1; w *= if up == 1 { f[i] } else { 1.0f32 - f[i] }; at = at * p.grid[i] + k[i] + up }
+            for j in 0..3u64 { v[j] += w * p.nodes[at * 3 + j] }
+        }
+    }
+    if !p.middle.is_empty() { for i in 0..3u64 { v[i] = along(p.middle[i], v[i]) } }
+    if p.matrix.len() == 12 {
+        let u = v
+        for i in 0..3u64 { v[i] = (p.matrix[3 * i] * u[0].to_f64() + p.matrix[3 * i + 1] * u[1].to_f64() + p.matrix[3 * i + 2] * u[2].to_f64() + p.matrix[9 + i]).to_f32() }
+    }
+    for i in 0..3u64 { v[i] = along(p.after[i], v[i]) }
+    let out = [v[0].to_f64(), v[1].to_f64(), v[2].to_f64()]
+    if !p.lab { for i in 0..3u64 { out[i] = out[i] * 65535.0 / 32768.0 }; return out }
+    let wide = if p.legacy { 65535.0 / 65280.0 } else { 1.0 }
+    let m = (std.f64.min(out[0] * wide, 1.0) * 100.0 + 16.0) / 116.0
+    [
+        D50[0] * lab_inverse(m + (out[1] * wide * 255.0 - 128.0) / 500.0), lab_inverse(m),
+        D50[2] * lab_inverse(m - (out[2] * wide * 255.0 - 128.0) / 200.0),
+    ]
+}
+
+/// Does the profile have a lookup table?
+pub fn has_cube(d: [u8]) -> bool { d.len() >= 132 && be32(d, 16) == SIG_RGB && (!icc_tag(d, 0x41324230).is_empty() || !icc_tag(d, 0x41324231).is_empty()) }
+/// The table of an RGB profile, two bytes a number and blue fastest. Empty when it has none of its own or changes too little.
+pub fn cube_table(d: [u8]) -> Vec<u8> {
+    let pcs = be32(d, 20)
+    if d.len() < 132 || be32(d, 36) != 0x61637370 || be32(d, 16) != SIG_RGB || (pcs != SIG_LAB && pcs != SIG_XYZ) { return [] }
+    let t = icc_tag(d, 0x41324230)
+    if t.is_empty() { t = icc_tag(d, 0x41324231) }
+    if t.len() < 32 { return [] }
+    let r = pipe_of(t, pcs == SIG_LAB)
+    let .Some(p) = move r else { return [] }
+    let dark = std.f64.clamp(p.xyz([0.0, 0.0, 0.0])[1], 0.0, 0.1841865)
+    let out = Vec.with_capacity_u8(CUBE_BYTES)
+    let far = 0.0
+    for i in 0..CUBE * CUBE * CUBE {
+        let c = [(i / CUBE / CUBE).to_f32() / 32.0f32, (i / CUBE % CUBE).to_f32() / 32.0f32, (i % CUBE).to_f32() / 32.0f32]
+        let v = p.xyz(c)
+        for k in 0..3u64 { v[k] = (v[k] - dark * D50[k]) / (1.0 - dark) }
+        let (r, g, b) = xyz_to_linear(v[0], v[1], v[2], D50)
+        let q = [r, g, b]
+        for k in 0..3u64 {
+            far = std.f64.max(far, std.f64.abs(srgb_encode(q[k]) - c[k].to_f64()))
+            let n = (std.f64.clamp(q[k] + 0.5, 0.0, 2.0) * 32767.5).to_u32()
+            out.push((n >> 8).to_u8())
+            out.push((n & 255).to_u8())
+        }
+    }
+    if far * 255.0 > ICC_NEAR { out } else { [] }
+}
+/// The space of an RGB profile with the table that [[cube_table]] made of it: four numbers an entry.
+pub fn cube_space(move alt: Box<Space>, table: [u8]) -> Space {
+    let v: Vec<f32> = Vec.with_capacity(CUBE_BYTES / 6 * 4)
+    for i in 0..CUBE_BYTES / 6 {
+        for k in 0..3u64 { v.push(be16(table, i * 6 + k * 2).to_f32() / 32767.5f32 - 0.5f32) }
+        v.push(0.0)
+    }
+    Space.Icc { n: 3, alt: alt, model: .Cube(move v) }
+}
+
+/// Linear light at a point of the table, whose axes go from 0 to `CUBE` - 1.
+@inline @overflow(wrap) priv fn cube_at(t: [f32], x: Level, y: Level, z: Level) -> simd<f32, 4> {
+    let i = ((x.cell * CUBE + y.cell) * CUBE + z.cell) * 4
+    let v = std.simd.f32x4.splat(y.part)
+    let w = std.simd.f32x4.splat(z.part)
+    let a = mix(press_edge(t, i, w), press_edge(t, i + 132, w), v)
+    let b = mix(press_edge(t, i + 4356, w), press_edge(t, i + 4488, w), v)
+    mix(a, b, std.simd.f32x4.splat(x.part))
+}
+@inline priv fn cube_level(v: f64) -> Level {
+    let x = unit(v) * 32.0
+    let cell = std.num.min(31, x.to_u64())
+    Level { cell, part: (x - cell.to_f64()).to_f32() }
+}
+priv fn cube_rgb(t: [f32], c: [f64]) -> [f32; 3] {
+    let v = cube_at(t, cube_level(at_or(c, 0, 0.0)), cube_level(at_or(c, 1, 0.0)), cube_level(at_or(c, 2, 0.0))).to_array()
+    [srgb_encode(v[0].to_f64()).to_f32(), srgb_encode(v[1].to_f64()).to_f32(), srgb_encode(v[2].to_f64()).to_f32()]
+}
+@overflow(wrap) priv fn cube_bytes(t: [f32], src: [u8], n: u64, mut dst: [u8]) {
+    if src.len() < n * 3 || dst.len() < n * 3 { return }
+    let enc = encode_lut()
+    let levels: [Level; 256] = [Level { cell: 0, part: 0.0 }; 256]
+    for i in 0..256u64 { levels[i] = cube_level(i.to_f64() / 255.0) }
+    let last: u32 = 0
+    let out: [u8; 3] = [0, 0, 0]
+    for i in 0..n {
+        let key = (src[3 * i].to_u32() << 16) | (src[3 * i + 1].to_u32() << 8) | src[3 * i + 2].to_u32()
+        if key != last || i == 0 {
+            last = key
+            let v = cube_at(t, levels[src[3 * i].to_u64()], levels[src[3 * i + 1].to_u64()], levels[src[3 * i + 2].to_u64()]).to_array()
+            for k in 0..3u64 { out[k] = enc[linear_index(v[k] * 4096.0f32)] }
+        }
+        dst[3 * i] = out[0]
+        dst[3 * i + 1] = out[1]
+        dst[3 * i + 2] = out[2]
+    }
+}
