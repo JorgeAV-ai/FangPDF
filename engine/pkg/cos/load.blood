@@ -200,8 +200,8 @@ priv fn read_pairs(b: [u8], n: u64, first: u64, mut nums: Vec<u32>, mut offs: Ve
 priv fn read_xrefs(mut d: Doc) -> bool needs { std.tasks.Tasks } {
     let p = find_last(d.data, b"startxref")
     if p == std.u64.MAX { return false }
-    // Objects after the last table: an update that lost its end, and what it had is newer than anything the table knows.
-    if has_object(d.data, p) { return false }
+    // The last table is good, but not of the last version of the file.
+    if outdated(d.data, p + 9) { return false }
     let (off, e) = read_uint(d.data, skip_ws(d.data, p + 9))
     if e == 0 { return false }
     let seen: Set<u64> = Set.new()

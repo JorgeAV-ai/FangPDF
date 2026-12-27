@@ -91,14 +91,18 @@ priv fn scan_file(mut d: Doc) {
     scan_packs(mut d)
 }
 
-/// Is there an object from `from` on?
-priv fn has_object(s: [u8], from: u64) -> bool {
+/// Is there from `from` on, past the last `startxref`, an update that only lost its end? It needs pages and a table of its own:
+/// one cut before that lacks objects, and the version before it is whole.
+priv fn outdated(s: [u8], from: u64) -> bool {
+    let n = s.len()
+    if std.bytes.find(s, from, n, b"xref") >= n && std.bytes.find(s, from, n, b"/XRef") >= n { return false }
     let at = from
     loop {
-        let p = std.bytes.find(s, at, s.len(), b"obj")
-        if p >= s.len() { return false }
-        if head_before(s, p).1 != 0 { return true }
-        at = p + 3
+        let p = std.bytes.find(s, at, n, b"/Type")
+        if p >= n { return false }
+        at = p + 5
+        let q = skip_ws(s, at)
+        if q + 6 < n && std.bytes.eq(s[q..q + 6], b"/Pages") && !is_regular(s[q + 6]) { return true }
     }
 }
 

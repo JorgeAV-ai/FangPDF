@@ -572,17 +572,21 @@ test "a stream that lost its end does not swallow the objects after it" {
     }
 }
 
-test "an update that lost its end is newer than the last table" {
+test "an update that only lost the end of its table is the one that counts" {
     provide { std.tasks.PoolTasks } {
         let f = file_of(simple("0 g"), "")
-        f.push_str("4 0 obj\n${stream_of("", "1 g")}\nendobj\n5 0 obj\n<< /Len")
+        f.push_str("4 0 obj\n${stream_of("", "1 g")}\nendobj\n")
+        // Cut before its table: the version before it is whole.
+        let c = Doc.open(f)?
+        assert !c.repaired && text_of(mut c, 1) == "0 g"
+        f.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>\nendobj\nxref\n2 1\n00000")
         let d = Doc.open(f)?
         assert d.repaired && text_of(mut d, 1) == "1 g"
         // What a damaged number leaves does not replace the object with that number.
         let g = file_of(simple("0 g"), "")
         g.push(16)
         g.push_str("2 0 obj\n<< /Type /Page >>\nendobj\n")
-        let e = Doc.open(g)?
+        let e = Doc.open(std.bytes.of_str((std.bytes.to_str(g)?).replace("startxref", "startxxxx")))?
         assert e.repaired && text_of(mut e, 1) == "0 g"
     }
 }

@@ -1,6 +1,6 @@
 {
  "engine": [
-  "d59e1561210d9e07"
+  "8ad5ff74e40c3ded"
  ],
  "documents": 3792,
  "not_tried": 1,
@@ -13,16 +13,15 @@
    "error": 29
   },
   "pages": {
-   "good": 5847,
+   "good": 5854,
    "unjudged": 646,
-   "wrong": 75,
-   "missing": 4,
-   "blank": 1
+   "wrong": 71,
+   "blank": 2
   },
-  "good_of_judged_for_both": 4555,
-  "gcycles": 497,
-  "median_gcycles": 0.059,
-  "most_mb": 3182
+  "good_of_judged_for_both": 4547,
+  "gcycles": 438,
+  "median_gcycles": 0.06,
+  "most_mb": 915
  },
  "pdfium": {
   "ends": {
@@ -36,9 +35,9 @@
    "missing": 5
   },
   "good_of_judged_for_both": 4542,
-  "gcycles": 1530,
-  "median_gcycles": 0.393,
-  "most_mb": 621
+  "gcycles": 1591,
+  "median_gcycles": 0.407,
+  "most_mb": 619
  },
  "maybe_incomplete": {},
  "failures": {
@@ -70,14 +69,23 @@
   "PDFBOX__PDFBOX-2053-0": {
    "4": "wrong"
   },
-  "PDFBOX__PDFBOX-3579-4": {
-   "1": "wrong"
+  "PDFBOX__PDFBOX-3051-0": {
+   "9": "wrong"
+  },
+  "PDFBOX__PDFBOX-3949-0": {
+   "1": "wrong",
+   "2": "wrong",
+   "117": "wrong",
+   "234": "wrong"
   },
   "PDFBOX__PDFBOX-2320-1": {
    "1": "wrong",
    "2": "wrong",
    "5": "wrong",
    "9": "wrong"
+  },
+  "PDFBOX__PDFBOX-3786-0": {
+   "1": "blank"
   },
   "PDFBOX__PDFBOX-142-0": {
    "1": "wrong"
@@ -88,9 +96,6 @@
   "PDFBOX__PDFBOX-1810-2": {
    "1": "wrong"
   },
-  "PDFBOX__PDFBOX-3951-0": {
-   "72": "wrong"
-  },
   "PDFBOX__PDFBOX-4339-0": {},
   "PDFBOX__PDFBOX-1432-0": {
    "2": "wrong",
@@ -98,8 +103,7 @@
    "41": "wrong"
   },
   "PDFBOX__PDFBOX-4193-1": {
-   "2": "missing",
-   "10": "missing"
+   "2": "wrong"
   },
   "PDFBOX__PDFBOX-2243-0": {
    "1": "wrong"
@@ -109,13 +113,8 @@
    "2": "wrong"
   },
   "PDFBOX__PDFBOX-1904-0": {
-   "1": "wrong"
-  },
-  "PDFBOX__PDFBOX-3934-0": {
-   "2": "missing"
-  },
-  "PDFBOX__PDFBOX-457-0": {
-   "1": "wrong"
+   "1": "wrong",
+   "2": "wrong"
   },
   "PDFBOX__PDFBOX-3894-0": {},
   "PDFBOX__PDFBOX-1020-0.7z-6": {
@@ -132,20 +131,7 @@
   "PDFBOX__PDFBOX-2004-0": {
    "1": "wrong"
   },
-  "PDFBOX__PDFBOX-3579-0": {
-   "2": "wrong",
-   "8": "wrong"
-  },
   "PDFBOX__PDFBOX-4326-1": {
-   "1": "wrong"
-  },
-  "PDFBOX__PDFBOX-3787-0": {
-   "1": "wrong",
-   "2": "wrong",
-   "32": "wrong",
-   "64": "wrong"
-  },
-  "PDFBOX__PDFBOX-2363-0": {
    "1": "wrong"
   },
   "PDFBOX__PDFBOX-1810-8": {
@@ -158,21 +144,12 @@
    "1": "wrong"
   },
   "PDFBOX__PDFBOX-3407-0": {
-   "1": "blank"
-  },
-  "PDFBOX__PDFBOX-3934-1": {
-   "1": "wrong",
-   "2": "wrong",
-   "7": "wrong",
-   "13": "missing"
+   "1": "wrong"
   },
   "PDFBOX__PDFBOX-3652-0": {
    "2": "wrong"
   },
   "PDFBOX__PDFBOX-3784-0": {
-   "1": "wrong"
-  },
-  "PDFBOX__PDFBOX-3932-0": {
    "1": "wrong"
   },
   "PDFBOX__PDFBOX-2377-5": {
@@ -191,23 +168,16 @@
   "PDFBOX__PDFBOX-4172-3": {
    "1": "wrong"
   },
-  "PDFBOX__PDFBOX-3579-3": {
-   "1": "wrong"
-  },
-  "PDFBOX__PDFBOX-3798-0": {
-   "3": "wrong",
-   "5": "wrong"
-  },
   "PDFBOX__PDFBOX-783-1": {
    "1": "wrong"
   },
   "PDFBOX__PDFBOX-4604-0": {
    "1": "wrong"
   },
-  "PDFBOX__PDFBOX-4172-1": {
+  "PDFBOX__PDFBOX-2377-0": {
    "1": "wrong"
   },
-  "PDFBOX__PDFBOX-2377-0": {
+  "PDFBOX__PDFBOX-4172-1": {
    "1": "wrong"
   },
   "PDFBOX__PDFBOX-1074-0": {
@@ -217,10 +187,14 @@
    "1": "wrong"
   },
   "PDFBOX__PDFBOX-3950-1": {
-   "1": "wrong"
+   "2": "blank"
   },
   "PDFBOX__PDFBOX-3641-1": {
    "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3959-0": {
+   "1": "wrong",
+   "2": "wrong"
   },
   "PDFBOX__PDFBOX-492-1.jar-8": {
    "1": "wrong"
@@ -233,6 +207,12 @@
   },
   "PDFBOX__PDFBOX-4172-2": {
    "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3956-0": {
+   "1": "wrong",
+   "2": "wrong",
+   "3": "wrong",
+   "6": "wrong"
   },
   "PDFBOX__PDFBOX-4836-0": {
    "1": "wrong"
