@@ -9,8 +9,8 @@ namespace dct
 /// One scan with the tables that were current when it started.
 priv struct Job { scan: Scan, at: u64, restart: u64, tables: Vec<Huffman> }
 
-/// A scan's progress: its data, reader and predictors. `left` counts MCUs to the next restart.
-priv struct Walk { ecs: Entropy, cursor: Cursor, bits: Bits, run: u64, left: u64, pred: [i32; 4], over: bool }
+/// A scan's progress: its data, reader and predictors. `left` counts MCUs to the next restart; `rows`, for DC, the MCU rows begun.
+priv struct Walk { ecs: Entropy, cursor: Cursor, bits: Bits, run: u64, left: u64, pred: [i32; 4], over: bool, rows: u64 = 0 }
 
 /// One component's AC coefficients in one band. Bit `k` of `live` says zigzag coefficient `k` of a
 /// block is not zero.
@@ -121,6 +121,7 @@ pub fn Jobs.run(js: Jobs, d: [u8], mut dec: Decoder) needs { std.tasks.Tasks } {
         }
         tasks = []
     }
+    for j in 0..walks.len() { if js.jobs[j].scan.ss == 0 { dec.dc_rows = std.num.max(dec.dc_rows, walks[j].rows) } }
 }
 
 priv fn open_all(js: Jobs, d: [u8]) -> Vec<Walk> {
@@ -154,6 +155,8 @@ priv fn dc_scan(dec: Decoder, job: Job, mut w: Walk, row: u64, rows: u64, mut dc
     let per = if lone { dec.comps[first].v } else { 1 }
     let al = scan.al.to_i32()
     for y in row * per..std.num.min((row + rows) * per, my) {
+        if w.over { return }
+        w.rows = y / per + 1
         for x in 0..mx {
             if w.over { return }
             if !w.ready(job.restart) { continue }
@@ -361,14 +364,17 @@ pub fn place_progressive(dec: Decoder, mut planes: Vec<u8>) needs { std.tasks.Ta
 }
 
 @overflow(wrap)
-priv fn place_row(dec: Decoder, r: u64, mut strip: [u8]) {
+fn place_row(dec: Decoder, r: u64, mut strip: [u8]) {
     let deep = dec.precision > 8
     for i in 0..dec.comps.len() {
         let comp = dec.comps[i]
         if comp.size == 1 {
-            let none: [i16; 64] = [0; 64]
+            // Where the data did not get to, it is all mid grey.
+            if r >= dec.dc_rows { std.slice.fill(mut strip[comp.offset..comp.offset + comp.v * comp.stride], 128u8); continue }
             for by in 0..comp.v {
-                for bx in 0..comp.alloc_x { idct(none, 0, dec.dc_planes[i][(r * comp.v + by) * comp.alloc_x + bx].to_i32(), comp.quant, deep, 1, mut strip, comp.offset + by * comp.stride + bx, comp.stride) }
+                let from = (r * comp.v + by) * comp.alloc_x
+                let to = comp.offset + by * comp.stride
+                dc_row(dec.dc_planes[i].view_of()[from..from + comp.alloc_x], comp.quant[0], deep, mut strip[to..to + comp.alloc_x])
             }
             continue
         }

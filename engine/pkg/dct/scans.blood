@@ -1,9 +1,10 @@
 /// The part of the file after the frame header: tables, scans, end of image.
 namespace dct
 
-/// Decodes every scan. The result holds one strip per MCU row (see `layout`).
-pub fn decode_scans(d: [u8], mut dec: Decoder) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
-    let planes = Vec.filled<u8>(dec.strip * dec.mcus_y, 0)
+/// Decodes every scan. The result holds one strip per MCU row (see `layout`), or nothing when `render` makes them as it goes.
+pub fn decode_scans(d: [u8], mut dec: Decoder, denom: u64) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
+    let late = dec.progressive && by_rows(dec, denom)
+    let planes = Vec.filled<u8>(if late { 0 } else { dec.strip * dec.mcus_y }, 0)
     let jobs = Jobs.new()
     let seen: [bool; 4] = [false; 4]
     let at = dec.at
@@ -38,7 +39,7 @@ pub fn decode_scans(d: [u8], mut dec: Decoder) -> Vec<u8> needs { std.tasks.Task
     if scans == 0 { fail .Malformed }
     if dec.progressive {
         jobs.run(d, mut dec)
-        place_progressive(dec, mut planes)
+        if !late { place_progressive(dec, mut planes) }
     } else {
         for i in 0..dec.comps.len() { if !seen[i] { blank_plane(dec, i, mut planes) } }
     }

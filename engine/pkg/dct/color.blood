@@ -44,6 +44,12 @@ priv fn plan_convert(dec: Decoder, transform: i64) -> Convert {
     .Copy
 }
 
+/// Whether no output row needs samples of another MCU row, so that each can be made when its turn comes, and forgotten.
+fn by_rows(dec: Decoder, denom: u64) -> bool {
+    for i in 0..dec.comps.len() { if plan_up(dec, i, 8 / denom) is .H1V2 | .H2V2 | .Nearest { return false } }
+    true
+}
+
 const PAD: u64 = 32
 
 pub fn render(dec: Decoder, planes: Vec<u8>, transform: i64, denom: u64) -> Image needs { std.tasks.Tasks } {
@@ -58,26 +64,43 @@ pub fn render(dec: Decoder, planes: Vec<u8>, transform: i64, denom: u64) -> Imag
     let dst = data.view_of_mut()
     // About 256 KB of output a task, and at least a pair of MCU rows' worth of reuse.
     let rows = std.num.max(16, 262144 / (w * n))
+    let per = dec.vmax * 8 / denom
+    let late = planes.is_empty()
+    if late { rows = div_up(rows, per) * per }
     if w * h < 131072 {
-        dst.chunks_mut_each(rows * w * n) { i, mut out => render_rows(dec, view, ups, convert, w, h, i * rows, mut out) }
+        dst.chunks_mut_each(rows * w * n) { i, mut out =>
+            if late { render_late(dec, ups, convert, w, h, i * rows, per, mut out) } else { render_rows(dec, view, 0, ups, convert, w, h, i * rows, mut out) }
+        }
     } else {
-        std.tasks.par_for_chunks_mut(mut dst, rows * w * n) { i, mut out => render_rows(dec, view, ups, convert, w, h, i * rows, mut out) }
+        std.tasks.par_for_chunks_mut(mut dst, rows * w * n) { i, mut out =>
+            if late { render_late(dec, ups, convert, w, h, i * rows, per, mut out) } else { render_rows(dec, view, 0, ups, convert, w, h, i * rows, mut out) }
+        }
     }
     Image { w, h, comps: n, adobe: dec.adobe, data }
 }
 
-/// Row `y` of component `i`, `stride` samples long.
+/// Row `y` of component `i`, `stride` samples long, from planes that begin at MCU row `top`.
 @inline
 @overflow(wrap)
-priv fn plane_row(dec: Decoder, planes: [u8], i: u64, y: u64) -> [u8] {
+priv fn plane_row(dec: Decoder, planes: [u8], top: u64, i: u64, y: u64) -> [u8] {
     let c = dec.comps[i]
     let row = std.num.min(y, c.down_h - 1)
     let per = c.v * c.size
-    let at = (row / per) * dec.strip + c.offset + (row % per) * c.stride
+    let at = (row / per - top) * dec.strip + c.offset + (row % per) * c.stride
     planes[at..at + c.stride]
 }
 
-priv fn render_rows(dec: Decoder, planes: [u8], ups: [Up; 4], convert: Convert, w: u64, h: u64, first: u64, mut out: [u8]) {
+/// `render_rows` for rows whose samples are still coefficients. `per`: output rows in an MCU row.
+priv fn render_late(dec: Decoder, ups: [Up; 4], convert: Convert, w: u64, h: u64, first: u64, per: u64, mut out: [u8]) {
+    let top = first / per
+    let count = std.num.min(div_up(out.len() / (w * dec.comps.len()), per), dec.mcus_y - top)
+    let planes = Vec.filled<u8>(count * dec.strip, 0)
+    for k in 0..count { place_row(dec, top + k, mut planes.items.slice_mut(k * dec.strip, (k + 1) * dec.strip)) }
+    render_rows(dec, planes, top, ups, convert, w, h, first, mut out)
+}
+
+/// `planes` begins at MCU row `top`.
+priv fn render_rows(dec: Decoder, planes: [u8], top: u64, ups: [Up; 4], convert: Convert, w: u64, h: u64, first: u64, mut out: [u8]) {
     let n = dec.comps.len()
     let line = w * n
     let wide = dec.mcus_x * dec.hmax * 8 + PAD * 2
@@ -89,56 +112,56 @@ priv fn render_rows(dec: Decoder, planes: [u8], ups: [Up; 4], convert: Convert, 
         for i in 0..n {
             if ups[i] is .None { continue }
             let t = temp.items.slice_mut(i * wide, (i + 1) * wide)
-            upsample(dec, planes, ups[i], i, w, h, y, mut sums, mut t)
+            upsample(dec, planes, top, ups[i], i, w, h, y, mut sums, mut t)
         }
-        join_row(dec, planes, ups, convert, w, y, temp.view_of(), wide, mut out[r * line..(r + 1) * line])
+        join_row(dec, planes, top, ups, convert, w, y, temp.view_of(), wide, mut out[r * line..(r + 1) * line])
     }
 }
 
 /// Interleaves (and converts) one row of full-size component rows.
-priv fn join_row(dec: Decoder, planes: [u8], ups: [Up; 4], convert: Convert, w: u64, y: u64, temp: [u8], wide: u64, mut dst: [u8]) {
+priv fn join_row(dec: Decoder, planes: [u8], top: u64, ups: [Up; 4], convert: Convert, w: u64, y: u64, temp: [u8], wide: u64, mut dst: [u8]) {
     let n = dec.comps.len()
-        let c0 = if ups[0] is .None { plane_row(dec, planes, 0, y) } else { temp[0..wide] }
+        let c0 = if ups[0] is .None { plane_row(dec, planes, top, 0, y) } else { temp[0..wide] }
         if n == 1 { let _ = dst.copy_from(c0[0..w]); return }
-        let c1 = if ups[1] is .None { plane_row(dec, planes, 1, y) } else { temp[wide..wide * 2] }
+        let c1 = if ups[1] is .None { plane_row(dec, planes, top, 1, y) } else { temp[wide..wide * 2] }
         if n == 2 { join2(c0, c1, w, mut dst); return }
-        let c2 = if ups[2] is .None { plane_row(dec, planes, 2, y) } else { temp[wide * 2..wide * 3] }
+        let c2 = if ups[2] is .None { plane_row(dec, planes, top, 2, y) } else { temp[wide * 2..wide * 3] }
         if n == 3 {
             if convert == .YccRgb { ycc_row(c0, c1, c2, w, mut dst) } else { join3(c0, c1, c2, w, mut dst) }
             return
         }
-        let c3 = if ups[3] is .None { plane_row(dec, planes, 3, y) } else { temp[wide * 3..wide * 4] }
+        let c3 = if ups[3] is .None { plane_row(dec, planes, top, 3, y) } else { temp[wide * 3..wide * 4] }
         if convert == .YcckCmyk { ycck_row(c0, c1, c2, c3, w, mut dst) } else { join4(c0, c1, c2, c3, w, mut dst) }
 }
 
 @overflow(wrap)
-priv fn upsample(dec: Decoder, planes: [u8], up: Up, i: u64, w: u64, h: u64, y: u64, mut sums: Vec<i16>, mut t: [u8]) {
+priv fn upsample(dec: Decoder, planes: [u8], top: u64, up: Up, i: u64, w: u64, h: u64, y: u64, mut sums: Vec<i16>, mut t: [u8]) {
     let c = dec.comps[i]
     match up {
         .None => {},
         .H2V1 => {
-            let row = plane_row(dec, planes, i, y)
+            let row = plane_row(dec, planes, top, i, y)
             for x in 0..c.down_w { sums[x + 1] = row[x].to_i16() }
             spread(mut sums, c.down_w, 1, 2, 2, mut t)
         },
         .H1V2 => {
-            let near = plane_row(dec, planes, i, y / 2)
-            let far = plane_row(dec, planes, i, neighbour(y))
+            let near = plane_row(dec, planes, top, i, y / 2)
+            let far = plane_row(dec, planes, top, i, neighbour(y))
             let bias: i16 = if (y & 1) == 0 { 1 } else { 2 }
             blend(near, far, bias, c.down_w, mut t)
         },
         .H2V2 => {
-            let near = plane_row(dec, planes, i, y / 2)
-            let far = plane_row(dec, planes, i, neighbour(y))
+            let near = plane_row(dec, planes, top, i, y / 2)
+            let far = plane_row(dec, planes, top, i, neighbour(y))
             weigh(near, far, c.down_w, mut sums)
             spread(mut sums, c.down_w, 8, 7, 4, mut t)
         },
         .Repeat { h: hr, v: vr } => {
-            let row = plane_row(dec, planes, i, y / vr)
+            let row = plane_row(dec, planes, top, i, y / vr)
             repeat(row, hr, w, mut t)
         },
         .Nearest => {
-            let row = plane_row(dec, planes, i, y * c.down_h / h)
+            let row = plane_row(dec, planes, top, i, y * c.down_h / h)
             for x in 0..w { t[x] = row[std.num.min(x * c.down_w / w, c.down_w - 1)] }
         },
     }
@@ -346,7 +369,35 @@ priv fn join3(a: [u8], b: [u8], c: [u8], w: u64, mut dst: [u8]) {
     while x < w { dst[x * 3] = a[x]; dst[x * 3 + 1] = b[x]; dst[x * 3 + 2] = c[x]; x += 1 }
 }
 
+/// Interleaves 16 samples of four channels into 64 bytes at `at`.
+@inline(always)
+@overflow(wrap)
+priv fn put4(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, d: simd<u8, 16>, mut dst: [u8], at: u64) {
+    let z: u8 = 255
+    (a.swizzle(std.simd.u8x16.from_array([0, z, z, z, 1, z, z, z, 2, z, z, z, 3, z, z, z]))
+        | b.swizzle(std.simd.u8x16.from_array([z, 0, z, z, z, 1, z, z, z, 2, z, z, z, 3, z, z]))
+        | c.swizzle(std.simd.u8x16.from_array([z, z, 0, z, z, z, 1, z, z, z, 2, z, z, z, 3, z]))
+        | d.swizzle(std.simd.u8x16.from_array([z, z, z, 0, z, z, z, 1, z, z, z, 2, z, z, z, 3]))).store(mut dst, at + 0)
+    (a.swizzle(std.simd.u8x16.from_array([4, z, z, z, 5, z, z, z, 6, z, z, z, 7, z, z, z]))
+        | b.swizzle(std.simd.u8x16.from_array([z, 4, z, z, z, 5, z, z, z, 6, z, z, z, 7, z, z]))
+        | c.swizzle(std.simd.u8x16.from_array([z, z, 4, z, z, z, 5, z, z, z, 6, z, z, z, 7, z]))
+        | d.swizzle(std.simd.u8x16.from_array([z, z, z, 4, z, z, z, 5, z, z, z, 6, z, z, z, 7]))).store(mut dst, at + 16)
+    (a.swizzle(std.simd.u8x16.from_array([8, z, z, z, 9, z, z, z, 10, z, z, z, 11, z, z, z]))
+        | b.swizzle(std.simd.u8x16.from_array([z, 8, z, z, z, 9, z, z, z, 10, z, z, z, 11, z, z]))
+        | c.swizzle(std.simd.u8x16.from_array([z, z, 8, z, z, z, 9, z, z, z, 10, z, z, z, 11, z]))
+        | d.swizzle(std.simd.u8x16.from_array([z, z, z, 8, z, z, z, 9, z, z, z, 10, z, z, z, 11]))).store(mut dst, at + 32)
+    (a.swizzle(std.simd.u8x16.from_array([12, z, z, z, 13, z, z, z, 14, z, z, z, 15, z, z, z]))
+        | b.swizzle(std.simd.u8x16.from_array([z, 12, z, z, z, 13, z, z, z, 14, z, z, z, 15, z, z]))
+        | c.swizzle(std.simd.u8x16.from_array([z, z, 12, z, z, z, 13, z, z, z, 14, z, z, z, 15, z]))
+        | d.swizzle(std.simd.u8x16.from_array([z, z, z, 12, z, z, z, 13, z, z, z, 14, z, z, z, 15]))).store(mut dst, at + 48)
+}
+
 @overflow(wrap)
 priv fn join4(a: [u8], b: [u8], c: [u8], d: [u8], w: u64, mut dst: [u8]) {
-    for x in 0..w { dst[x * 4] = a[x]; dst[x * 4 + 1] = b[x]; dst[x * 4 + 2] = c[x]; dst[x * 4 + 3] = d[x] }
+    let x: u64 = 0
+    while x + 16 <= w {
+        put4(std.simd.u8x16.load(a, x), std.simd.u8x16.load(b, x), std.simd.u8x16.load(c, x), std.simd.u8x16.load(d, x), mut dst, x * 4)
+        x += 16
+    }
+    while x < w { dst[x * 4] = a[x]; dst[x * 4 + 1] = b[x]; dst[x * 4 + 2] = c[x]; dst[x * 4 + 3] = d[x]; x += 1 }
 }

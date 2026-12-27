@@ -361,6 +361,8 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
     // The last item of the run of pictures being put together on top of `layers`, if its `mate` is not 0.
     let run = Item { op: .Skip, box: geo.IRect {} }
     let run_at_item: u64 = 0
+    // Colors not painted yet on the top of `layers`.
+    let wash = Wash {}
     while at < n {
         let i = if some { order[at].to_u64() } else { at }
         at += 1
@@ -369,6 +371,7 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
         if ((w.ticks & 7) == 0 || it_is_slow(book, scene, i)) && std.perf.now_ns() > book.deadline { break }
         if w.begun[1] == i.to_u32() && w.begun[0] == scene { continue }
         let it = book.scenes[scene.to_u64()].items[i]
+        if wash.n > 0 && !(it.op is .Skip) && !(it.op is .Fill && it.source == NONE && it.box.meet(layers[layers.len() - 1].box) == wash.box) { wash.lay(mut layers[layers.len() - 1]) }
         if run.mate != 0 && !(it.op is .Image && it.mate == run.mate) {
             if layers.try_pop() is .Some(l) { lay_run(book, scene, run, run_at_item, l, band, mut layers[layers.len() - 1], mut stack, mut w) }
             run.mate = 0
@@ -398,6 +401,11 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
                 } else { solid_mask(box, mut m) }
                 let form = if careful(layers[top]) { shape_of(it, stack, m) } else { rast.Mask.new() }
                 limit(book, it, stack, band, mut m, mut w)
+                // Worth it with one before or one coming.
+                let washes = box.h() == 1 && it.op is .Fill && it.source == NONE && it.blend is .Normal && m.box == box
+                    && (wash.n > 0 || (at < n && same_spot(book, scene, if some { order[at].to_u64() } else { at }, layers[top].box, box))) && !careful(layers[top]) && !layers[top].joint && layers[top].alone.is_empty() && uniform(m.data)
+                if washes { wash.box = box; wash.add(it.rgb, it.alpha, m.data[0]); w.mask = move m; continue }
+                if wash.n > 0 { wash.lay(mut layers[top]) }
                 let rows = std.mem.take(mut w.rows)
                 paint(book, it, m, form, mut layers[top], mut rows, mut w)
                 w.rows = move rows
@@ -471,10 +479,18 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
             },
         }
     }
+    if wash.n > 0 { wash.lay(mut layers[layers.len() - 1]) }
     if run.mate != 0 { if layers.try_pop() is .Some(l) { lay_run(book, scene, run, run_at_item, l, band, mut layers[layers.len() - 1], mut stack, mut w) } }
     w.smasks = move saved
     layers.truncate(1)
     if layers.try_pop() is .Some(l) { root = move l }
+}
+
+/// Is item `i` a fill of one color that takes the same part of `layer` as `box`?
+@inline
+fn same_spot(book: Book, scene: u32, i: u64, layer: geo.IRect, box: geo.IRect) -> bool {
+    let it: view Item = book.scenes[scene.to_u64()].items[i]
+    it.op is .Fill && it.source == NONE && it.box.meet(layer) == box
 }
 
 /// Rows per band: small enough for the tile to stay in L2.

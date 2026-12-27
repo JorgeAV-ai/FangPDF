@@ -325,3 +325,35 @@ test "a big form drawn many times, whole pixels apart, paints like as many forms
         assert at(e, 20, 80) == [255u8, 0, 0] && at(e, 80, 20) == [255u8, 255, 255]
     }
 }
+
+test "many colors over one row of pixels add up like one by one" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // The same strips, with and without an end inside the page's last pixel.
+        let made: Vec<str> = []
+        for wide in ["100", "99.5"] {
+            let s = "/A gs "
+            for i in 0..3000u64 {
+                s.push(".${i * 37 % 900 + 100} .${i * 91 % 900 + 100} .3 rg 0 ${50 + i / 300}.${i * 7 % 8} $wide .0${i % 9 + 1} re f ")
+                if i % 500 == 77 { s.push("0 1 0 rg 20 40 10 30 re f ") }
+                if i % 700 == 99 { s.push("/B gs ") }
+                if i % 700 == 399 { s.push("/A gs ") }
+            }
+            made.push(s)
+        }
+        let res = "/ExtGState<</A<</ca .7>>/B<</ca 1/BM/Multiply>>>>"
+        let a = shot("", res, made[0], "")
+        let b = shot("", res, made[1], "")
+        assert a.len() == 30_000 && b.len() == 30_000
+        let painted: u64 = 0
+        for y in 0..100u64 { for x in 0..99u64 {
+            let p = at(a, x, y)
+            let q = at(b, x, y)
+            if p != [255u8, 255, 255] { painted += 1 }
+            for k in 0..3u64 { assert p[k].to_i32() - q[k].to_i32() <= 1 && q[k].to_i32() - p[k].to_i32() <= 1 }
+        } }
+        assert painted > 900
+        // An opaque one hides those before.
+        let c = shot("", "", "1 0 0 rg 0 50 100 .5 re f 0 0 1 rg 0 50 100 1 re f 0 50 100 1 re f", "")
+        assert at(c, 50, 49) == [0u8, 0, 255]
+    }
+}

@@ -216,3 +216,72 @@ test "YCCK rows come out alike eight at a time and one by one" {
         assert [many[i * 4], many[i * 4 + 1], many[i * 4 + 2], many[i * 4 + 3]] == [255 - r, 255 - g, 255 - b, v[3][i]]
     }
 }
+
+test "blocks of one sample come out alike eight at a time and one by one" {
+    let q: [i16; 64] = [0; 64]
+    let none: [i16; 64] = [0; 64]
+    for q0 in [1i16, 3, 16, 255, 32767] {
+        q[0] = q0
+        let v: Vec<i16> = []
+        for i in 0..4099u64 { v.push((((i * 7919) % 65536).to_i32() - 32768).to_i16()) }
+        for deep in [false, true] {
+            let out: Vec<u8> = Vec.filled(v.len(), 7)
+            dc_row(v, q0, deep, mut out)
+            for i in 0..v.len() {
+                let one: [u8; 1] = [0]
+                idct(none, 0, v[i].to_i32(), q, deep, 1, mut one, 0, 1)
+                assert out[i] == one[0]
+            }
+        }
+    }
+}
+
+test "four channels are interleaved in order" {
+    let v: Vec<Vec<u8>> = [[((i * 5 + k * 61) % 256).to_u8() for i in 0..53u64] for k in 0..4u64]
+    let out: Vec<u8> = Vec.filled(53 * 4, 0)
+    join4(v[0], v[1], v[2], v[3], 53, mut out)
+    for i in 0..53u64 { for k in 0..4u64 { assert out[i * 4 + k] == v[k][i] } }
+}
+
+/// A progressive file of `n` components without subsampling, `side` across, with `bits` for its only scan, of DC terms.
+priv fn dc_only(n: u64, side: u64, bits: [u8]) -> Vec<u8> {
+    let d: Vec<u8> = [0xff, 0xd8, 0xff, 0xdb, 0, 67, 0]
+    for _ in 0..64u64 { d.push(9) }
+    for b in [0xffu8, 0xc2, 0] { d.push(b) }
+    d.push((8 + n * 3).to_u8()); d.push(8)
+    for _ in 0..2u64 { d.push((side >> 8).to_u8()); d.push((side & 255).to_u8()) }
+    d.push(n.to_u8())
+    for k in 0..n { d.push((k + 1).to_u8()); d.push(0x11); d.push(0) }
+    // Two codes: 0 for no change and 10 for one of three bits.
+    for b in [0xffu8, 0xc4, 0, 21, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3] { d.push(b) }
+    d.push(0xff); d.push(0xda); d.push(0); d.push((6 + n * 2).to_u8()); d.push(n.to_u8())
+    for k in 0..n { d.push((k + 1).to_u8()); d.push(0) }
+    for _ in 0..3u64 { d.push(0) }
+    d.push_bytes(bits)
+    d.push(0xff); d.push(0xd9)
+    d
+}
+
+test "progressive samples made row by row are those of whole planes" {
+    provide { std.tasks.PoolTasks } {
+        let files: Vec<Vec<u8>> = [f.data.clone() for f in fixtures()]
+        let bits: Vec<u8> = []
+        for i in 0..900u64 { bits.push(((i * 97 + i / 7 * 31) % 251).to_u8()) }
+        // The data ends long before the image does.
+        for n in [1u64, 3, 4] { files.push(dc_only(n, 700, bits)); files.push(dc_only(n, 90, bits)) }
+        let late: u64 = 0
+        for f in files { for denom in [1u64, 2, 4, 8] {
+            let dec = parse_header(f)?
+            if !dec.progressive { continue }
+            layout(mut dec, 8 / denom)?
+            if !by_rows(dec, denom) { continue }
+            let none = decode_scans(f, mut dec, denom)?
+            assert none.is_empty()
+            let planes: Vec<u8> = Vec.filled(dec.strip * dec.mcus_y, 0)
+            place_progressive(dec, mut planes)
+            assert render(dec, none, -1, denom).data == render(dec, planes, -1, denom).data
+            late += 1
+        } }
+        assert late >= 24
+    }
+}

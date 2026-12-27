@@ -264,3 +264,38 @@ pub fn row_rgb8(src: [f32], mut dst: [u8]) {
         }
     }
 }
+
+/// Solid colors laid one after another over the same pixels of a row, each with the same coverage in all of them: together they
+/// are one color with one alpha, so however many there are the pixels are touched once.
+struct Wash { box: geo.IRect = geo.IRect {}, n: u64 = 0, sum: [f64; 3] = [0.0; 3], a: f64 = 0.0, rgb: [f32; 3] = [0.0; 3], alpha: f32 = 0.0, cover: u8 = 0 }
+
+/// Every byte the same, and there is one at least.
+fn uniform(v: [u8]) -> bool {
+    if v.is_empty() { return false }
+    let one = std.simd.u8x16.splat(v[0])
+    let i: u64 = 0
+    while i + 16 <= v.len() { if !std.simd.boolx16.all(std.simd.u8x16.load_slice(v, i) == one) { return false }; i += 16 }
+    while i < v.len() { if v[i] != v[0] { return false }; i += 1 }
+    true
+}
+fn Wash.add(mut q: Wash, rgb: [f32; 3], alpha: f32, cover: u8) {
+    let a = cover.to_f64() * alpha.to_f64() / 255.0
+    for k in 0..3u64 { q.sum[k] = q.sum[k] * (1.0 - a) + rgb[k].to_f64() * a }
+    q.a += a - q.a * a
+    q.n += 1
+    q.rgb = rgb
+    q.alpha = alpha
+    q.cover = cover
+}
+/// Paints them and forgets them.
+fn Wash.lay(mut q: Wash, mut layer: Layer) {
+    if q.n > 0 && q.a > 0.0 {
+        let w = q.box.w().to_u64()
+        let at = row_at(layer.box, q.box.x0, q.box.y0) * 4
+        // One alone is painted as always.
+        let c = if q.n == 1 { q.rgb } else { [(q.sum[0] / q.a).to_f32(), (q.sum[1] / q.a).to_f32(), (q.sum[2] / q.a).to_f32()] }
+        let cov: Vec<u8> = Vec.filled(w, if q.n == 1 { q.cover } else { 255u8 })
+        row_solid(mut layer.px.items.slice_mut(at, at + w * 4), cov, c, if q.n == 1 { q.alpha } else { q.a.to_f32() }, .Normal)
+    }
+    q = Wash {}
+}

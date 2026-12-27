@@ -63,6 +63,8 @@ pub struct Decoder {
     /// Progressive only: each component's DC terms.
     pub dc_planes: Vec<Vec<i16>>,
     pub band_rows: u64,
+    /// Progressive only: MCU rows from this one on have no DC term but zeros.
+    pub dc_rows: u64 = 0,
     /// Where parsing goes on after the frame header.
     pub at: u64,
 }

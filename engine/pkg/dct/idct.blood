@@ -196,3 +196,25 @@ priv fn half2(v0: simd<i32, 8>, v1: simd<i32, 8>, v3: simd<i32, 8>, v5: simd<i32
     let o = v1 * s8(29692) - v3 * s8(10426) + v5 * s8(6967) - v7 * s8(5906)
     [(e + o) >> n, (e - o) >> n]
 }
+
+/// The sample of each block that is only a DC term, or of any at an eighth of the size: what `idct` gives, eight at a time.
+@overflow(wrap)
+fn dc_row(dcs: [i16], q0: i16, deep: bool, mut dst: [u8]) {
+    let n = std.num.min(dcs.len(), dst.len())
+    let q = std.simd.i16x8.splat(q0)
+    let x: u64 = 0
+    while x + 8 <= n {
+        let dc = std.simd.i16x8.load_slice(dcs, x) * q
+        let v = if deep { (std.simd.i32x8.widen_i16(dc) + s8(64)) >> s8(7) } else { (std.simd.i32x8.widen_i16(dc * std.simd.i16x8.splat(4)) + s8(16)) >> s8(5) }
+        let b = clip8(v)
+        // The low byte of each lane.
+        let w = b.to_array()
+        let lo = w[0].to_u32() | (w[1].to_u32() << 8) | (w[2].to_u32() << 16) | (w[3].to_u32() << 24)
+        let hi = w[4].to_u32() | (w[5].to_u32() << 8) | (w[6].to_u32() << 16) | (w[7].to_u32() << 24)
+        std.bytes.store_u64_le_slice(mut dst, x, lo.to_u64() | (hi.to_u64() << 32))
+        x += 8
+    }
+    let none: [i16; 64] = [0; 64]
+    let quant: [i16; 64] = [q0; 64]
+    while x < n { idct(none, 0, dcs[x].to_i32(), quant, deep, 1, mut dst, x, 1); x += 1 }
+}
