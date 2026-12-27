@@ -20,6 +20,7 @@ pub struct Face {
     priv sfnt: Sfnt
     priv cff: Cff
     priv t1: Type1
+    priv hints: Hints = Hints {}
 }
 
 /// Sniffs the format itself; the PDF key it came from (FontFile/2/3) is not trusted.
@@ -72,7 +73,7 @@ priv fn cff_face(move data: Vec<u8>, move c: Cff, move s: Sfnt) -> Face {
 pub fn Face.outline(f: Face, gid: u32, mut out: geo.Path) {
     if gid >= f.glyphs { return }
     match f.kind {
-        .TrueType => { glyf_outline(f.data, f.sfnt, gid, mut out) }
+        .TrueType => { if !f.hints.on || !hinted_outline(f.data, f.sfnt, f.hints, gid, mut out) { glyf_outline(f.data, f.sfnt, gid, mut out) } }
         .Cff => { let _ = cff_outline(f.data, f.cff, gid, mut out) }
         .Type1 => { let _ = t1_outline(f.data, f.t1, gid, mut out) }
     }

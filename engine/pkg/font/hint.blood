@@ -1,0 +1,210 @@
+/// Fonts whose outlines only come out right after running their instructions. Dynalab's Chinese fonts and a few other old
+/// ones keep one copy of each stroke, and the instructions of a glyph stretch and move the strokes into place. Any other
+/// font is drawn from its bytes, without hinting.
+namespace font
+
+/// Length and checksum of the `fpgm` of these fonts, the same ones that FreeType calls tricky.
+const TRICKY: [(u32, u32); 29] = [
+    (0x87C4, 0x28233BF1), (0x87A7, 0xB680EE64), (0xBC85, 0xCE5956E9), (0x715F, 0xF699D160), (0x7940, 0xE86A5D64),
+    (0x859B, 0x3D16328A), (0x7EE1, 0xA5ACC982), (0x9063, 0x5A30CA3B), (0x8998, 0xA6E78C01), (0xC06E, 0x9DB282B2),
+    (0x74AD, 0xBA0A8C30), (0x8E2A, 0x40FE7C90), (0x676F, 0xD2E4DCD4), (0xBEA2, 0x9C9E48B8), (0x17C39, 0x0A5A0483),
+    (0xE5, 0x40C92555), (0xE5, 0x33C41652), (0x19D, 0x6DB1651D), (0xE5, 0x85E47664), (0x19D, 0x2D891CFD),
+    (0x1CB, 0x40AA774C), (0x141, 0x0D3DE9CB), (0x1F0, 0x4A692698), (0x166, 0xCD34C604), (0x19D, 0x5DA75315),
+    (0x1C2, 0xF055FC48), (0x58AA, 0xDBB4306E), (0x6A4E, 0x5CD5957A), (0x70A9, 0x7F10919A),
+]
+
+/// Pixels per em that the instructions see: enough for their rounding not to show.
+const PPEM: i64 = 1024
+
+/// What a font sets up before its glyphs: functions, control values and storage. `on` when they have to be run.
+priv struct Hints {
+    on: bool = false
+    /// 26.6 pixels per unit, times 65536.
+    scale: i64 = 0
+    fns: Vec<Span> = []
+    cvt: Vec<i64> = []
+    store: Vec<i64> = []
+    twilight: Vec<Pt> = []
+    gs: State = State {}
+}
+
+@overflow(wrap) priv fn checksum(t: [u8]) -> u32 {
+    let sum: u32 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        for k in 0..4u64 { sum += rd8(t, i + k) << (24 - k.to_u32() * 8) }
+        i += 4
+    }
+    sum
+}
+
+/// Runs the programs of the font itself, `fpgm` and `prep`, when it is one of [[TRICKY]].
+priv fn hints_of(d: [u8], dir: u64, upem: u32, maxp: u64) -> Hints {
+    let (fpgm, len) = table(d, dir, 0x6670676D)
+    let known = false
+    for t in TRICKY { if t.0.to_u64() == len { known = true } }
+    if !known || upem == 0 { return Hints {} }
+    let sum = checksum(cut(d, fpgm, len))
+    known = false
+    for t in TRICKY { if t.0.to_u64() == len && t.1 == sum { known = true } }
+    if !known { return Hints {} }
+    let scale = PPEM * 64 * 65536 / upem.to_i64()
+    let h = Hints { on: true, scale: scale }
+    let (cvt, cvt_len) = table(d, dir, 0x63767420)
+    for i in 0..cvt_len / 2 { h.cvt.push(scaled(rs16(d, cvt + i * 2).to_i64(), scale)) }
+    h.store = Vec.filled(rd16(d, maxp + 18).to_u64(), 0i64)
+    h.twilight = Vec.filled(rd16(d, maxp + 16).to_u64() + 4, Pt {})
+    h.fns = Vec.filled(rd16(d, maxp + 20).to_u64(), Span {})
+    let vm = Vm.new(h, Zone {})
+    if !vm.run(d, Span { at: fpgm, end: fpgm + len }) { return Hints {} }
+    let (prep, prep_len) = table(d, dir, 0x70726570)
+    vm.gs = State {}
+    if !vm.run(d, Span { at: prep, end: prep + prep_len }) { return Hints {} }
+    // Vectors, reference points, zones and loop start afresh in every glyph; the rest is for all.
+    let g = vm.gs
+    h.gs = State { min: g.min, cutin: g.cutin, swci: g.swci, sw: g.sw, flip: g.flip, base: g.base, shift: g.shift, control: g.control }
+    if g.control & 2 != 0 { h.gs = State { control: g.control } }
+    h.fns = std.mem.take(mut vm.fns)
+    h.cvt = std.mem.take(mut vm.cvt)
+    h.store = std.mem.take(mut vm.store)
+    h.twilight = std.mem.take(mut vm.zones[0].cur)
+    h
+}
+
+/// The outline as the instructions leave it. False, with nothing drawn, when they cannot be run.
+priv fn hinted_outline(d: [u8], s: Sfnt, h: Hints, gid: u32, mut out: geo.Path) -> bool {
+    if h.gs.control & 1 != 0 { return false }
+    let left = GlyfBudget {}
+    let z = Zone {}
+    if !hinted(d, s, h, gid, 0, mut left, mut z) || left.endless { return false }
+    let k = s.scale * 65536.0 / h.scale.to_f64()
+    draw_zone(z, k, glyf_shift(d, s, gid, 0).to_f64() * s.scale, mut out)
+    true
+}
+
+/// Appends the points of a glyph to `z`, without the four that stand for its metrics.
+@overflow(wrap) priv fn hinted(d: [u8], s: Sfnt, h: Hints, gid: u32, depth: u32, mut left: GlyfBudget, mut z: Zone) -> bool {
+    if left.parts == 0 { return true }
+    left.parts -= 1
+    let (at, end) = glyf_range(d, s, gid)
+    if end - at < 10 { return true }
+    let contours = rs16(d, at)
+    let own = Zone {}
+    let code = Span {}
+    if contours >= 0 {
+        let g = d[at..end]
+        let n = contours.to_u64()
+        let .Some(w) = simple_walk(g, n) else { return true }
+        if w.points > left.points { return true }
+        left.points -= w.points
+        for i in 0..n { own.ends.push(rd16(g, 10 + i * 2)) }
+        for _ in 0..w.points {
+            own.on.push(w.step(g))
+            own.raw.push(Pt { x: w.x.to_i64(), y: w.y.to_i64() })
+            own.cur.push(Pt { x: scaled(w.x.to_i64(), h.scale), y: scaled(w.y.to_i64(), h.scale) })
+        }
+        let from = at + 12 + n * 2
+        code = Span { at: from, end: std.num.min(from + rd16(d, from - 2).to_u64(), end) }
+    } else {
+        if depth >= GLYF_DEPTH { left.endless = true; return true }
+        let p = at + 10
+        while p + 4 <= end {
+            let c = glyf_component(d, p)
+            let flags = rd16(d, p)
+            let first = own.cur.len()
+            if !hinted(d, s, h, c.gid, depth + 1, mut left, mut own) { return false }
+            if left.endless { return true }
+            let e = scaled(c.m.e.to_i64(), h.scale)
+            let f = scaled(c.m.f.to_i64(), h.scale)
+            if c.xy && flags & 4 != 0 { e = (e + 32) & -64; f = (f + 32) & -64 }
+            if flags & 0xC8 != 0 {
+                for i in first..own.cur.len() {
+                    let q = own.cur[i]
+                    let (x, y) = (q.x.to_f64(), q.y.to_f64())
+                    own.cur[i] = Pt { x: std.f64.floor(x * c.m.a + y * c.m.c + 0.5).to_i64(), y: std.f64.floor(x * c.m.b + y * c.m.d + 0.5).to_i64() }
+                }
+            }
+            if !c.xy {
+                let a = own.cur.get_cloned(c.dx.to_u64()) ?? Pt {}
+                let b = own.cur.get_cloned(first + c.dy.to_u64()) ?? Pt {}
+                e = a.x - b.x
+                f = a.y - b.y
+            }
+            for i in first..own.cur.len() { own.cur[i].x += e; own.cur[i].y += f }
+            p = c.next
+            if !c.more {
+                if flags & 0x100 != 0 { code = Span { at: p + 2, end: std.num.min(p + 2 + rd16(d, p).to_u64(), end) } }
+                break
+            }
+        }
+        // The instructions of a composite start from its parts as they are now.
+        own.raw = own.cur.clone()
+    }
+    if code.at < code.end {
+        let n = own.cur.len()
+        let unit = if contours < 0 { 65536i64 } else { h.scale }
+        let bearing = 0i64 - glyf_shift(d, s, gid, 0).to_i64()
+        let m = s.hmtx + std.num.min(gid, std.num.max(s.hmetrics, 1) - 1).to_u64() * 4
+        for x in [bearing, bearing + rd16(d, m).to_i64(), 0, 0] {
+            let v = scaled(x, h.scale)
+            own.raw.push(Pt { x: if contours < 0 { v } else { x }, y: 0 })
+            own.cur.push(Pt { x: v, y: 0 })
+            own.on.push(false)
+        }
+        own.org = own.cur.clone()
+        for i in n..n + 2 { own.cur[i].x = (own.cur[i].x + 32) & -64 }
+        let vm = Vm.new(h, move own)
+        vm.unit = unit
+        // All the parts share the work.
+        vm.steps = left.steps
+        if !vm.run(d, code) { return false }
+        left.steps = vm.steps
+        own = std.mem.take(mut vm.zones[1])
+        own.cur.truncate(n)
+        own.on.truncate(n)
+    }
+    let base = z.cur.len().to_u32()
+    for e in own.ends { z.ends.push(base + e) }
+    z.cur.append_copy(own.cur)
+    z.on.append_copy(own.on)
+    true
+}
+
+priv fn zone_at(z: Zone, i: u64, k: f64, dx: f64) -> (f64, f64) { let q = z.cur[i]; (q.x.to_f64() * k + dx, q.y.to_f64() * k) }
+
+/// Draws the contours of `z`, `k` ems per unit of its points, moved `dx` ems.
+priv fn draw_zone(z: Zone, k: f64, dx: f64, mut out: geo.Path) {
+    let from: u64 = 0
+    for e in z.ends {
+        let to = e.to_u64() + 1
+        if to <= from { continue }
+        if to > z.cur.len() { break }
+        let n = to - from
+        let a = from
+        from = to
+        if n < 2 { continue }
+        // Starts on the curve, or half way between two control points.
+        let first: u64 = 0
+        while first < n && !z.on[a + first] { first += 1 }
+        let (x, y) = if first < n { zone_at(z, a + first, k, dx) } else { let p = zone_at(z, a, k, dx); let q = zone_at(z, a + n - 1, k, dx); ((p.0 + q.0) * 0.5, (p.1 + q.1) * 0.5) }
+        let start = (x, y)
+        let next = if first < n { first + 1 } else { 0 }
+        let count = if first < n { n - 1 } else { n }
+        out.move_to(x, y)
+        let i: u64 = 0
+        while i < count {
+            let q = zone_at(z, a + (next + i) % n, k, dx)
+            if z.on[a + (next + i) % n] { out.line_to(q.0, q.1); x = q.0; y = q.1; i += 1; continue }
+            let t = start
+            if i + 1 < count {
+                t = zone_at(z, a + (next + i + 1) % n, k, dx)
+                if z.on[a + (next + i + 1) % n] { i += 1 } else { t = ((q.0 + t.0) * 0.5, (q.1 + t.1) * 0.5) }
+            }
+            quad(mut out, x, y, q.0, q.1, t.0, t.1)
+            x = t.0
+            y = t.1
+            i += 1
+        }
+        out.close()
+    }
+}

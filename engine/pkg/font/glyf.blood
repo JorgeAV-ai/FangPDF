@@ -1,11 +1,11 @@
-/// TrueType outlines: simple glyphs straight from the bytes to the path, and composites. No instructions are run.
+/// TrueType outlines: simple glyphs straight from the bytes to the path, and composites. No instructions are run here: see [[hinted_outline]].
 namespace font
 
 /// Affine map of glyph units to ems.
 @derive(Copy) priv struct Xform { a: f64, b: f64, c: f64, d: f64, e: f64, f: f64 }
 
 /// Work left for one glyph: hostile composites can name each other exponentially many times.
-@derive(Copy) priv struct GlyfBudget { parts: u32 = 512, points: u32 = 400000, endless: bool = false }
+@derive(Copy) priv struct GlyfBudget { parts: u32 = 512, points: u32 = 400000, steps: u32 = HINT_STEPS, endless: bool = false }
 
 const GLYF_DEPTH: u32 = 8
 
@@ -168,7 +168,7 @@ priv fn glyf_point_in(d: [u8], s: Sfnt, gid: u32, mut want: u32, depth: u32, par
 }
 
 /// Cursors over the three parallel streams of a simple glyph: flags, x and y.
-@derive(Copy) priv struct Walk { points: u32, f: u64, xs: u64, ys: u64, flag: u8 = 0, again: u32 = 0, x: i32 = 0, y: i32 = 0 }
+@derive(Copy) struct Walk { points: u32, f: u64, xs: u64, ys: u64, flag: u8 = 0, again: u32 = 0, x: i32 = 0, y: i32 = 0 }
 
 /// Finds the streams: the x coordinates start where the flags end, and the y ones after them.
 @overflow(wrap) priv fn simple_walk(g: [u8], contours: u64) -> Option<Walk> {
@@ -198,7 +198,8 @@ priv fn glyf_point_in(d: [u8], s: Sfnt, gid: u32, mut want: u32, depth: u32, par
     .Some(Walk { points, f: start, xs: at, ys: at + xlen })
 }
 /// Moves to the next point and answers whether it is on the curve.
-@inline @overflow(wrap) priv fn Walk.step(mut w: Walk, g: [u8]) -> bool {
+@inline @overflow(wrap)
+fn Walk.step(mut w: Walk, g: [u8]) -> bool {
     if w.again > 0 { w.again -= 1 } else {
         w.flag = rd8(g, w.f).to_u8()
         w.f += 1

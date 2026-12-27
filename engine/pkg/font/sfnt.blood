@@ -100,7 +100,8 @@ priv fn parse_sfnt(move data: Vec<u8>, member: u32) -> Face fails { Error } {
     if n == 0 { n = if s.loca_n > 0 { s.loca_n - 1 } else { 0 } }
     if n == 0 { fail .Malformed }
     let symbolic = s.cmap30 != 0
-    Face { kind: .TrueType, data, glyphs: std.num.min(n, 65535).to_u32(), cid_keyed: false, symbolic_cmap: symbolic, sfnt: s, cff: Cff {}, t1: Type1 {} }
+    let hints = hints_of(d, dir, upem, maxp)
+    Face { kind: .TrueType, data, glyphs: std.num.min(n, 65535).to_u32(), cid_keyed: false, symbolic_cmap: symbolic, sfnt: s, cff: Cff {}, t1: Type1 {}, hints: hints }
 }
 
 priv fn ascending16(d: [u8], at: u64, n: u64) -> bool {

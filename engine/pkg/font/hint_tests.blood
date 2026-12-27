@@ -1,0 +1,89 @@
+namespace font
+
+/// A machine with a square of 640 (ten pixels) and a program that fits `code`.
+priv fn machine() -> Vm {
+    let sq = [Pt { x: 0, y: 0 }, Pt { x: 0, y: 640 }, Pt { x: 640, y: 640 }, Pt { x: 640, y: 0 }]
+    let v: Vec<Pt> = [sq[i] for i in 0..4u64]
+    let z = Zone { raw: v.clone(), org: v.clone(), cur: v, on: Vec.filled(4, true), ends: [3] }
+    let h = Hints { on: true, scale: 65536, cvt: [130, -64], store: Vec.filled(4, 0i64), fns: Vec.filled(2, Span {}), twilight: Vec.filled(4, Pt {}) }
+    Vm.new(h, move z)
+}
+priv fn runs(mut m: Vm, code: [u8]) -> bool { m.run(code, Span { at: 0, end: code.len() }) }
+
+test "instructions: stack, arithmetic, branches and functions" {
+    let m = machine()
+    // 7 3 SUB, 64 * 1.5 = 96, 3 rolled, storage
+    assert runs(mut m, b"\xB1\x07\x03\x61\xB1\x40\x60\x63\xB2\x01\x02\x03\x8A")
+    assert m.stack == [4, 96, 2, 3, 1]
+    // IF 0 PUSHB 88 ELSE PUSHB 5 EIF: the 88 (an IF) inside the push does not count
+    m = machine()
+    assert runs(mut m, b"\xB0\x00\x58\xB0\x58\x1B\xB0\x05\x59")
+    assert m.stack == [5]
+    // FDEF 1 { DUP ADD } called three times on 1
+    m = machine()
+    assert runs(mut m, b"\xB0\x01\x2C\x20\x60\x2D\xB2\x01\x03\x01\x2A")
+    assert m.stack == [8]
+    // words are signed; 33 rounds to 64, and -33 to -64
+    m = machine()
+    assert runs(mut m, b"\xB9\xFF\xDF\x00\x21\x68\x23\x68")
+    assert m.stack == [64, -64]
+}
+
+test "instructions: points move and the rest follow" {
+    // x axis: point 2 to control value 130, rounded to 128; IUP carries point 3, at the same x
+    let m = machine()
+    assert runs(mut m, b"\x01\xB0\x00\x2F\xB1\x02\x00\x3F\x31")
+    let x: Vec<i64> = [p.x for p in m.zones[1].cur]
+    // 640 is too far from 130 for the cut-in, so the point only rounds
+    assert x == [0, 0, 640, 640]
+    m = machine()
+    assert runs(mut m, b"\x01\xB0\x00\x2F\xB1\x02\x00\x3E\x31")
+    x = [p.x for p in m.zones[1].cur]
+    assert x == [0, 0, 130, 130]
+    // SHPIX by a pixel upwards
+    m = machine()
+    assert runs(mut m, b"\x00\xB1\x01\x40\x38")
+    assert m.zones[1].cur[1].y == 704 && m.zones[1].cur[1].x == 0
+}
+
+test "instructions that break the rules stop" {
+    let wrong: Vec<Vec<u8>> = [
+        b"\x60", b"\x2D", b"\x7B", b"\xB0\x01\x2B", b"\xB1\x01\x00\x62", b"\xB0\x00\x1C", b"\xB0\x09\x25", b"\x58",
+        b"\xB0\x07\x13", b"\xB0\x01\x2C\x20",
+    ]
+    for code in wrong { let m = machine(); assert !runs(mut m, code) }
+    // jumps back for ever, and a function that calls itself
+    let m = machine()
+    assert !runs(mut m, b"\xB8\xFF\xFD\x1C")
+    m = machine()
+    assert !runs(mut m, b"\xB0\x01\x2C\xB0\x01\x2B\x2D\xB0\x01\x2B")
+    // points that do not exist
+    m = machine()
+    assert runs(mut m, b"\xB1\x63\x00\x3F\xB0\x63\xC0\xB0\x63\x2F\x30\x31")
+}
+
+test "the instructions of a composite move its parts" {
+    let g = std.bytes.Bytes.new()
+    let l = std.bytes.Bytes.new()
+    let (simple, places) = glyphs_of()
+    g.push_bytes(simple)
+    l.push_bytes(places)
+    // glyph 1 twice; then, along x, SHPIX moves the first point of the second one by 300 and IUP the others of it
+    for v in [-1i64, 0, 0, 0, 0, 0x0022, 1, 0, 0x0102, 1, 0, 9] { be16(mut g, v) }
+    g.push_bytes(b"\x01\xB0\x04\xB8\x4B\x00\x38\x31\x00\x00")
+    l.push_u32_be(g.len().to_u32())
+    let data = sfnt_of([("glyf", g.into_vec()), ("head", head_of()), ("loca", l.into_vec()), ("maxp", b"\x00\x01\x00\x00\x00\x07")])
+    let f = Face.parse(move data)?
+    assert !f.hints.on
+    assert near(box(f, 6), 0.0, 0.0, 1000.0, 1000.0)
+    f.hints = Hints { on: true, scale: 64 * 65536 }
+    assert near(box(f, 6), 0.0, 0.0, 1300.0, 1000.0)
+    // with no instructions it is the same as straight from the bytes
+    for i in 1..5u32 {
+        let a = box(f, i)
+        f.hints.on = false
+        let b = box(f, i)
+        f.hints.on = true
+        assert near(a, b.x0, b.y0, b.x1, b.y1)
+    }
+}

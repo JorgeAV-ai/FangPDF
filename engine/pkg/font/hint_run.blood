@@ -1,0 +1,641 @@
+/// The machine that runs TrueType instructions, as version 35 of the original one did: black and white, on whole pixels.
+/// Lengths are 26.6 pixels and directions 2.14. Points and values out of range read as 0 and are not written.
+namespace font
+
+@derive(Copy) struct Pt { x: i64 = 0, y: i64 = 0 }
+/// Instructions, by their place in the font.
+@derive(Copy) priv struct Span { at: u64 = 0, end: u64 = 0 }
+
+/// Points: in font units, scaled, and where the instructions have them.
+@derive(std.Default) priv struct Zone { raw: Vec<Pt> = [], org: Vec<Pt> = [], cur: Vec<Pt> = [], on: Vec<bool> = [], touched: Vec<u8> = [], ends: Vec<u32> = [] }
+
+/// The graphics state.
+@derive(Copy) struct State {
+    rp: [u64; 3] = [0; 3]
+    zp: [u64; 3] = [1; 3]
+    loops: i64 = 1
+    proj: Pt = Pt { x: 16384, y: 0 }
+    dual: Pt = Pt { x: 16384, y: 0 }
+    free: Pt = Pt { x: 16384, y: 0 }
+    min: i64 = 64
+    cutin: i64 = 68
+    swci: i64 = 0
+    sw: i64 = 0
+    flip: bool = true
+    base: i64 = 9
+    shift: i64 = 3
+    control: i64 = 0
+    round: Round = .Grid
+    /// Of `Super`.
+    period: i64 = 64
+    phase: i64 = 0
+    threshold: i64 = 0
+}
+@derive(Copy, Eq) priv enum Round { Half, Grid, Double, Down, Up, Off, Super }
+
+@derive(Copy) priv struct Frame { back: Span, body: Span, left: i64 }
+
+const HINT_STEPS: u32 = 1_000_000
+const HINT_STACK: u64 = 8192
+const HINT_CALLS: u64 = 64
+
+struct Vm {
+    fns: Vec<Span>
+    cvt: Vec<i64>
+    store: Vec<i64>
+    zones: [Zone; 2]
+    gs: State
+    scale: i64
+    /// Scale of the `raw` points of the glyph.
+    unit: i64
+    stack: Vec<i64> = []
+    steps: u32 = HINT_STEPS
+    /// Too few operands, or something else no program should do.
+    bad: bool = false
+}
+
+@inline @overflow(wrap) priv fn muldiv(a: i64, b: i64, c: i64) -> i64 {
+    if c == 0 { return 0 }
+    let p = a * b
+    let q = c
+    if q < 0 { q = 0 - q; p = 0 - p }
+    if p < 0 { 0 - ((0 - p) + q / 2) / q } else { (p + q / 2) / q }
+}
+@inline priv fn scaled(v: i64, scale: i64) -> i64 { muldiv(v, scale, 65536) }
+@inline @overflow(wrap) priv fn dot(p: Pt, v: Pt) -> i64 {
+    if v.x == 16384 { return p.x }
+    if v.y == 16384 { return p.y }
+    muldiv(p.x * v.x + p.y * v.y, 1, 16384)
+}
+@inline @overflow(wrap) priv fn less(a: Pt, b: Pt) -> Pt { Pt { x: a.x - b.x, y: a.y - b.y } }
+@inline priv fn wrap32(v: i64) -> i64 { v.to_i32().to_i64() }
+@inline priv fn size(v: i64) -> i64 { if v < 0 { 0 - v } else { v } }
+priv fn unit_vector(p: Pt) -> Pt {
+    if p.x == 0 && p.y == 0 { return Pt { x: 16384, y: 0 } }
+    let (x, y) = (p.x.to_f64(), p.y.to_f64())
+    let k = 16384.0 / (x * x + y * y).sqrt()
+    Pt { x: std.f64.floor(x * k + 0.5).to_i64(), y: std.f64.floor(y * k + 0.5).to_i64() }
+}
+/// Direction of a line, or of the one that crosses it.
+priv fn line_vector(v: Pt, turned: bool) -> Pt { if turned && (v.x != 0 || v.y != 0) { unit_vector(Pt { x: 0 - v.y, y: v.x }) } else { unit_vector(v) } }
+@inline priv fn yes(v: bool) -> i64 { if v { 1 } else { 0 } }
+@inline fn Pt.on_axis(q: Pt, across: bool) -> i64 { if across { q.x } else { q.y } }
+/// The single width instead of `v`, when they are close enough.
+fn State.near(g: State, v: i64) -> i64 { if size(size(v) - g.sw) < g.swci { if v < 0 { 0 - g.sw } else { g.sw } } else { v } }
+/// Bytes that the operands of the instruction at `at` take in the program.
+@inline priv fn inline_bytes(d: [u8], at: u64) -> u64 {
+    let op = rd8(d, at).to_u64()
+    if op == 0x40 { 1 + rd8(d, at + 1).to_u64() }
+    else if op == 0x41 { 1 + rd8(d, at + 1).to_u64() * 2 }
+    else if op >= 0xB0 && op <= 0xB7 { op - 0xAF }
+    else if op >= 0xB8 && op <= 0xBF { (op - 0xB7) * 2 }
+    else { 0 }
+}
+
+fn Vm.new(h: Hints, move glyph: Zone) -> Vm {
+    let t = h.twilight.len()
+    let none: Vec<Pt> = Vec.filled(t, Pt {})
+    let twilight = Zone { raw: none.clone(), org: h.twilight.clone(), cur: h.twilight.clone(), on: Vec.filled(t, true), touched: Vec.filled(t, 0u8) }
+    glyph.touched = Vec.filled(glyph.cur.len(), 0u8)
+    Vm { fns: h.fns.clone(), cvt: h.cvt.clone(), store: h.store.clone(), zones: [move twilight, move glyph], gs: h.gs, scale: h.scale, unit: h.scale }
+}
+
+@inline
+fn Vm.pop(mut m: Vm) -> i64 { m.stack.pop() ?? { m.bad = true; 0 } }
+@inline
+fn Vm.push(mut m: Vm, v: i64) { if m.stack.len() < HINT_STACK { m.stack.push(wrap32(v)) } else { m.bad = true } }
+@inline
+fn Vm.point(mut m: Vm) -> u64 { let v = m.pop(); if v < 0 { 0xFFFF_FFFF } else { v.to_u64() } }
+/// Points through zone pointer `k`.
+@inline
+fn Vm.cur(m: Vm, k: u64, p: u64) -> Pt { m.zones[m.gs.zp[k]].cur.get_cloned(p) ?? Pt {} }
+@inline
+fn Vm.org(m: Vm, k: u64, p: u64) -> Pt { m.zones[m.gs.zp[k]].org.get_cloned(p) ?? Pt {} }
+@inline
+fn Vm.raw(m: Vm, k: u64, p: u64) -> Pt { m.zones[m.gs.zp[k]].raw.get_cloned(p) ?? Pt {} }
+@inline
+fn Vm.has(m: Vm, k: u64, p: u64) -> bool { p < m.zones[m.gs.zp[k]].cur.len() }
+@inline
+fn Vm.at(m: Vm, k: u64, p: u64) -> i64 { dot(m.cur(k, p), m.gs.proj) }
+
+/// Where a point was to begin with, for IP.
+@inline fn Vm.first(m: Vm, twilight: bool, k: u64, p: u64) -> Pt { if twilight { m.org(k, p) } else { m.raw(k, p) } }
+
+/// Original distance from point `q` of zone pointer `j` to `p` of `k`, from the font units when both have them.
+fn Vm.apart(m: Vm, k: u64, p: u64, j: u64, q: u64) -> i64 {
+    if m.gs.zp[k] == 0 || m.gs.zp[j] == 0 { return dot(less(m.org(k, p), m.org(j, q)), m.gs.dual) }
+    scaled(dot(less(m.raw(k, p), m.raw(j, q)), m.gs.dual), m.unit)
+}
+
+/// Adds (dx, dy) to a point, on the axes that the freedom vector has.
+@overflow(wrap)
+fn Vm.nudge(mut m: Vm, k: u64, p: u64, dx: i64, dy: i64, touch: bool) {
+    if !m.has(k, p) { return }
+    let f = m.gs.free
+    let z = m.gs.zp[k]
+    let q = m.zones[z].cur[p]
+    if f.x != 0 { q.x = wrap32(q.x + dx); if touch { m.zones[z].touched[p] |= 1 } }
+    if f.y != 0 { q.y = wrap32(q.y + dy); if touch { m.zones[z].touched[p] |= 2 } }
+    m.zones[z].cur[p] = q
+}
+/// How a point goes along the freedom vector for its projection to grow by `by`.
+@overflow(wrap)
+fn Vm.way(m: Vm, by: i64) -> (i64, i64) {
+    let (f, p) = (m.gs.free, m.gs.proj)
+    let k = (f.x * p.x + f.y * p.y) >> 14
+    if size(k) < 0x400 { k = 16384 }
+    (muldiv(by, f.x, k), muldiv(by, f.y, k))
+}
+fn Vm.shift(mut m: Vm, k: u64, p: u64, by: i64) { let (dx, dy) = m.way(by); m.nudge(k, p, dx, dy, true) }
+/// Puts a twilight point at `from` plus `by` along the freedom vector.
+@overflow(wrap)
+fn Vm.place(mut m: Vm, k: u64, p: u64, from: Pt, by: i64) {
+    if !m.has(k, p) { return }
+    let f = m.gs.free
+    let q = Pt { x: wrap32(from.x + muldiv(by, f.x, 16384)), y: wrap32(from.y + muldiv(by, f.y, 16384)) }
+    m.zones[m.gs.zp[k]].org[p] = q
+    m.zones[m.gs.zp[k]].cur[p] = q
+}
+
+@overflow(wrap)
+fn Vm.round(m: Vm, v: i64) -> i64 {
+    let g = m.gs
+    let a = size(v)
+    let r = match g.round {
+        .Half => (a & -64) + 32,
+        .Grid => (a + 32) & -64,
+        .Double => (a + 16) & -32,
+        .Down => a & -64,
+        .Up => (a + 63) & -64,
+        .Off => a,
+        .Super => {
+            let t = a - g.phase + g.threshold
+            let q = t / g.period
+            if t < 0 && q * g.period != t { q -= 1 }
+            let r = q * g.period + g.phase
+            if r < 0 { g.phase } else { r }
+        }
+    }
+    if v < 0 { 0 - r } else { r }
+}
+@overflow(wrap)
+fn Vm.super_round(mut m: Vm, grid: i64) {
+    let v = m.pop()
+    let period = match v & 0xC0 { 0 => grid / 2, 0x80 => grid * 2, _ => grid }
+    m.gs.round = .Super
+    m.gs.phase = (period * ((v >> 4) & 3) / 4) >> 8
+    m.gs.threshold = (if v & 15 == 0 { period - 1 } else { ((v & 15) - 4) * period / 8 }) >> 8
+    m.gs.period = std.num.max(period >> 8, 1)
+}
+
+/// Runs a program from the start. False when it breaks the rules or takes too long.
+@overflow(wrap)
+fn Vm.run(mut m: Vm, d: [u8], code: Span) -> bool {
+    let calls: Vec<Frame> = []
+    let ip = code.at
+    let end = code.end
+    let setup = m.zones[1].cur.is_empty()
+    loop {
+        if ip >= end {
+            // Only the program itself may end like this, not a function.
+            return calls.is_empty() && !m.bad
+        }
+        if m.steps == 0 || m.bad { return false }
+        m.steps -= 1
+        let op = rd8(d, ip)
+        let here = ip
+        ip += 1
+        // Pushes, by far the most common.
+        if op >= 0xB0 && op <= 0xBF || op == 0x40 || op == 0x41 {
+            let words = op == 0x41 || op >= 0xB8
+            let n: u64 = if op < 0xB0 { ip += 1; rd8(d, ip - 1).to_u64() } else { ((op & 7) + 1).to_u64() }
+            for _ in 0..n {
+                if words { m.push(rs16(d, ip).to_i64()); ip += 2 } else { m.push(rd8(d, ip).to_i64()); ip += 1 }
+            }
+            continue
+        }
+        if op >= 0xC0 { m.move_relative(op); continue }
+        match op {
+            // JMPR, JROT, JROF
+            0x1C | 0x78 | 0x79 => {
+                let go = if op == 0x1C { true } else { (m.pop() != 0) == (op == 0x78) }
+                let by = m.pop()
+                if go {
+                    let to = here.to_i64() + by
+                    if by == 0 || to < 0 { return false }
+                    ip = to.to_u64()
+                }
+            }
+            // ELSE after a branch that was taken, and IF not taken.
+            0x1B | 0x58 => {
+                if op == 0x58 && m.pop() != 0 { continue }
+                let deep: u32 = 0
+                loop {
+                    if ip >= end || m.steps == 0 { return false }
+                    m.steps -= 1
+                    let o = rd8(d, ip)
+                    ip += 1 + inline_bytes(d, ip)
+                    if o == 0x58 { deep += 1 }
+                    if o == 0x59 { if deep == 0 { break }; deep -= 1 }
+                    if o == 0x1B && deep == 0 && op == 0x58 { break }
+                }
+            }
+            0x59 => {}
+            // FDEF, IDEF: up to its ENDF.
+            0x2C | 0x89 => {
+                let i = m.point()
+                let from = ip
+                loop {
+                    if ip >= end || m.steps == 0 { return false }
+                    m.steps -= 1
+                    if rd8(d, ip) == 0x2D { break }
+                    ip += 1 + inline_bytes(d, ip)
+                }
+                ip += 1
+                if op == 0x2C && i < m.fns.len() { m.fns[i] = Span { at: from, end: ip } }
+            }
+            // ENDF
+            0x2D => {
+                let last = try calls.pop()
+                let .Ok(f) = last else { return false }
+                if f.left > 1 { ip = f.body.at; calls.push(Frame { back: f.back, body: f.body, left: f.left - 1 }) } else { ip = f.back.at; end = f.back.end }
+            }
+            // LOOPCALL, CALL
+            0x2A | 0x2B => {
+                let i = m.point()
+                let n = if op == 0x2A { m.pop() } else { 1 }
+                if i >= m.fns.len() || m.fns[i].end == 0 || calls.len() >= HINT_CALLS { return false }
+                if n <= 0 { continue }
+                let body = m.fns[i]
+                calls.push(Frame { back: Span { at: ip, end: end }, body: body, left: n })
+                ip = body.at
+                end = body.end
+            }
+            // INSTCTRL: only the font's own program decides for all glyphs.
+            0x8E => {
+                let k = m.pop()
+                let v = m.pop()
+                if setup && k >= 1 && k <= 2 { m.gs.control = if v != 0 { m.gs.control | k } else { m.gs.control & ~k } }
+            }
+            _ if op < 0x20 => m.set_state(op),
+            _ if (op >= 0x20 && op < 0x27) || (op >= 0x42 && op < 0x46) || op == 0x4B || op == 0x4C || (op >= 0x4F && op < 0x58) || (op >= 0x5A && op < 0x5D) || (op >= 0x60 && op < 0x71) || op == 0x88 || (op >= 0x8A && op < 0x8D) => m.compute(op),
+            _ if op == 0x5E || op == 0x5F || op == 0x76 || op == 0x77 || op == 0x7A || (op >= 0x7C && op < 0x80) || (op >= 0x85 && op < 0x88) || op == 0x8D || op == 0x4D || op == 0x4E => m.set_state(op),
+            _ => m.move_points(op),
+        }
+    }
+}
+
+/// Vectors, reference points, zones, rounding and the rest of the state.
+@overflow(wrap)
+fn Vm.set_state(mut m: Vm, op: u32) {
+    let axis = if op & 1 != 0 { Pt { x: 16384, y: 0 } } else { Pt { x: 0, y: 16384 } }
+    match op {
+        0x00 | 0x01 => { m.gs.proj = axis; m.gs.dual = axis; m.gs.free = axis }
+        0x02 | 0x03 => { m.gs.proj = axis; m.gs.dual = axis }
+        0x04 | 0x05 => { m.gs.free = axis }
+        // SPVTL, SFVTL, SDPVTL: along a line, or across it.
+        _ if (op >= 0x06 && op < 0x0A) || op == 0x86 || op == 0x87 => {
+            let p1 = m.point()
+            let p2 = m.point()
+            let v = line_vector(less(m.cur(1, p2), m.cur(2, p1)), op & 1 != 0)
+            if op == 0x08 || op == 0x09 { m.gs.free = v; return }
+            m.gs.proj = v
+            m.gs.dual = if op >= 0x86 { line_vector(less(m.org(1, p2), m.org(2, p1)), op & 1 != 0) } else { v }
+        }
+        0x0A | 0x0B => {
+            let y = m.pop().to_i16().to_i64()
+            let x = m.pop().to_i16().to_i64()
+            let v = unit_vector(Pt { x: x, y: y })
+            if op == 0x0A { m.gs.proj = v; m.gs.dual = v } else { m.gs.free = v }
+        }
+        0x0C => { m.push(m.gs.proj.x); m.push(m.gs.proj.y) }
+        0x0D => { m.push(m.gs.free.x); m.push(m.gs.free.y) }
+        0x0E => { m.gs.free = m.gs.proj }
+        // ISECT
+        0x0F => {
+            let b1 = m.point()
+            let b0 = m.point()
+            let a1 = m.point()
+            let a0 = m.point()
+            let p = m.point()
+            let (a, b) = (m.cur(1, a0), m.cur(0, b0))
+            let (u, v) = (less(m.cur(1, a1), a), less(m.cur(0, b1), b))
+            let to = less(b, a)
+            let across = u.y * v.x - u.x * v.y
+            let q = Pt {}
+            if size(across) * 19 > size(u.x * v.x + u.y * v.y) && across != 0 {
+                let t = (to.y * v.x - to.x * v.y).to_f64() / across.to_f64()
+                q = Pt { x: a.x + std.f64.floor(t * u.x.to_f64() + 0.5).to_i64(), y: a.y + std.f64.floor(t * u.y.to_f64() + 0.5).to_i64() }
+            } else {
+                let (c, e) = (m.cur(1, a1), m.cur(0, b1))
+                q = Pt { x: (a.x + b.x + c.x + e.x) / 4, y: (a.y + b.y + c.y + e.y) / 4 }
+            }
+            if m.has(2, p) {
+                let z = m.gs.zp[2]
+                m.zones[z].cur[p] = Pt { x: wrap32(q.x), y: wrap32(q.y) }
+                m.zones[z].touched[p] = 3
+            }
+        }
+        _ if (op >= 0x10 && op < 0x13) => { m.gs.rp[(op - 0x10).to_u64()] = m.point() }
+        _ if (op >= 0x13 && op < 0x17) => {
+            let z = m.point()
+            if z > 1 { m.bad = true; return }
+            if op == 0x16 { m.gs.zp = [z; 3] } else { m.gs.zp[(op - 0x13).to_u64()] = z }
+        }
+        0x17 => { m.gs.loops = m.pop() }
+        0x18 => { m.gs.round = .Grid }
+        0x19 => { m.gs.round = .Half }
+        0x1A => { m.gs.min = m.pop() }
+        0x1D => { m.gs.cutin = m.pop() }
+        0x1E => { m.gs.swci = m.pop() }
+        0x1F => { m.gs.sw = scaled(m.pop(), m.scale) }
+        0x3D => { m.gs.round = .Double }
+        0x4D => { m.gs.flip = true }
+        0x4E => { m.gs.flip = false }
+        0x5E => { m.gs.base = m.pop() }
+        0x5F => { m.gs.shift = std.num.clamp(m.pop(), 0, 6) }
+        0x76 => m.super_round(0x4000),
+        0x77 => m.super_round(0x2D41),
+        0x7A => { m.gs.round = .Off }
+        0x7C => { m.gs.round = .Up }
+        0x7D => { m.gs.round = .Down }
+        // SANGW, AA, SCANCTRL, SCANTYPE: nothing to do with outlines.
+        0x7E | 0x7F | 0x85 | 0x8D => { let _ = m.pop() }
+        _ => { m.bad = true }
+    }
+}
+
+/// The stack, storage, control values and arithmetic.
+@overflow(wrap)
+fn Vm.compute(mut m: Vm, op: u32) {
+    match op {
+        0x20 => { let a = m.pop(); m.push(a); m.push(a) }
+        0x21 => { let _ = m.pop() }
+        0x22 => m.stack.clear(),
+        0x23 => { let b = m.pop(); let a = m.pop(); m.push(b); m.push(a) }
+        0x24 => m.push(m.stack.len().to_i64()),
+        // CINDEX, MINDEX
+        0x25 | 0x26 => {
+            let k = m.point()
+            let n = m.stack.len()
+            if k == 0 || k > n { m.bad = true; return }
+            let v = m.stack[n - k]
+            if op == 0x26 { for i in n - k..n - 1 { m.stack[i] = m.stack[i + 1] }; m.stack[n - 1] = v } else { m.push(v) }
+        }
+        0x42 => { let v = m.pop(); let i = m.point(); if i < m.store.len() { m.store[i] = v } }
+        0x43 => { let i = m.point(); m.push(m.store.get_cloned(i) ?? 0) }
+        0x44 => { let v = m.pop(); let i = m.point(); if i < m.cvt.len() { m.cvt[i] = v } }
+        0x45 => { let i = m.point(); m.push(m.cvt.get_cloned(i) ?? 0) }
+        0x70 => { let v = m.pop(); let i = m.point(); if i < m.cvt.len() { m.cvt[i] = wrap32(scaled(v, m.scale)) } }
+        0x4B | 0x4C => m.push(PPEM),
+        0x4F => { m.bad = true }
+        0x56 | 0x57 => { let v = m.round(m.pop()); m.push(if (v & 127 == 64) == (op == 0x56) { 1 } else { 0 }) }
+        0x5C => { let a = m.pop(); m.push(if a == 0 { 1 } else { 0 }) }
+        0x64 => { let a = m.pop(); m.push(size(a)) }
+        0x65 => { let a = m.pop(); m.push(0 - a) }
+        0x66 => { let a = m.pop(); m.push(a & -64) }
+        0x67 => { let a = m.pop(); m.push((a + 63) & -64) }
+        _ if (op >= 0x68 && op < 0x6C) => { let a = m.pop(); m.push(m.round(a)) }
+        // No colour of ink to make up for.
+        _ if (op >= 0x6C && op < 0x70) => {}
+        0x88 => { let a = m.pop(); m.push(if a & 1 != 0 { 35 } else { 0 }) }
+        0x8A => { let c = m.pop(); let b = m.pop(); let a = m.pop(); m.push(b); m.push(c); m.push(a) }
+        _ => {
+            let b = m.pop()
+            let a = m.pop()
+            m.push(match op {
+                0x50 => yes(a < b), 0x51 => yes(a <= b), 0x52 => yes(a > b), 0x53 => yes(a >= b), 0x54 => yes(a == b), 0x55 => yes(a != b),
+                0x5A => yes(a != 0 && b != 0), 0x5B => yes(a != 0 || b != 0),
+                0x60 => a + b, 0x61 => a - b,
+                0x62 => { if b == 0 { m.bad = true; 0 } else { a * 64 / b } }
+                0x63 => muldiv(a, b, 64),
+                0x8B => std.num.max(a, b), 0x8C => std.num.min(a, b),
+                _ => { m.bad = true; 0 }
+            })
+        }
+    }
+}
+
+/// MDRP and MIRP: a point at its original distance from the reference one, or at a control value.
+@overflow(wrap)
+fn Vm.move_relative(mut m: Vm, op: u32) {
+    let far = if op >= 0xE0 { m.pop() } else { 0 }
+    let p = m.point()
+    let r = m.gs.rp[0]
+    let g = m.gs
+    let to: i64 = 0
+    let was: i64 = 0
+    if op >= 0xE0 {
+        to = g.near(if far < 0 { 0 } else { m.cvt.get_cloned(far.to_u64()) ?? 0 })
+        if g.zp[1] == 0 { m.place(1, p, m.org(0, r), to) }
+        was = dot(less(m.org(1, p), m.org(0, r)), g.dual)
+        if g.flip && (was < 0) != (to < 0) { to = 0 - to }
+        if op & 4 != 0 {
+            if g.zp[0] == g.zp[1] && size(to - was) > g.cutin { to = was }
+            to = m.round(to)
+        }
+    } else {
+        was = g.near(m.apart(1, p, 0, r))
+        to = if op & 4 != 0 { m.round(was) } else { was }
+    }
+    if op & 8 != 0 { to = if was >= 0 { std.num.max(to, g.min) } else { std.num.min(to, 0 - g.min) } }
+    m.shift(1, p, to - dot(less(m.cur(1, p), m.cur(0, r)), g.proj))
+    m.gs.rp[1] = r
+    m.gs.rp[2] = p
+    if op & 16 != 0 { m.gs.rp[0] = p }
+}
+
+/// Everything else that moves points or measures them.
+@overflow(wrap)
+fn Vm.move_points(mut m: Vm, op: u32) {
+    let g = m.gs
+    // Those that take as many points as `loops` says.
+    if (op >= 0x32 && op <= 0x33) || op == 0x38 || op == 0x39 || op == 0x3C || op == 0x80 {
+        m.gs.loops = 1
+        let by = if op == 0x38 { m.pop() } else { 0 }
+        let (dx, dy) = if op == 0x38 { (muldiv(by, g.free.x, 16384), muldiv(by, g.free.y, 16384)) } else if op < 0x38 { m.drift(op) } else { (0i64, 0i64) }
+        let n = std.num.min(std.num.max(g.loops, 0).to_u64(), HINT_STACK)
+        let twilight = g.zp[0] == 0 || g.zp[1] == 0 || g.zp[2] == 0
+        let old = if op == 0x39 { dot(less(m.first(twilight, 1, g.rp[2]), m.first(twilight, 0, g.rp[1])), g.dual) } else { 0 }
+        let now = if op == 0x39 { m.at(1, g.rp[2]) - m.at(0, g.rp[1]) } else { 0 }
+        for _ in 0..n {
+            let p = m.point()
+            if m.bad { return }
+            match op {
+                // SHP, SHPIX
+                0x32 | 0x33 | 0x38 => m.nudge(2, p, dx, dy, true),
+                // IP
+                0x39 => {
+                    let was = dot(less(m.first(twilight, 2, p), m.first(twilight, 0, g.rp[1])), g.dual)
+                    let to = if old != 0 { muldiv(was, now, old) } else if twilight { was + now } else { scaled(was, m.unit) + now }
+                    if was == 0 { to = 0 }
+                    m.shift(2, p, to - (m.at(2, p) - m.at(0, g.rp[1])))
+                }
+                // ALIGNRP
+                0x3C => m.shift(1, p, 0 - dot(less(m.cur(1, p), m.cur(0, g.rp[0])), g.proj)),
+                // FLIPPT
+                _ => { if p < m.zones[1].on.len() { m.zones[1].on[p] = !m.zones[1].on[p] } }
+            }
+        }
+        return
+    }
+    match op {
+        // ALIGNPTS
+        0x27 => {
+            let b = m.point()
+            let a = m.point()
+            let d = dot(less(m.cur(0, b), m.cur(1, a)), g.proj) / 2
+            m.shift(1, a, d)
+            m.shift(0, b, 0 - d)
+        }
+        // UTP
+        0x29 => {
+            let p = m.point()
+            let keep: u8 = (if g.free.x != 0 { 0 } else { 1 }) | (if g.free.y != 0 { 0 } else { 2 })
+            if m.has(0, p) { m.zones[g.zp[0]].touched[p] &= keep }
+        }
+        // MDAP
+        0x2E | 0x2F => {
+            let p = m.point()
+            let v = m.at(0, p)
+            m.shift(0, p, if op == 0x2F { m.round(v) - v } else { 0 })
+            m.gs.rp[0] = p
+            m.gs.rp[1] = p
+        }
+        // MIAP
+        0x3E | 0x3F => {
+            let i = m.point()
+            let p = m.point()
+            let to = m.cvt.get_cloned(i) ?? 0
+            if g.zp[0] == 0 { m.place(0, p, Pt {}, to) }
+            let v = m.at(0, p)
+            if op == 0x3F {
+                if size(to - v) > g.cutin { to = v }
+                to = m.round(to)
+            }
+            m.shift(0, p, to - v)
+            m.gs.rp[0] = p
+            m.gs.rp[1] = p
+        }
+        0x30 | 0x31 => m.smooth(op == 0x31),
+        // SHC, SHZ
+        _ if (op >= 0x34 && op < 0x38) => {
+            let i = m.point()
+            let (dx, dy) = m.drift(op)
+            let z = g.zp[2]
+            let from: u64 = 0
+            // The last four of a glyph are its metrics.
+            let to = if z == 0 { m.zones[0].cur.len() } else { m.zones[1].cur.len() - std.num.min(m.zones[1].cur.len(), 4) }
+            if op < 0x36 {
+                if i >= m.zones[z].ends.len() { return }
+                to = std.num.min(to, m.zones[z].ends[i].to_u64() + 1)
+                if i > 0 { from = m.zones[z].ends[i - 1].to_u64() + 1 }
+            }
+            let (j, r) = if op & 1 != 0 { (g.zp[0], g.rp[1]) } else { (g.zp[1], g.rp[2]) }
+            if from >= to || !m.spend(to - from) { return }
+            for p in from..to { if j != z || p != r { m.nudge(2, p, dx, dy, op < 0x36) } }
+        }
+        // MSIRP
+        0x3A | 0x3B => {
+            let to = m.pop()
+            let p = m.point()
+            if g.zp[1] == 0 { m.place(1, p, m.org(0, g.rp[0]), to) }
+            m.shift(1, p, to - dot(less(m.cur(1, p), m.cur(0, g.rp[0])), g.proj))
+            m.gs.rp[1] = g.rp[0]
+            m.gs.rp[2] = p
+            if op == 0x3B { m.gs.rp[0] = p }
+        }
+        0x3D => { m.gs.round = .Double }
+        // GC, SCFS, MD
+        0x46 | 0x47 => { let p = m.point(); m.push(if op == 0x47 { dot(m.org(2, p), g.dual) } else { m.at(2, p) }) }
+        0x48 => {
+            let to = m.pop()
+            let p = m.point()
+            m.shift(2, p, to - m.at(2, p))
+            if g.zp[2] == 0 && m.has(2, p) { m.zones[0].org[p] = m.zones[0].cur[p] }
+        }
+        0x49 | 0x4A => {
+            let k = m.point()
+            let l = m.point()
+            m.push(if op == 0x49 { dot(less(m.cur(0, l), m.cur(1, k)), g.proj) } else { m.apart(0, l, 1, k) })
+        }
+        // DELTAP, DELTAC
+        _ if op == 0x5D || (op >= 0x71 && op < 0x76) => {
+            let n = m.point()
+            let more: i64 = match op { 0x71 | 0x74 => 16, 0x72 | 0x75 => 32, _ => 0 }
+            if n > HINT_STACK { m.bad = true; return }
+            for _ in 0..n {
+                let p = m.point()
+                let v = m.pop()
+                if m.bad { return }
+                if ((v >> 4) & 15) + more + g.base != PPEM { continue }
+                let by = (v & 15) - 8
+                if by >= 0 { by += 1 }
+                by = by << (6 - g.shift)
+                if op >= 0x73 { if p < m.cvt.len() { m.cvt[p] = wrap32(m.cvt[p] + by) } } else { m.shift(0, p, by) }
+            }
+        }
+        // FLIPRGON, FLIPRGOFF
+        0x81 | 0x82 => {
+            let b = m.point()
+            let a = m.point()
+            if a > b || b >= m.zones[1].on.len() || !m.spend(b - a) { return }
+            for p in a..b + 1 { m.zones[1].on[p] = op == 0x81 }
+        }
+        _ => { m.bad = true }
+    }
+}
+
+/// Counts work that depends on the points of the glyph.
+@inline
+fn Vm.spend(mut m: Vm, n: u64) -> bool {
+    if n > m.steps.to_u64() { m.steps = 0; m.bad = true; return false }
+    m.steps -= n.to_u32()
+    true
+}
+
+/// How far the reference point of SHP, SHC or SHZ has gone.
+fn Vm.drift(m: Vm, op: u32) -> (i64, i64) {
+    let (k, p) = if op & 1 != 0 { (0u64, m.gs.rp[1]) } else { (1u64, m.gs.rp[2]) }
+    m.way(dot(less(m.cur(k, p), m.org(k, p)), m.gs.proj))
+}
+
+/// IUP: the points that nobody touched follow the ones around them.
+@overflow(wrap)
+fn Vm.smooth(mut m: Vm, across: bool) {
+    let z = std.mem.take(mut m.zones[1])
+    if m.spend(z.cur.len()) {
+        let mask: u8 = if across { 1 } else { 2 }
+        let unit = m.unit
+        let from: u64 = 0
+        for e in z.ends {
+            let to = e.to_u64() + 1
+            if to <= from || to > z.cur.len() { continue }
+            let a = from
+            let n = to - from
+            from = to
+            let first: u64 = 0
+            while first < n && z.touched[a + first] & mask == 0 { first += 1 }
+            if first == n { continue }
+            // From each touched point to the next one, round the contour.
+            let i = first
+            while i < first + n {
+                let j = i + 1
+                while z.touched[a + j % n] & mask == 0 { j += 1 }
+                let (p, q) = (a + i % n, a + j % n)
+                if z.raw[p].on_axis(across) > z.raw[q].on_axis(across) { let t = p; p = q; q = t }
+                let (r0, r1) = (z.raw[p].on_axis(across), z.raw[q].on_axis(across))
+                let (o0, o1) = (z.org[p].on_axis(across), z.org[q].on_axis(across))
+                let (c0, c1) = (z.cur[p].on_axis(across), z.cur[q].on_axis(across))
+                for k in i + 1..j {
+                    let t = a + k % n
+                    let o = z.org[t].on_axis(across)
+                    let v = if p == q || o <= o0 { o + c0 - o0 } else if o >= o1 { o + c1 - o1 } else if r0 == r1 || c0 == c1 { c0 } else { c0 + muldiv(z.raw[t].on_axis(across) - r0, c1 - c0, r1 - r0) }
+                    if across { z.cur[t].x = wrap32(v) } else { z.cur[t].y = wrap32(v) }
+                }
+                i = j
+            }
+        }
+    }
+    m.zones[1] = move z
+}
