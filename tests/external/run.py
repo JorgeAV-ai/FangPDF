@@ -334,11 +334,16 @@ def save(path: Path, text: str) -> None:
     path.with_suffix(".tmp").rename(path)
 
 
+def build_pdfkit() -> None:
+    DATA.mkdir(exist_ok=True)
+    if not (DATA / "draw_pdfkit").exists():
+        subprocess.run(["swiftc", "-O", HERE / "draw_pdfkit.swift", "-o", DATA / "draw_pdfkit"], check=True)
+
+
 def try_all(corpus: str, engine: Path, again: bool, jobs: int) -> None:
     pdfs = sorted((DATA / corpus).glob("*.pdf"))
     version = hashlib.sha256(engine.read_bytes()).hexdigest()[:16]
-    if not (DATA / "draw_pdfkit").exists():
-        subprocess.run(["swiftc", "-O", HERE / "draw_pdfkit.swift", "-o", DATA / "draw_pdfkit"], check=True)
+    build_pdfkit()
     for who in ("plan", "fastpdf", *JUDGES):
         (DRAWN / corpus / who).mkdir(parents=True, exist_ok=True)
 
