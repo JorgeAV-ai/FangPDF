@@ -45,7 +45,7 @@ test "axial: colors, extensions and background" {
         s.background = .Some([0.1, 0.2, 0.3])
         s.bbox = .Some(geo.Rect { x0: 0.0, y0: 0.0, x1: 20.0, y1: 5.0 })
         let u = check_paint(mut s, geo.Mat.identity(), 40, 9)
-        assert like(px(u, 40, 5, 3), 0.1, 0.2, 0.3, 0.001) && like(px(u, 40, 35, 3), 0.1, 0.2, 0.3, 0.001) && like(px(u, 40, 19, 3), 0.475, 0.2375, 0.525, 0.002)
+        assert like(px(u, 40, 5, 3), 0.1, 0.2, 0.3, 0.001) && px(u, 40, 35, 3)[3] == 0.0 && like(px(u, 40, 19, 3), 0.475, 0.2375, 0.525, 0.002)
         // A point instead of a line paints nothing.
         let z = shading(.Axial { p: [1.0, 1.0, 1.0, 1.0], t0: 0.0, t1: 1.0, extend0: true, extend1: true }, ramp_func())
         assert px(check_paint(mut z, geo.Mat.identity(), 4, 7), 4, 1, 1)[3] == 0.0
@@ -362,5 +362,15 @@ test "a ramp of steps inside steps, too many to look at one by one, is exact" {
     for i in 0..997u64 {
         let t = i.to_f64() / 997.0
         assert (r.color(f, .Gray, t)[0].to_f64() - at(f, [t])[0]).abs() < 1.0e-6
+    }
+}
+
+test "radial: a first point on the last circle, but for the rounding of the file" {
+    provide { std.tasks.PoolTasks, Jit.Off } {
+        // The two numbers are the sine and the cosine of an angle, with six digits: a hair too far.
+        let s = shading(.Radial { p: [-0.132256, 0.991216, 0.0, 0.0, 0.0, 1.0], t0: 0.0, t1: 1.0, extend0: true, extend1: true }, ramp_func())
+        let v = check_paint(mut s, geo.Mat { a: 20.0, d: 20.0, e: 20.0, f: 20.0 }, 40, 40)
+        // Halfway from the point to the far side of the circle.
+        assert like(px(v, 40, 19, 19), 0.5, 0.25, 0.5, 0.05)
     }
 }

@@ -1,5 +1,5 @@
 {
- "engine": "5a08129bf01cb5be",
+ "engine": "f29a461884284bc4",
  "documents": 1536,
  "pages": 1806,
  "maybe_incomplete": {},
@@ -9,22 +9,21 @@
    "error": 33
   },
   "pages": {
-   "good": 1497,
-   "blank": 2,
-   "wrong": 24,
+   "good": 1500,
+   "wrong": 23,
    "unjudged": 283
   },
   "failures": {
-   "annotation_highlight_rollover_ap": {
-    "1": "blank"
-   },
    "brotli_decodeparms": {
     "1": "wrong"
    },
-   "drawing__annotation_highlight_rollover_ap": {
-    "1": "blank"
-   },
    "freetext_annotation_without_da": {
+    "1": "wrong"
+   },
+   "hello_world_brotli": {
+    "1": "wrong"
+   },
+   "hello_world_brotli_with_length1": {
     "1": "wrong"
    },
    "javascript__bug_1447268": {
@@ -38,10 +37,10 @@
    "javascript__xfa_specific__bug_1444238": {
     "2": "wrong"
    },
-   "pixel__bug_1478366": {
+   "many_rectangles_brotli": {
     "1": "wrong"
    },
-   "pixel__bug_2122": {
+   "pixel__bug_1478366": {
     "1": "wrong"
    },
    "pixel__bug_394767650": {
@@ -59,13 +58,10 @@
    "pixel__bug_524043_4": {
     "1": "wrong"
    },
-   "pixel__bug_557223": {
-    "1": "wrong"
-   },
-   "pixel__bug_909762": {
-    "1": "wrong"
-   },
    "pixel__freetext_annotation_without_da": {
+    "1": "wrong"
+   },
+   "rectangles_brotli": {
     "1": "wrong"
    },
    "tests__fx__FRC_8.2.4_part1__FRC_10_8.2.4_View_C": {
@@ -81,12 +77,6 @@
     "2": "wrong"
    },
    "tests__fx__path__lines": {
-    "1": "wrong"
-   },
-   "tests__fx__pattern__2_color_type3_pattern_bbox": {
-    "1": "wrong"
-   },
-   "tests__pdfium__bug_86459": {
     "1": "wrong"
    }
   }

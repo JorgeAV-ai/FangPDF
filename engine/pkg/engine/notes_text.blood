@@ -224,6 +224,9 @@ fn note_show(mut b: std.bytes.Bytes, f: NoteFont, t: [u32], x: f64, y: f64) {
 /// From the baseline to the foot of the line, and the height of a line, in ems of Helvetica.
 const NOTE_FOOT: f64 = 0.207
 const NOTE_LINE: f64 = 1.156
+/// From the middle of a line that stands alone down to its baseline.
+const NOTE_RISE: f64 = 0.3465
+const NOTE_SIZES: [f64; 25] = [4.0, 6.0, 8.0, 9.0, 10.0, 12.0, 14.0, 18.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0, 120.0, 130.0, 144.0]
 
 /// A field or a free text annotation.
 fn Ctx.note_field(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, a: cos.Obj, kind: str, r: geo.Rect, s0: State) needs { std.tasks.Tasks, std.sys.Fs } {
@@ -306,7 +309,7 @@ fn Ctx.note_words(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, mut b: std.byt
     let q = note_value(mut d, form, a, "Q")
     let align = d.int(q) ?? 0
     if button { align = 1 }
-    let inset = pen * 2.0
+    let inset = if style.size > 0.0 || rows || multi { pen * 2.0 } else { pen }
     let room = std.f64.max(1.0, w - inset * 2.0)
     let size = style.size
     if what == "Btn" && !button {
@@ -316,7 +319,12 @@ fn Ctx.note_words(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, mut b: std.byt
         // Automatic: as tall as the field allows, and for several lines, up to 12 points as long as they fit.
         size = if multi { 12.0 } else if rows { 12.0 } else { std.f64.clamp((h - inset) / NOTE_LINE, 4.0, 144.0) }
         if multi { while size > 4.0 && c.note_lines(f, text, room / size).len().to_f64() * NOTE_LINE * size > h - inset { size -= 1.0 } }
-        else if !rows { let l = c.note_wide(f, text); if l * size > room { size = std.f64.max(4.0, room / l) } }
+        else if !rows {
+            let l = c.note_wide(f, text)
+            if l * size > room { size = std.f64.max(4.0, room / l) }
+            // Only the sizes that PDFium goes through, which are those people see in their browser.
+            for k in 1..NOTE_SIZES.len() + 1 { if k == NOTE_SIZES.len() || NOTE_SIZES[k] > size { size = NOTE_SIZES[k - 1]; break } }
+        }
     }
     s.font = f.id
     s.size = size
@@ -346,7 +354,7 @@ fn Ctx.note_words(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, mut b: std.byt
     b.push_str("BT\n")
     let cells = note_value(mut d, form, a, "MaxLen")
     let most = std.num.clamp(d.int(cells) ?? 0, 0, 10_000).to_u64()
-    let middle = (h - NOTE_LINE * size) / 2.0 + NOTE_FOOT * size
+    let middle = h / 2.0 - NOTE_RISE * size
     if what == "Btn" && !button { middle = h / 2.0 - size * 0.35 }
     if !free && what == "Tx" && (flags & 0x1000000) != 0 && !multi && most > 0 {
         let cell = w / most.to_f64()

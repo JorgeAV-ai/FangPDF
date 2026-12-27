@@ -128,6 +128,8 @@ pub struct Ctx {
     keeping: bool = false,
     pile_box: geo.IRect = geo.IRect {},
     measured: u64 = 0,
+    /// The spaces that DeviceGray, DeviceRGB and DeviceCMYK stand for in the content being read.
+    device: [u32; 3] = [0, 1, 2],
 }
 fn Ctx.new() -> Ctx {
     Ctx {
@@ -216,6 +218,33 @@ fn Ctx.add_clip(mut c: Ctx, mut s: State, move e: rast.Edges, even_odd: bool) {
     let shape = c.shape(move e)
     c.clip_node(mut s, shape, even_odd, was)
 }
+
+/// The clip that is left for a picture that takes up `r` without those that only repeat its border, as writers of pictures in
+/// strips put around each: what an edge leaves out of a pixel must not be left out twice.
+fn Ctx.clip_beyond(c: Ctx, clip: u32, r: geo.Rect) -> u32 {
+    let k = clip
+    while k != NONE {
+        let q = c.book.clips[k.to_u64()]
+        let e = c.book.edges[q.shape.to_u64()].lines.view_of()
+        if e.len() != 8 && e.len() != 16 { break }
+        let b = geo.Rect { x0: 1.0e9, y0: 1.0e9, x1: -1.0e9, y1: -1.0e9 }
+        let i: u64 = 0
+        let square = true
+        while i + 3 < e.len() {
+            if e[i] != e[i + 2] && e[i + 1] != e[i + 3] { square = false }
+            for j in [i, i + 2] {
+                let (x, y) = (e[j].to_f64(), e[j + 1].to_f64())
+                b = geo.Rect { x0: std.f64.min(b.x0, x), y0: std.f64.min(b.y0, y), x1: std.f64.max(b.x1, x), y1: std.f64.max(b.y1, y) }
+            }
+            i += 4
+        }
+        if !square || b.x0 > r.x0 + SAME_EDGE || b.y0 > r.y0 + SAME_EDGE || b.x1 < r.x1 - SAME_EDGE || b.y1 < r.y1 - SAME_EDGE { break }
+        k = q.parent
+    }
+    k
+}
+/// Pixels between two edges that are meant to be the same one: clips are often written with fewer digits.
+const SAME_EDGE: f64 = 0.05
 
 const TOL: f64 = 0.05
 /// The visible area with room for anti-aliasing at its border.
@@ -762,6 +791,9 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     let dh = (m.c * m.c + m.d * m.d).sqrt()
     let stencil = is_stencil(mut d, o)
     let ink = s.fill.rgb
+    // Some matrices carry a millionth of a turn.
+    let upright = std.f64.abs(m.b) + std.f64.abs(m.c) < SAME_EDGE || std.f64.abs(m.a) + std.f64.abs(m.d) < SAME_EDGE
+    let clip = if upright { c.clip_beyond(s.clip, geo.Rect { x1: 1.0, y1: 1.0 }.transform(m)) } else { s.clip }
     let w = std.num.clamp(image_int(mut d, o, "Width", "W", 0), 0, 1_000_000).to_u64()
     let h = std.num.clamp(image_int(mut d, o, "Height", "H", 0), 0, 1_000_000).to_u64()
     let id = ref_key(o)
@@ -791,7 +823,7 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     let shape = c.shape(move e)
     // An image's own soft mask takes the place of the one in the graphics state (ISO 32000-1, 11.6.5.3).
     let own = d.get(o, "SMask")
-    let it = Item { op: .Image, blend: s.blend, shape: shape, clip: s.clip, smask: if own is .Stream(_) { NONE } else { s.smask }, alpha: s.fill_alpha, source: source, box: box }
+    let it = Item { op: .Image, blend: s.blend, shape: shape, clip: clip, smask: if own is .Stream(_) { NONE } else { s.smask }, alpha: s.fill_alpha, source: source, box: box }
     if s.fill.pattern is .Null || !stencil {
         c.push(it)
         c.join_image(it, geo.Rect { x1: 1.0, y1: 1.0 }.transform(m), !stencil && own is .Null && d.get(o, "Mask") is .Null && int_of(mut d, o, "SMaskInData", 0) == 0)
@@ -951,10 +983,31 @@ fn Ctx.stroke_path(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move p: g
 
 // ---- the operator loop ----
 
+/// Takes the default spaces of `res`, and answers the ones there were.
+fn Ctx.take_defaults(mut c: Ctx, mut d: cos.Doc, res: cos.Obj) -> [u32; 3] needs { std.tasks.Tasks } {
+    let was = c.device
+    c.device = [0, 1, 2]
+    let list = d.get(res, "ColorSpace")
+    if list is .Null { return was }
+    for i in 0..3u64 {
+        let raw = d.get_raw(list, DEFAULTS[i])
+        if raw is .Null { continue }
+        // Not the key that a space chosen by name has: this one was looked at with other eyes.
+        let k = (if raw is .Arr(a) { a.to_u64() ^ (1u64 << 63) } else { ref_key(raw) }) ^ (1u64 << 59)
+        let v = c.space_ids.get_cloned(k) ?? NONE
+        if v == NONE {
+            v = i.to_u32()
+            if default_space(mut d, res, [1u32, 3, 4][i]) is .Some(s) { c.spaces.push(s.clone()); v = (c.spaces.len() - 1).to_u32() }
+            c.space_ids.insert(k, v)
+        }
+        c.device[i] = v
+    }
+    was
+}
 fn Ctx.pick_space(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, name: str) -> u32 needs { std.tasks.Tasks, std.sys.Fs } {
-    if name == "DeviceGray" || name == "G" { return 0 }
-    if name == "DeviceRGB" || name == "RGB" { return 1 }
-    if name == "DeviceCMYK" || name == "CMYK" { return 2 }
+    if name == "DeviceGray" || name == "G" { return c.device[0] }
+    if name == "DeviceRGB" || name == "RGB" { return c.device[1] }
+    if name == "DeviceCMYK" || name == "CMYK" { return c.device[2] }
     let list = d.get(res, "ColorSpace")
     let raw = d.get_raw(list, name)
     // An array written in the dictionary itself is as good a key as a reference.
@@ -972,6 +1025,10 @@ fn Ctx.pick_space(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, name: str) -> u32 ne
 fn Ctx.ink_in(c: Ctx, space: u32) -> Ink {
     let sp = c.spaces[space.to_u64()]
     if sp is .Pattern(_) { return Ink { space: space, none: true } }
+    // In the place of a device space it begins with the black of that one.
+    if space == c.device[0] { return device_ink(c, 0, [0.0]) }
+    if space == c.device[1] { return device_ink(c, 1, [0.0, 0.0, 0.0]) }
+    if space == c.device[2] { return device_ink(c, 2, [0.0, 0.0, 0.0, 1.0]) }
     Ink { space: space, rgb: sp.rgb(sp.initial()), none: sp is .Tint { none: true, .. } }
 }
 
@@ -991,7 +1048,7 @@ fn Ctx.set_color(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, old: Ink, n: [f64], n
     Ink { space: old.space, rgb: c.spaces[k].rgb(n[n.len() - want..n.len()]), none: c.spaces[k] is .Tint { none: true, .. } }
 }
 
-fn device_ink(c: Ctx, space: u32, n: [f64]) -> Ink { Ink { space: space, rgb: c.spaces[space.to_u64()].rgb(n) } }
+fn device_ink(c: Ctx, space: u32, n: [f64]) -> Ink { let k = c.device[space.to_u64()]; Ink { space: k, rgb: c.spaces[k.to_u64()].rgb(n) } }
 
 fn see_through(s: State) -> bool { s.fill_alpha < 1.0 || s.line_alpha < 1.0 || !(s.blend is .Normal) || s.smask != NONE }
 
@@ -1027,7 +1084,9 @@ fn Ctx.run(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], s0: State, depth
     if depth > MAX_DEPTH + 4 || c.stopped { return }
     let f = Frame.new(s0)
     let hidden0 = c.hidden
+    let device0 = c.take_defaults(mut d, res)
     c.read_on(mut d, res, src, mut f, depth)
+    c.device = device0
     c.hidden = hidden0
 }
 /// Runs more content in the frame `f`.
@@ -1157,7 +1216,7 @@ fn Ctx.play(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, t
             k += w
             let z: Verb = if op == T_CLIP { .Clip } else if op == T_EOCLIP { .EoClip } else if op == T_END { .EndPath } else if op == T_EOFILL { .EoFill } else if op == T_SAVE { .Save } else if op == T_RESTORE { .Restore }
                 else if op == T_RGB { .FillRgb } else if op == T_GRAY { .FillGray } else if op == T_CMYK { .FillCmyk } else if op == T_SPACE { .FillSpace } else { .FillColor }
-            if op == T_SPACE { if !c.locked { f.s.fill = c.ink_in(v[k - 1].to_u32()) } } else { c.exec(mut d, res, src, mut f, z, 0, depth) }
+            if op == T_SPACE { if !c.locked { f.s.fill = c.ink_in(c.device[v[k - 1].to_u64()]) } } else { c.exec(mut d, res, src, mut f, z, 0, depth) }
             if !c.tick() { return false }
         }
         else {
@@ -1410,10 +1469,12 @@ fn Ctx.inline_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], at: u64
         let bpc = if is_stencil(mut d, o) { 1u64 } else { std.num.clamp(image_int(mut d, o, "BitsPerComponent", "BPC", 8), 1, 16).to_u64() }
         i = std.num.min(src.len(), begin + (w * comps * bpc + 7) / 8 * h)
     }
+    // Some writers put EI right after the last byte.
+    let due = i
     let end = src.len()
     let after = src.len()
     while i + 1 < src.len() {
-        if src[i] == 'E' && src[i + 1] == 'I' && (i == begin || CLASS[src[i - 1].to_u64()] == 1 || !(fl is .Null)) && (i + 2 >= src.len() || CLASS[src[i + 2].to_u64()] == 1) {
+        if src[i] == 'E' && src[i + 1] == 'I' && (i == due || CLASS[src[i - 1].to_u64()] == 1 || !(fl is .Null)) && (i + 2 >= src.len() || CLASS[src[i + 2].to_u64()] == 1) {
             let ok = true
             for k in i + 2..std.num.min(src.len(), i + 12) { let b = src[k]; if b > 126 || (b < 32 && CLASS[b.to_u64()] != 1) { ok = false } }
             if ok { end = i; after = i + 2; break }

@@ -54,3 +54,19 @@ test "Arabic letters take the shape their neighbors ask for" {
     assert note_unicode(b"\xFE\xFF\x01\x42\xD8\x3D\xDE\x00") == [0x142u32, 0x1F600]
     assert note_unicode(b"a\x8D") == [97u32, 0x201C]
 }
+
+test "a note with an appearance only for the pointer over it looks like one without" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let v = shot("/Annots[<</Subtype/Highlight/Rect[0 0 50 50]/C[0 0 1]/QuadPoints[0 50 50 50 0 0 50 0]/AP<</R 10 0 R>>>><</Subtype/Widget/FT/Btn/AS/Off/Rect[50 50 100 100]/AP<</N<</On 10 0 R>>>>>>]", "", "", form(10, "", "1 0 0 rg 0 0 100 100 re f"))
+        assert at(v, 25, 75) == [0u8, 0, 255]
+        assert dark(v, 50, 0, 100, 50) == 0
+    }
+}
+
+test "text as tall as its field stands in the middle" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let v = shot("/Annots[<</Subtype/Widget/FT/Tx/Rect[0 0 100 100]/V(H)/DA(/Helv 0 Tf 0 g)>>]", "", "", "")
+        // 80 points: capitals of 57, with as much over them as under the line, descenders apart.
+        assert dark(v, 0, 0, 100, 18) == 0 && dark(v, 0, 22, 100, 24) > 0 && dark(v, 0, 74, 100, 76) > 0 && dark(v, 0, 80, 100, 100) == 0
+    }
+}

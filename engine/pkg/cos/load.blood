@@ -35,7 +35,7 @@ priv fn new_doc(data: [u8]) -> Doc {
         data, trailer: .Null, ar: new_arena(), xr: Xref { secs: [], rows: [], bufs: [], words: [], dense: [] }, trailers: [], base: 0,
         slots: Slots { top: [], cells: [] }, stms: [], stm_index: Sparse { top: [], cells: [] }, stm_bytes: 0,
         crypt: no_crypt(), password: [], scan: new_scan(), repaired: false, tree: new_tree(), oc: OcConfig { ready: false, any: false, hidden: Map.new() },
-        end_from: 1, end_at: 0, nest: 0,
+        end_from: 1, end_at: 0, nest: 0, worked: Map.new(),
     }
 }
 

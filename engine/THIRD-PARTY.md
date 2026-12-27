@@ -4,6 +4,7 @@ Sangría links no library. What comes from others is data and a little MIT code,
 
 - [pkg/font/THIRD-PARTY.md](pkg/font/THIRD-PARTY.md): outlines of substitute fonts, glyph names, widths and CMaps
 - [pkg/color/THIRD-PARTY.md](pkg/color/THIRD-PARTY.md): the DeviceCMYK conversion table
+- [pkg/codec/THIRD-PARTY.md](pkg/codec/THIRD-PARTY.md): the dictionary of Brotli
 - [pkg/dct/THIRD-PARTY.md](pkg/dct/THIRD-PARTY.md) and [pkg/jpx/THIRD-PARTY.md](pkg/jpx/THIRD-PARTY.md): JPEG and JPEG 2000
 - [pkg/jbig2/THIRD-PARTY.md](pkg/jbig2/THIRD-PARTY.md): test streams
 

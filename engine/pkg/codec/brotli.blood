@@ -1,0 +1,436 @@
+/// BrotliDecode (RFC 7932).
+namespace codec
+
+/// The bits of the stream, and whether more were asked for than there are.
+priv struct Flow { b: Bits, dry: bool = false }
+
+/// Symbols found with one look; longer codes are read bit by bit.
+priv const BR_FAST: u64 = 9
+priv const BR_FAR: u16 = 0xffff
+
+/// Prefix codes, one after another. An entry of `fast` is a symbol and, in its 4 low bits, the length of its code.
+priv struct Codes { fast: Vec<u16> = [], counts: Vec<u16> = [], symbols: Vec<u16> = [], first: Vec<u32> = [] }
+
+/// The blocks of literals, commands or distances: which type is on and how much of it is left.
+priv struct Blocks { types: u64 = 1, now: u64 = 0, before: u64 = 1, left: u64 = 0x100_0000_0000, codes: Codes }
+
+priv const BR_ORDER: [u8; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+priv const BR_CL_BITS: [u8; 16] = [2, 2, 2, 3, 2, 2, 2, 4, 2, 2, 2, 3, 2, 2, 2, 4]
+priv const BR_CL_LEN: [u8; 16] = [0, 4, 3, 2, 0, 4, 3, 1, 0, 4, 3, 2, 0, 4, 3, 5]
+priv const BR_BLOCK_BASE: [u16; 26] = [1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625]
+priv const BR_BLOCK_EXTRA: [u8; 26] = [2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24]
+priv const BR_INS_BASE: [u16; 24] = [0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594]
+priv const BR_INS_EXTRA: [u8; 24] = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24]
+priv const BR_COPY_BASE: [u16; 24] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118]
+priv const BR_COPY_EXTRA: [u8; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24]
+/// First insert and copy codes of each 64 commands.
+priv const BR_CELL_INS: [u8; 11] = [0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16]
+priv const BR_CELL_COPY: [u8; 11] = [0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16]
+/// What codes 4 to 9, and 10 to 15, add to a recent distance.
+priv const BR_NEAR: [i64; 6] = [-1, 1, -2, 2, -3, 3]
+
+/// Appends to `out`, never past `max_out` new bytes. `false` when the stream is damaged, cut short or longer than that.
+pub fn brotli(input: [u8], max_out: u64, mut out: Vec<u8>) -> bool {
+    let base = out.len()
+    let limit = base + cap_of(max_out)
+    let pos = base
+    let ok = br_stream(input, base, limit, mut pos, mut out)
+    out.truncate(pos)
+    ok
+}
+
+@overflow(wrap)
+priv fn br_stream(input: [u8], base: u64, limit: u64, mut pos: u64, mut out: Vec<u8>) -> bool {
+    let f = Flow { b: bits_at(input, 0) }
+    let wide: u64 = 16
+    if br_take(input, mut f, 1) == 1 {
+        let n = br_take(input, mut f, 3)
+        if n != 0 { wide = 17 + n } else {
+            let m = br_take(input, mut f, 3)
+            if m == 1 { return false }
+            wide = if m == 0 { 17 } else { 8 + m }
+        }
+    }
+    let window = (1u64 << wide) - 16
+    // The last distances, latest first.
+    let ring: [u64; 4] = [4, 11, 15, 16]
+    while !f.dry {
+        let last = br_take(input, mut f, 1) == 1
+        if last && br_take(input, mut f, 1) == 1 { return !f.dry }
+        let nibbles = br_take(input, mut f, 2) + 4
+        if nibbles == 7 {
+            // Bytes that are not part of the data.
+            if br_take(input, mut f, 1) != 0 { return false }
+            let k = br_take(input, mut f, 2)
+            let skip = if k == 0 { 0u64 } else { br_take(input, mut f, k * 8) + 1 }
+            let at = (bit_pos(f.b) + 7) / 8 + skip
+            if f.dry || at > input.len() { return false }
+            f.b = bits_at(input, at * 8)
+            if last { return true }
+            continue
+        }
+        let size = br_take(input, mut f, nibbles * 4) + 1
+        if f.dry || (nibbles > 4 && (size - 1) >> (nibbles * 4 - 4) == 0) { return false }
+        if !last && br_take(input, mut f, 1) == 1 {
+            let at = (bit_pos(f.b) + 7) / 8
+            if f.dry || at > input.len() { return false }
+            let n = std.num.min(size, std.num.min(input.len() - at, limit - pos))
+            br_room(mut out, pos + n, limit)
+            for i in 0..n { out[pos + i] = input[at + i] }
+            pos += n
+            if n < size { return false }
+            f.b = bits_at(input, (at + n) * 8)
+            continue
+        }
+        if !br_block(input, mut f, base, limit, window, size, mut ring, mut pos, mut out) { return false }
+        if last { return true }
+    }
+    false
+}
+
+/// One compressed meta-block of `size` bytes.
+@overflow(wrap)
+priv fn br_block(input: [u8], mut f: Flow, base: u64, limit: u64, window: u64, size: u64, mut ring: [u64; 4], mut pos: u64, mut out: Vec<u8>) -> bool {
+    let lit = br_blocks(input, mut f) ?? return false
+    let cmd = br_blocks(input, mut f) ?? return false
+    let far = br_blocks(input, mut f) ?? return false
+    let post = br_take(input, mut f, 2)
+    let direct = br_take(input, mut f, 4) << post
+    let modes: Vec<u8> = []
+    for _ in 0..lit.types { modes.push(br_take(input, mut f, 2).to_u8()) }
+    let lit_map: Vec<u8> = []
+    let lit_codes = Codes {}
+    let n = br_map(input, mut f, lit.types * 64, mut lit_map)
+    if n == 0 { return false }
+    let far_map: Vec<u8> = []
+    let m = br_map(input, mut f, far.types * 4, mut far_map)
+    if m == 0 { return false }
+    for _ in 0..n { if !br_code(input, mut f, 256, mut lit_codes) { return false } }
+    let cmd_codes = Codes {}
+    for _ in 0..cmd.types { if !br_code(input, mut f, 704, mut cmd_codes) { return false } }
+    let far_codes = Codes {}
+    for _ in 0..m { if !br_code(input, mut f, 16 + direct + (48u64 << post), mut far_codes) { return false } }
+    let end = pos + size
+    let stop = std.num.min(end, limit)
+    while pos < end {
+        if cmd.left == 0 { br_switch(input, mut f, mut cmd) }
+        cmd.left -= 1
+        let c = br_symbol(input, mut f, cmd_codes, cmd.now)
+        let ic = BR_CELL_INS[c >> 6].to_u64() + ((c >> 3) & 7)
+        let cc = BR_CELL_COPY[c >> 6].to_u64() + (c & 7)
+        let ins = BR_INS_BASE[ic].to_u64() + br_take(input, mut f, BR_INS_EXTRA[ic].to_u64())
+        let len = BR_COPY_BASE[cc].to_u64() + br_take(input, mut f, BR_COPY_EXTRA[cc].to_u64())
+        if f.dry || ins > end - pos { return false }
+        let to = std.num.min(pos + ins, stop)
+        br_room(mut out, to, limit)
+        while pos < to {
+            if lit.left == 0 { br_switch(input, mut f, mut lit) }
+            lit.left -= 1
+            let p1: u64 = if pos > base { out[pos - 1].to_u64() } else { 0 }
+            let p2: u64 = if pos > base + 1 { out[pos - 2].to_u64() } else { 0 }
+            let mode = modes[lit.now]
+            let ctx: u64 = if mode == 0 { p1 & 63 } else if mode == 1 { p1 >> 2 } else {
+                let t = (mode.to_u64() - 2) * 512
+                (BR_CONTEXT[t + p1] | BR_CONTEXT[t + 256 + p2]).to_u64()
+            }
+            let v = br_symbol(input, mut f, lit_codes, lit_map[lit.now * 64 + ctx].to_u64())
+            if f.dry { return false }
+            out[pos] = v.to_u8()
+            pos += 1
+        }
+        if pos >= stop { return pos == end }
+        let code: u64 = 0
+        if c >= 128 {
+            if far.left == 0 { br_switch(input, mut f, mut far) }
+            far.left -= 1
+            code = br_symbol(input, mut f, far_codes, far_map[far.now * 4 + std.num.min(len - 2, 3)].to_u64())
+        }
+        let dist: u64 = 0
+        if code < 4 { dist = ring[code] }
+        else if code < 16 {
+            let v = (if code < 10 { ring[0] } else { ring[1] }).to_i64() + BR_NEAR[(code - 4) % 6]
+            if v <= 0 { return false }
+            dist = v.to_u64()
+        } else if code < 16 + direct { dist = code - 15 }
+        else {
+            let k = code - direct - 16
+            let bits = 1 + (k >> (post + 1))
+            let from = ((2 + ((k >> post) & 1)) << bits) - 4
+            dist = ((from + br_take(input, mut f, bits)) << post) + (k & ((1u64 << post) - 1)) + direct + 1
+        }
+        if f.dry { return false }
+        let most = std.num.min(window, pos - base)
+        if dist <= most {
+            if code != 0 { ring = [dist, ring[0], ring[1], ring[2]] }
+            if len > end - pos { return false }
+            let n = std.num.min(len, stop - pos)
+            br_room(mut out, pos + n, limit)
+            for i in pos..pos + n { out[i] = out[i - dist] }
+            pos += n
+        } else {
+            let word: [u8; 64] = [0; 64]
+            let n = br_word(len, dist - most - 1, mut word)
+            if n > end - pos || n > 64 { return false }
+            let w = std.num.min(n, stop - pos)
+            br_room(mut out, pos + w, limit)
+            for i in 0..w { out[pos + i] = word[i] }
+            pos += w
+        }
+        if pos >= limit && pos < end { return false }
+    }
+    true
+}
+
+/// Room for output up to `to`, and some more for what follows.
+priv fn br_room(mut out: Vec<u8>, to: u64, limit: u64) {
+    if to > out.len() { out.resize_u8(std.num.max(to, std.num.min(limit, to + to / 2 + 4096)), 0) }
+}
+
+/// Word `id` of `len` letters, already changed: how many bytes it has, or more than fit when there is no such word.
+@overflow(wrap)
+priv fn br_word(len: u64, id: u64, mut w: [u8; 64]) -> u64 {
+    if len < 4 || len > 24 { return 65 }
+    let bits = BR_WORDS_BITS[len].to_u64()
+    let t = (id >> bits) * 3
+    if t >= 363 { return 65 }
+    let from = BR_WORDS_AT[len].to_u64() + (id & ((1u64 << bits) - 1)) * len
+    let kind = BR_CHANGES[t + 1].to_u64()
+    let n = br_affix(BR_CHANGES[t].to_u64(), 0, mut w)
+    // 1 to 9 drop letters at the end and 12 to 20 at the beginning.
+    let head: u64 = if kind >= 12 { kind - 11 } else { 0 }
+    let tail: u64 = if kind < 10 { kind } else { 0 }
+    let start = n
+    let i = head
+    while i + tail < len { w[n] = BR_WORDS[from + i]; n += 1; i += 1 }
+    if kind == 10 || kind == 11 {
+        let p = start
+        while p < n {
+            let c = w[p]
+            if c < 0xc0 { if c >= 'a' && c <= 'z' { w[p] = c ^ 32 }; p += 1 }
+            else if c < 0xe0 { if p + 1 < n { w[p + 1] = w[p + 1] ^ 32 }; p += 2 }
+            else { if p + 2 < n { w[p + 2] = w[p + 2] ^ 5 }; p += 3 }
+            if kind == 10 { break }
+        }
+    }
+    br_affix(BR_CHANGES[t + 2].to_u64(), n, mut w)
+}
+priv fn br_affix(k: u64, at: u64, mut w: [u8; 64]) -> u64 {
+    let a = BR_AFFIX_AT[k].to_u64()
+    let b = BR_AFFIX_AT[k + 1].to_u64()
+    for i in a..b { w[at + i - a] = BR_AFFIX[i] }
+    at + b - a
+}
+
+/// The next `n` bits, up to 32.
+@inline
+@overflow(wrap)
+priv fn br_take(input: [u8], mut f: Flow, n: u64) -> u64 {
+    if f.b.count < n {
+        refill(input, mut f.b)
+        if f.b.count < n { f.dry = true; return 0 }
+    }
+    let v = f.b.buffer & ((1u64 << n) - 1)
+    f.b.buffer >>= n
+    f.b.count -= n
+    v
+}
+
+/// A number from 1 to 256.
+@overflow(wrap)
+priv fn br_count(input: [u8], mut f: Flow) -> u64 {
+    if br_take(input, mut f, 1) == 0 { return 1 }
+    let n = br_take(input, mut f, 3)
+    (1u64 << n) + 1 + br_take(input, mut f, n)
+}
+
+priv fn br_blocks(input: [u8], mut f: Flow) -> Option<Blocks> {
+    let b = Blocks { types: br_count(input, mut f), codes: Codes {} }
+    if b.types > 1 {
+        if !br_code(input, mut f, b.types + 2, mut b.codes) || !br_code(input, mut f, 26, mut b.codes) { return .None }
+        b.left = br_length(input, mut f, b.codes)
+    }
+    if f.dry { .None } else { .Some(b) }
+}
+priv fn br_length(input: [u8], mut f: Flow, c: Codes) -> u64 {
+    let k = br_symbol(input, mut f, c, 1)
+    BR_BLOCK_BASE[k].to_u64() + br_take(input, mut f, BR_BLOCK_EXTRA[k].to_u64())
+}
+/// On to the next block.
+priv fn br_switch(input: [u8], mut f: Flow, mut b: Blocks) {
+    let k = br_symbol(input, mut f, b.codes, 0)
+    let next = if k == 0 { b.before } else if k == 1 { (b.now + 1) % b.types } else { k - 2 }
+    b.before = b.now
+    b.now = next
+    b.left = br_length(input, mut f, b.codes)
+}
+
+/// Which prefix code each context uses. Gives how many there are, 0 when it is damaged.
+@overflow(wrap)
+priv fn br_map(input: [u8], mut f: Flow, size: u64, mut map: Vec<u8>) -> u64 {
+    let n = br_count(input, mut f)
+    if n == 1 { map.resize_u8(size, 0); return if f.dry { 0 } else { 1 } }
+    let runs: u64 = if br_take(input, mut f, 1) == 1 { br_take(input, mut f, 4) + 1 } else { 0 }
+    let c = Codes {}
+    if !br_code(input, mut f, n + runs, mut c) { return 0 }
+    while map.len() < size {
+        let k = br_symbol(input, mut f, c, 0)
+        if k > 0 && k <= runs {
+            let many = (1u64 << k) + br_take(input, mut f, k)
+            if many > size - map.len() { return 0 }
+            map.resize_u8(map.len() + many, 0)
+        } else { map.push((if k == 0 { 0u64 } else { k - runs }).to_u8()) }
+        if f.dry { return 0 }
+    }
+    if br_take(input, mut f, 1) == 1 {
+        // Each value is a place in a list whose last used entry moves to the front.
+        let list: [u8; 256] = [0; 256]
+        for i in 0..256u64 { list[i] = i.to_u8() }
+        for i in 0..size {
+            let at = map[i].to_u64()
+            let v = list[at]
+            while at > 0 { list[at] = list[at - 1]; at -= 1 }
+            list[0] = v
+            map[i] = v
+        }
+    }
+    if f.dry { 0 } else { n }
+}
+
+/// Reads one prefix code for `size` symbols and adds it to `c`.
+@overflow(wrap)
+priv fn br_code(input: [u8], mut f: Flow, size: u64, mut c: Codes) -> bool {
+    let lens: [u8; 704] = [0; 704]
+    let skip = br_take(input, mut f, 2)
+    if skip == 1 {
+        let bits: u64 = 0
+        while (size - 1) >> bits != 0 { bits += 1 }
+        let n = br_take(input, mut f, 2) + 1
+        let s: [u64; 4] = [0; 4]
+        for i in 0..n {
+            s[i] = br_take(input, mut f, bits)
+            if s[i] >= size { return false }
+            for k in 0..i { if s[k] == s[i] { return false } }
+        }
+        let shape: [u8; 4] = if n == 1 { [1, 0, 0, 0] } else if n == 2 { [1, 1, 0, 0] } else if n == 3 { [1, 2, 2, 0] } else if br_take(input, mut f, 1) == 0 { [2, 2, 2, 2] } else { [1, 2, 3, 3] }
+        if f.dry { return false }
+        for i in 0..n { lens[s[i]] = shape[i] }
+        br_build(lens[0..size], mut c)
+        return true
+    }
+    // The lengths come in a prefix code of their own.
+    let own: [u8; 18] = [0; 18]
+    let space: i64 = 32
+    let used: u64 = 0
+    for i in skip..18u64 {
+        if space <= 0 { break }
+        if f.b.count < 4 { refill(input, mut f.b) }
+        let k = f.b.buffer & 15
+        let _ = br_take(input, mut f, BR_CL_BITS[k].to_u64())
+        let l = BR_CL_LEN[k]
+        own[BR_ORDER[i].to_u64()] = l
+        if l != 0 { space -= 32i64 >> l.to_i64(); used += 1 }
+    }
+    if f.dry || used == 0 || (used > 1 && space != 0) { return false }
+    let t = Codes {}
+    br_build(own[0..18], mut t)
+    let at: u64 = 0
+    let prev: u8 = 8
+    let run: u64 = 0
+    let run_len: u8 = 0
+    space = 32768
+    while at < size && space > 0 {
+        let k = br_symbol(input, mut f, t, 0)
+        if f.dry { return false }
+        if k < 16 {
+            run = 0
+            lens[at] = k.to_u8()
+            at += 1
+            if k != 0 { prev = k.to_u8(); space -= 32768i64 >> k.to_i64() }
+            continue
+        }
+        // Runs that follow each other are digits of one number.
+        let l: u8 = if k == 16 { prev } else { 0 }
+        if l != run_len { run = 0; run_len = l }
+        let old = run
+        if run > 0 { run = (run - 2) << (k - 14) }
+        run += br_take(input, mut f, k - 14) + 3
+        let more = run - old
+        if more > size - at { return false }
+        for i in at..at + more { lens[i] = l }
+        at += more
+        if l != 0 { space -= more.to_i64() << (15 - l).to_i64() }
+    }
+    if f.dry || space != 0 { return false }
+    br_build(lens[0..size], mut c)
+    true
+}
+
+/// Adds the canonical code with these lengths. A code of one symbol takes no bits.
+@overflow(wrap)
+priv fn br_build(lens: [u8], mut c: Codes) {
+    let count: [u16; 16] = [0; 16]
+    let used: u64 = 0
+    let only: u64 = 0
+    for i in 0..lens.len() { if lens[i] != 0 { count[lens[i].to_u64()] += 1; used += 1; only = i } }
+    let fast = c.fast.len()
+    let slots = 1u64 << BR_FAST
+    c.first.push(c.symbols.len().to_u32())
+    let one = used == 1
+    for _ in 0..slots { c.fast.push(if one { (only << 4).to_u16() } else { BR_FAR }) }
+    for k in 0..16u64 { c.counts.push(count[k]) }
+    if one { return }
+    let next: [u64; 16] = [0; 16]
+    let place: [u64; 16] = [0; 16]
+    let code: u64 = 0
+    let at = c.symbols.len()
+    for l in 1..16u64 {
+        code = (code + count[l - 1].to_u64()) << 1
+        next[l] = code
+        place[l] = at
+        at += count[l].to_u64()
+    }
+    for _ in 0..used { c.symbols.push(0) }
+    for i in 0..lens.len() {
+        let l = lens[i].to_u64()
+        if l == 0 { continue }
+        c.symbols[place[l]] = i.to_u16()
+        place[l] += 1
+        let v = next[l]
+        next[l] += 1
+        if l > BR_FAST { continue }
+        let r: u64 = 0
+        for _ in 0..l { r = (r << 1) | (v & 1); v >>= 1 }
+        while r < slots { c.fast[fast + r] = (i << 4 | l).to_u16(); r += 1u64 << l }
+    }
+}
+
+/// The next symbol, by code `k`.
+@inline
+@overflow(wrap)
+priv fn br_symbol(input: [u8], mut f: Flow, c: Codes, k: u64) -> u64 {
+    if f.b.count < 15 { refill(input, mut f.b) }
+    let e = c.fast[(k << BR_FAST) + (f.b.buffer & ((1u64 << BR_FAST) - 1))]
+    if e == BR_FAR { return br_symbol_far(input, mut f, c, k) }
+    let n = (e & 15).to_u64()
+    if n > f.b.count { f.dry = true; return 0 }
+    f.b.buffer >>= n
+    f.b.count -= n
+    (e >> 4).to_u64()
+}
+@overflow(wrap)
+priv fn br_symbol_far(input: [u8], mut f: Flow, c: Codes, k: u64) -> u64 {
+    let code: u64 = 0
+    let first: u64 = 0
+    let at = c.first[k].to_u64()
+    for l in 1..16u64 {
+        code |= br_take(input, mut f, 1)
+        if f.dry { return 0 }
+        let n = c.counts[k * 16 + l].to_u64()
+        if code < first + n { return c.symbols[at + code - first].to_u64() }
+        at += n
+        first = (first + n) << 1
+        code <<= 1
+    }
+    f.dry = true
+    0
+}

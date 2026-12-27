@@ -134,6 +134,19 @@ fn image_int(mut d: cos.Doc, o: cos.Obj, long: str, short: str, other: i64) -> i
     whole(d.num(v) ?? other.to_f64())
 }
 
+/// Writes the height `h` in the frame header of a JPEG.
+fn lower(mut v: Vec<u8>, h: u64) -> bool {
+    let i: u64 = 2
+    while i + 9 < v.len() {
+        if v[i] != 255 { return false }
+        let m = v[i + 1]
+        if m == 255 { i += 1; continue }
+        if m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc { v[i + 5] = (h >> 8).to_u8(); v[i + 6] = (h & 255).to_u8(); return true }
+        i += 2 + v[i + 2].to_u64() * 256 + v[i + 3].to_u64()
+    }
+    false
+}
+
 /// `spare` is how many samples per axis would be averaged into one texel anyway: codecs that can leave detail out do.
 fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask: bool, spare: u64) -> Option<Samples> needs { std.tasks.Tasks } {
     let w = std.num.max(0, image_int(mut d, o, "Width", "W", 0)).to_u64()
@@ -154,6 +167,8 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
             // One far bigger than the dictionary says, or whose coefficients would not fit, shows only its averages.
             let head = try dct.probe(src.data)
             let .Ok(info) = head else { return .None }
+            // Some scanners do not know the height when they begin and leave the greatest there is.
+            if info.h == 65535 && info.w == w && h > 0 && h < 65535 && lower(mut src.data, h) { info.h = h }
             let real = info.w * info.h
             if (real > MAX_EXACT && real / 2 > w * h) || (info.progressive && real > MAX_EXACT * 4) { part = 8 }
             let r = try dct.decode_scaled(src.data, transform, MAX_PIXELS, part)
@@ -381,7 +396,7 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
             let hard = !(sm is .Stream(_)) && im is .Bool(true)
             let ms = read(mut d, mask, MAX_STREAM)
             let spare = std.num.min(block(std.num.max(0, int_of(mut d, mask, "Width", 0)).to_u64(), dw), block(std.num.max(0, int_of(mut d, mask, "Height", 0)).to_u64(), dh))
-            if samples(mut d, res, mask, move ms, hard, spare) is .Some(q) {
+            if samples(mut d, .Null, mask, move ms, hard, spare) is .Some(q) {
                 let mw = q.w
                 let mh = q.h
                 // An explicit mask's painted samples are the ones that show; its plane already says so.

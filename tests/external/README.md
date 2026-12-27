@@ -57,13 +57,7 @@ Python, y eso cuesta unos 0,31 G de ciclos por PDF que hay que descontar. Cada P
 
 ## Lo que queda de `crawl10k` y `verapdf`
 
-Los resultados son del 27 de diciembre de 2026, con los motores que dice cada fichero, anteriores a varios arreglos. Las
-páginas marcadas se miraron una a una a 4 veces su tamaño, y casi todas coinciden con algún otro motor. Seguían sin coincidir
-con ninguno, con el motor de ese día:
-
-- `crawl10k`: `1275124`, `2349970`, `2423148`, `4091111`, `4210538`, `4381894` y `7453018`. En la página 6 de `2061497` falta
-  además una foto que PDFium y MuPDF sí dibujan.
-- `verapdf`: dos páginas con fuentes no incrustadas.
-
-Ya están arregladas las 3 páginas en blanco de `5777530`, las letras DFKai de `1184524` y `2224848` y las 10 páginas en blanco
-de `verapdf`.
+Los resultados son del 27 de diciembre de 2026, con el motor `6e1e12a48debb079`. Las 195 páginas marcadas se volvieron a
+dibujar ese día con el siguiente, `f29a461884284bc4`: 9 ya salen bien, 179 coinciden con algún otro motor, entre ellas las 5 de
+`verapdf`, y 7 de `crawl10k` con ninguno. Esas 7 no enseñan ningún fallo a la vista o llevan fuentes sin
+incrustar, para las que cada motor pone otra.

@@ -1,0 +1,199 @@
+/// CMYK profiles (ICC.1, lut8Type and lut16Type) as a table to sRGB: relative colorimetric with black point compensation, as
+/// most readers do.
+namespace color
+
+/// Levels of each ink in the table: every 16 steps of a byte, but the last one, which is 255.
+const PRESS: u64 = 17
+const PRESS_BYTES: u64 = 250563
+/// From this many pixels on it pays to unpack the table.
+const PRESS_MANY: u64 = 16384
+const SIG_CMYK: u32 = 0x434d594b
+
+/// A lookup table of a profile: curves, a grid with the first input slowest, and curves again.
+struct Lut { ins: u64, outs: u64, grid: u64, wide: bool, before: Vec<f32>, entries: u64, nodes: Vec<f32>, after: Vec<f32>, exits: u64 }
+
+priv fn Lut.read(t: [u8], ins: u64, outs: u64) -> Option<Lut> {
+    let kind = be32(t, 0)
+    let wide = kind == 0x6d667432
+    if (!wide && kind != 0x6d667431) || t.len() < 52 || t[8].to_u64() != ins || t[9].to_u64() != outs { return .None }
+    let grid = t[10].to_u64()
+    let entries: u64 = if wide { be16(t, 48).to_u64() } else { 256 }
+    let exits: u64 = if wide { be16(t, 50).to_u64() } else { 256 }
+    if grid < 2 || entries < 2 || exits < 2 || entries > 4096 || exits > 4096 { return .None }
+    let count = outs
+    for _ in 0..ins { count *= grid; if count > 16_777_216 { return .None } }
+    let size: u64 = if wide { 2 } else { 1 }
+    let from: u64 = if wide { 52 } else { 48 }
+    if t.len() < from + (ins * entries + count + outs * exits) * size { return .None }
+    let a = from + ins * entries * size
+    let b = a + count * size
+    .Some(Lut {
+        ins: ins, outs: outs, grid: grid, wide: wide, entries: entries, exits: exits,
+        before: lut_values(t[from..a], wide), nodes: lut_values(t[a..b], wide), after: lut_values(t[b..b + outs * exits * size], wide),
+    })
+}
+priv fn lut_values(t: [u8], wide: bool) -> Vec<f32> {
+    let n = if wide { t.len() / 2 } else { t.len() }
+    let v: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n { v.push(if wide { be16(t, i * 2).to_f32() / 65535.0f32 } else { t[i].to_f32() / 255.0f32 }) }
+    v
+}
+priv fn along(v: [f32], x: f32) -> f32 {
+    let p = (if x > 0.0f32 { if x < 1.0f32 { x } else { 1.0f32 } } else { 0.0f32 }) * (v.len() - 1).to_f32()
+    let k = std.num.min(p.to_u64(), v.len() - 2)
+    v[k] + (v[k + 1] - v[k]) * (p - k.to_f32())
+}
+/// The outputs, before the last curves, for every mix of the `xs` levels of each input. One input after another: far less work
+/// than corner by corner, and the same.
+priv fn Lut.nodes_at(q: Lut, xs: [Vec<f32>]) -> Vec<f32> {
+    let v = q.nodes.clone()
+    // Inputs still to do are ahead of the ones done, which are ahead of the outputs.
+    let ahead: u64 = 1
+    for _ in 0..q.ins { ahead *= q.grid }
+    let behind = q.outs
+    let i = q.ins
+    while i > 0 {
+        i -= 1
+        ahead /= q.grid
+        let n = xs[i].len()
+        let w: Vec<f32> = Vec.with_capacity(ahead * n * behind)
+        for r in 0..ahead {
+            for x in xs[i] {
+                let p = along(q.before.view_of()[i * q.entries..(i + 1) * q.entries], x) * (q.grid - 1).to_f32()
+                let k = if p > 0.0f32 { std.num.min(p.to_u64(), q.grid - 2) } else { 0 }
+                let f = p - k.to_f32()
+                let a = (r * q.grid + k) * behind
+                for j in a..a + behind { w.push(v[j] + (v[j + behind] - v[j]) * f) }
+            }
+        }
+        v = move w
+        behind *= n
+    }
+    v
+}
+priv fn Lut.last(q: Lut, k: u64, x: f32) -> f64 { along(q.after.view_of()[k * q.exits..(k + 1) * q.exits], x).to_f64() }
+/// X, Y and Z over those of the white, from three outputs in Lab.
+priv fn Lut.tone(q: Lut, v: [f32]) -> [f64; 3] {
+    let l = q.last(0, v[0])
+    let a = q.last(1, v[1])
+    let b = q.last(2, v[2])
+    if q.wide { l *= 65535.0 / 65280.0; a = a * 65535.0 / 256.0 - 128.0; b = b * 65535.0 / 256.0 - 128.0 } else { a = a * 255.0 - 128.0; b = b * 255.0 - 128.0 }
+    let m = (std.f64.min(l, 1.0) * 100.0 + 16.0) / 116.0
+    [lab_inverse(m + a / 500.0), lab_inverse(m), lab_inverse(m - b / 200.0)]
+}
+/// Luminance of the black that the profile itself prints for black.
+priv fn press_black(d: [u8], q: Lut) -> f64 {
+    let .Some(r) = Lut.read(icc_tag(d, 0x42324130), 3, 4) else { return 0.0 }
+    let zero: f32 = if r.wide { 0.5019608f32 * 65280.0f32 / 65535.0f32 } else { 0.5019608f32 }
+    let ink = r.nodes_at([[0.0f32], [zero], [zero]])
+    let xs: [Vec<f32>; 4] = [[], [], [], []]
+    for i in 0..4u64 { xs[i].push(r.last(i, ink[i]).to_f32()) }
+    // No darker than L* 50 is a black.
+    std.f64.clamp(q.tone(q.nodes_at(xs))[1], 0.0, 0.1841865)
+}
+
+/// The table of a CMYK profile: bytes of sRGB, black fastest and cyan slowest. Empty when it cannot be used.
+pub fn press_table(d: [u8]) -> Vec<u8> {
+    if d.len() < 132 || be32(d, 36) != 0x61637370 || be32(d, 16) != SIG_CMYK || be32(d, 20) != SIG_LAB { return [] }
+    let t = icc_tag(d, 0x41324231)
+    if t.is_empty() { t = icc_tag(d, 0x41324230) }
+    let .Some(q) = Lut.read(t, 4, 3) else { return [] }
+    let dark = press_black(d, q)
+    let steps: Vec<f32> = []
+    for i in 0..PRESS { steps.push(std.num.min(i * 16, 255).to_f32() / 255.0f32) }
+    let v = q.nodes_at([steps.clone(), steps.clone(), steps.clone(), steps.clone()])
+    let m: [f64; 9] = [0.0; 9]
+    for i in 0..3u64 {
+        let (r, g, b) = xyz_to_linear(if i == 0 { D50[0] } else { 0.0 }, if i == 1 { D50[1] } else { 0.0 }, if i == 2 { D50[2] } else { 0.0 }, D50)
+        m[i] = r
+        m[3 + i] = g
+        m[6 + i] = b
+    }
+    let enc = encode_lut()
+    let out = Vec.with_capacity_u8(PRESS_BYTES)
+    let i: u64 = 0
+    while i + 2 < v.len() {
+        let c = q.tone(v.view_of()[i..i + 3])
+        for k in 0..3u64 { c[k] = (c[k] - dark) / (1.0 - dark) }
+        for k in 0..3u64 { out.push(enc[linear_index((std.f64.clamp(m[k * 3] * c[0] + m[k * 3 + 1] * c[1] + m[k * 3 + 2] * c[2], 0.0, 1.0) * 4096.0).to_f32())]) }
+        i += 3
+    }
+    if out.len() == PRESS_BYTES { out } else { [] }
+}
+/// The space of a CMYK profile with the table that [[press_table]] made of it.
+pub fn press_space(move alt: Box<Space>, move table: Vec<u8>) -> Space {
+    Space.Icc { n: 4, alt: alt, model: if table.len() == PRESS_BYTES { IccModel.Press(table) } else { IccModel.Device } }
+}
+
+@inline priv fn press_level(v: f32) -> Level {
+    let cell = std.num.min(15, (v / 16.0).to_u64())
+    Level { cell, part: (v - cell.to_f32() * 16.0) / (if cell == 15 { 15.0f32 } else { 16.0f32 }) }
+}
+/// Levels of 255, corner by corner.
+@overflow(wrap) priv fn press(t: [u8], v: [Level; 4]) -> [f32; 3] {
+    let out: [f32; 3] = [0.0; 3]
+    if t.len() < PRESS_BYTES { return out }
+    for k in 0..16u64 {
+        let w: f32 = 1.0
+        let at: u64 = 0
+        for i in 0..4u64 {
+            let up = (k >> i) & 1
+            w *= if up == 1 { v[i].part } else { 1.0f32 - v[i].part }
+            at = at * PRESS + v[i].cell + up
+        }
+        if w == 0.0f32 { continue }
+        for j in 0..3u64 { out[j] += w * t[at * 3 + j].to_f32() }
+    }
+    out
+}
+priv fn press_rgb(t: [u8], c: [f64]) -> [f32; 3] {
+    let v: [Level; 4] = [Level { cell: 0, part: 0.0 }; 4]
+    for i in 0..4u64 { v[i] = press_level((unit(at_or(c, i, 0.0)) * 255.0).to_f32()) }
+    let q = press(t, v)
+    [q[0] / 255.0, q[1] / 255.0, q[2] / 255.0]
+}
+@overflow(wrap) priv fn press_bytes(t: [u8], src: [u8], n: u64, mut dst: [u8]) {
+    if src.len() < n * 4 || dst.len() < n * 3 || t.len() < PRESS_BYTES { return }
+    let levels: [Level; 256] = [Level { cell: 0, part: 0.0 }; 256]
+    for i in 0..256u64 { levels[i] = press_level(i.to_f32()) }
+    let big: Vec<f32> = []
+    if n >= PRESS_MANY {
+        big.reserve(PRESS_BYTES / 3 * 4)
+        for i in 0..PRESS_BYTES / 3 { for k in 0..3u64 { big.push(t[i * 3 + k].to_f32()) }; big.push(0.0) }
+    }
+    let half = std.simd.f32x4.splat(0.5)
+    let last: u32 = 0
+    let out: [u8; 3] = [0, 0, 0]
+    for i in 0..n {
+        let at = 4 * i
+        let key = (src[at].to_u32() << 24) | (src[at + 1].to_u32() << 16) | (src[at + 2].to_u32() << 8) | src[at + 3].to_u32()
+        if key != last || i == 0 {
+            last = key
+            let v: [Level; 4] = [levels[src[at].to_u64()], levels[src[at + 1].to_u64()], levels[src[at + 2].to_u64()], levels[src[at + 3].to_u64()]]
+            if big.is_empty() {
+                let q = press(t, v)
+                for k in 0..3u64 { out[k] = (q[k] + 0.5f32).to_u8() }
+            } else {
+                let q = (press_wide(big, v) + half).to_i32().to_array()
+                for k in 0..3u64 { out[k] = q[k].to_u8() }
+            }
+        }
+        dst[3 * i] = out[0]
+        dst[3 * i + 1] = out[1]
+        dst[3 * i + 2] = out[2]
+    }
+}
+@inline @overflow(wrap) priv fn press_edge(t: [f32], i: u64, k: simd<f32, 4>) -> simd<f32, 4> { mix(std.simd.f32x4.load_slice(t, i), std.simd.f32x4.load_slice(t, i + 4), k) }
+@inline @overflow(wrap) priv fn press_cube(t: [f32], i: u64, m: simd<f32, 4>, y: simd<f32, 4>, k: simd<f32, 4>) -> simd<f32, 4> {
+    mix(mix(press_edge(t, i, k), press_edge(t, i + 68, k), y), mix(press_edge(t, i + 1156, k), press_edge(t, i + 1224, k), y), m)
+}
+/// The same from the unpacked table: four numbers an entry.
+@overflow(wrap) priv fn press_wide(t: [f32], v: [Level; 4]) -> simd<f32, 4> {
+    let base = (((v[0].cell * PRESS + v[1].cell) * PRESS + v[2].cell) * PRESS + v[3].cell) * 4
+    let m = std.simd.f32x4.splat(v[1].part)
+    let y = std.simd.f32x4.splat(v[2].part)
+    let k = std.simd.f32x4.splat(v[3].part)
+    let a = press_cube(t, base, m, y, k)
+    if v[0].part == 0.0 { return a }
+    mix(a, press_cube(t, base + 19652, m, y, k), std.simd.f32x4.splat(v[0].part))
+}

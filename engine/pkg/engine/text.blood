@@ -11,6 +11,8 @@ struct Font {
     spare: Option<font.Face> = .None,
     /// Not embedded, but `face` is the font itself: CIDs are its glyphs.
     by_glyph: bool = false,
+    /// A composite font made of a simple one, which no standard allows: its codes are characters and its own widths count.
+    loose: bool = false,
     bold: bool = false,
     slant: bool = false,
     /// Simple fonts: glyph and width (ems) per code.
@@ -274,6 +276,8 @@ fn load_composite(mut d: cos.Doc, o: cos.Obj, name: str, mut f: Font) needs { st
     }
     let desc = d.get(c, "FontDescriptor")
     f.face = embedded(mut d, desc)
+    let sub = d.get(c, "Subtype")
+    f.loose = d.name(sub) == "Type1" || d.name(sub) == "TrueType"
     let cg = d.get(c, "CIDToGIDMap")
     if cg is .Stream(_) { let s = read(mut d, cg, 1_048_576); f.cid_gid = std.mem.take(mut s.data) }
     if f.face is .None {
@@ -284,8 +288,9 @@ fn load_composite(mut d: cos.Doc, o: cos.Obj, name: str, mut f: Font) needs { st
         // Identity here says that the codes are the characters.
         else if tu is .Name(_) { f.unicode = font.CMap.named(d.name(tu)) }
         let known = f.ordering == "Japan1" || f.ordering == "GB1" || f.ordering == "CNS1" || f.ordering == "Korea1" || f.ordering == "KR"
+        if f.loose && d.get(c, "DW") is .Null { f.default_width = -1.0 }
         if known { f.face = system_face(font.system_cjk(f.ordering, name, flags)) }
-        else {
+        else if !f.loose {
             // Identity: the CIDs are glyph numbers of the very font it names.
             f.face = system_face(font.system_identity(name, flags))
             f.by_glyph = f.face is .Some(_)
@@ -316,17 +321,20 @@ fn Font.cid_glyph(f: Font, code: u32, cid: u32) -> (u32, f64, f64) {
     if f.substitute && !f.by_glyph {
         let u: Option<u32> = font.cid_to_unicode(f.ordering, cid)
         if u is .None { u = f.said(code) }
+        if u is .None && f.loose && code < 256 { u = .Some(code) }
         if u is .None { u = font.windows_cid_to_unicode(cid) }
-        let .Some(x) = u else { return (MISSING, w, 1.0) }
+        let .Some(x) = u else { return (MISSING, std.f64.max(w, 0.0), 1.0) }
         let g = face.gid_by_unicode(x) ?? 0
         let a = if g != 0 { face.advance(g) ?? 0.0 } else { 0.0 }
         if g == 0 {
-            let .Some(other) = f.spare else { return (MISSING, w, 1.0) }
+            let .Some(other) = f.spare else { return (MISSING, std.f64.max(w, 0.0), 1.0) }
             let h = other.gid_by_unicode(x) ?? 0
-            if h == 0 { return (MISSING, w, 1.0) }
+            if h == 0 { return (MISSING, std.f64.max(w, 0.0), 1.0) }
             a = other.advance(h) ?? 0.0
             g = h | SPARE
         }
+        // Nobody says how wide it is: as wide as the letter.
+        if w < 0.0 { w = a }
         // Down a column the width moves nothing, so there is nothing to squeeze; dashes and brackets stand up. Latin letters
         // stay as they are.
         if f.vertical && x >= 0x300 { return (if (g & SPARE) == 0 { face.gid_vertical(g) } else { g }, w, 1.0) }

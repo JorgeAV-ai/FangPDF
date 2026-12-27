@@ -18,6 +18,8 @@ pub struct File {
     pub columns: u64,
     pub maps: Vec<Mapping>,
     pub channels: Vec<Channel>,
+    /// Width and height that the image header states; zeros when it is not there.
+    pub stated: [u64; 2] = [0, 0],
 }
 
 @inline
@@ -43,6 +45,7 @@ priv fn box_at(d: [u8], at: u64, end: u64) -> Option<BoxAt> {
 }
 
 const JP2H: u64 = 0x6a703268
+const IHDR: u64 = 0x69686472
 const JP2C: u64 = 0x6a703263
 const COLR: u64 = 0x636f6c72
 const PCLR: u64 = 0x70636c72
@@ -79,7 +82,8 @@ priv fn read_header_boxes(d: [u8], outer: BoxAt, mut f: File) {
             coloured = true
             if s[0] == 1 && s.len() >= 7 { read_space(be(s, 3, 4), mut f) }
             else if s.len() >= 23 { f.space = icc_space(be(s, 19, 4)) }
-        } else if b.kind == PCLR { read_palette(s, mut f) }
+        } else if b.kind == IHDR && s.len() >= 8 { f.stated = [be(s, 4, 4), be(s, 0, 4)] }
+        else if b.kind == PCLR { read_palette(s, mut f) }
         else if b.kind == CMAP {
             f.maps.clear()
             for i in 0..s.len() / 4 { f.maps.push(Mapping { comp: be(s, i * 4, 2), palette: s[i * 4 + 2] == 1, column: s[i * 4 + 3].to_u64() }) }

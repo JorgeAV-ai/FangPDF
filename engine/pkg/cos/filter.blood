@@ -5,7 +5,7 @@ namespace cos
 pub enum Codec { None, Dct { transform: i64 }, Jpx, Jbig2 { globals: Vec<u8> }, Fax(codec.Fax) }
 pub struct Decoded { pub data: Vec<u8>, pub codec: Codec, pub complete: bool }
 
-@derive(Copy, Eq) priv enum Kind { Flate, Lzw, A85, Hex, Rle, Crypt, Dct, Jpx, Jbig2, Fax, Unknown }
+@derive(Copy, Eq) priv enum Kind { Flate, Lzw, Brotli, A85, Hex, Rle, Crypt, Dct, Jpx, Jbig2, Fax, Unknown }
 @derive(Copy) priv struct Filter { kind: Kind, parms: Obj }
 /// Filters past this in one stream are not run.
 priv const MAX_FILTERS: u64 = 64
@@ -92,7 +92,7 @@ priv fn chain(mut d: Doc, move src: Source, fs: Vec<Filter>, max_out: u64) -> De
         let good = if in_file { run_one(f.kind, d.data[range.0..range.0 + range.1], early, limit, mut out) } else { run_one(f.kind, cur, early, limit, mut out) }
         in_file = false
         if !good { ok = false }
-        if (f.kind is .Flate | .Lzw) && !undo_predictor(mut out, p) { ok = false }
+        if (f.kind is .Flate | .Lzw | .Brotli) && !undo_predictor(mut out, p) { ok = false }
         cur = move out
     }
     if in_file {
@@ -109,6 +109,7 @@ priv fn run_one(k: Kind, input: [u8], early: bool, limit: u64, mut out: Vec<u8>)
     match k {
         .Flate => codec.inflate(input, limit, mut out)
         .Lzw => codec.lzw(input, early, limit, mut out)
+        .Brotli => codec.brotli(input, limit, mut out)
         .A85 => codec.ascii85(input, limit, mut out)
         .Hex => codec.ascii_hex(input, limit, mut out)
         _ => codec.run_length(input, limit, mut out)
@@ -154,6 +155,7 @@ priv fn kind_of(name: str) -> Kind {
     match name {
         "FlateDecode" | "Fl" => .Flate
         "LZWDecode" | "LZW" => .Lzw
+        "BrotliDecode" | "Br" => .Brotli
         "ASCII85Decode" | "A85" => .A85
         "ASCIIHexDecode" | "AHx" => .Hex
         "RunLengthDecode" | "RL" => .Rle

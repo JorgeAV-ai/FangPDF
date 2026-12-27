@@ -10,6 +10,8 @@ pub enum IccModel {
     Matrix(IccMatrix)
     /// `curve` gives relative luminance.
     Gray { curve: Vec<f32> }
+    /// The table of [[press_table]].
+    Press(Vec<u8>)
 }
 /// `r`, `g` and `b` are the transfer curves on `CURVE` + 1 points; `m` takes linear values to linear sRGB, row by row.
 pub struct IccMatrix { r: Vec<f32>, g: Vec<f32>, b: Vec<f32>, m: [f64; 9] }

@@ -88,6 +88,7 @@ fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, t0: u64, pla
         c.settle_by = t0 + MAX_DRAW_NS - 5_000_000_000
         if all.is_empty() { c.run(mut d, p.resources, src, s, 0) } else {
             let f = Frame.new(s)
+            let _ = c.take_defaults(mut d, p.resources)
             c.play_all(mut d, p.resources, [], mut f, move all, 0)
         }
     }
@@ -199,6 +200,8 @@ fn annotations(mut c: Ctx, mut d: cos.Doc, page: cos.Obj, turn: i64, s: State) n
         if !(oc is .Null) && !d.oc_visible(oc) { continue }
         let ap = d.get(a, "AP")
         let f = d.get(ap, "N")
+        // One with only the appearances for a pointer over it or pressed says nothing about how it looks here.
+        if f is .Null { ap = .Null }
         if f is .Dict(_) {
             let on = d.get(a, "AS")
             let n = d.name(on)

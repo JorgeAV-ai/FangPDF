@@ -46,6 +46,9 @@ pub fn decode(data: [u8], max_pixels: u64) -> Image fails { Error } {
 pub fn decode_with(data: [u8], options: Options) -> Image needs { std.tasks.Tasks } fails { Error } {
     let file = read_boxes(data)?
     let st = read_stream(data[file.from..file.to], options.reduce)?
+    // Neither size is what the file states and most of the picture is missing: the header is damaged, and what comes out is not it.
+    let (w, h) = (st.x1 - st.x0, st.y1 - st.y0)
+    if file.stated[0] != 0 && file.stated[0] != w && file.stated[1] != h && st.tiles.len() * 2 < st.across * st.down { fail .Malformed }
     // Many components only make sense for small images, and what is left out still has to be laid out.
     if st.comps.len() > MAX_COMPONENTS { fail .Unsupported }
     let pixels = st.out_w() * st.out_h()

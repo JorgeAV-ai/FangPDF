@@ -133,6 +133,7 @@ fn Peel.rgb(q: Peel) -> [f32; 3] { if q.space == 1 { color.Space.Rgb.rgb(q.color
 fn Ctx.peel_run(mut c: Ctx, mut f: Frame, t: Tape, r: PeelRun, tape: u32) -> bool {
     let s = f.s
     let m = s.ctm
+    if c.device != [0u32, 1, 2] { return false }
     if r.n < CHAIN_MIN || c.hidden > 0 || c.locked || !f.path.is_empty() || f.pending != 0 || s.fill_alpha < 1.0 || !(s.blend is .Normal) || s.smask != NONE || c.items.len() >= MAX_ITEMS { return false }
     if !((m.b == 0.0 && m.c == 0.0) || (m.a == 0.0 && m.d == 0.0)) || s.clip_box.is_empty() { return false }
     // Every rectangle has to cover all that shows.

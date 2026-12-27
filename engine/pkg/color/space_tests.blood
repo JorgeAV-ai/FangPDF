@@ -141,3 +141,67 @@ test "ICC: sRGB-like profiles are device RGB, wide ones are converted, gray and 
     }
     assert whole.len() > 200
 }
+
+/// A CMYK profile of 8 bits and two levels per ink, whose L* is 100 less the ink, and down to `dark` percent of it.
+priv fn press_profile(dark: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.filled(128, 0)
+    v.put_u32_be(16, SIG_CMYK)
+    v.put_u32_be(20, SIG_LAB)
+    v.put_u32_be(36, 0x61637370)
+    put32(mut v, 2)
+    let size: u64 = 48 + 4 * 256 + 16 * 3 + 3 * 256
+    for i in 0..2u64 { put32(mut v, if i == 0 { 0x41324231 } else { 0x42324130 }); put32(mut v, (156 + i * size).to_u32()); put32(mut v, 48 + 7 * 256 + 48) }
+    for i in 0..2u64 {
+        let ins: u64 = if i == 0 { 4 } else { 3 }
+        let outs: u64 = 7 - ins
+        put32(mut v, 0x6d667431)
+        put32(mut v, 0)
+        for b in [ins, outs, 2, 0] { v.push(b.to_u8()) }
+        for _ in 0..9 { put32(mut v, 0) }
+        for _ in 0..ins { for k in 0..256u64 { v.push(k.to_u8()) } }
+        for k in 0..(1u64 << ins) {
+            if i == 0 { v.push(if k == 0 { 255 } else { (dark * 255 / 100).to_u8() }); v.push(128); v.push(128) }
+            // Black is all four inks.
+            else { for _ in 0..4 { v.push(if k < 4 { 255 } else { 0 }) } }
+        }
+        for _ in 0..outs { for k in 0..256u64 { v.push(k.to_u8()) } }
+    }
+    v
+}
+test "ICC: profiles of four inks go through their table, and their black is black" {
+    let t = press_table(press_profile(20))
+    let s = press_space(Box.new(Space.Cmyk), t.clone())
+    assert near(s.rgb([0.0, 0.0, 0.0, 0.0]), 255.0, 255.0, 255.0, 1.0)
+    assert near(s.rgb([0.0, 0.0, 0.0, 1.0]), 0.0, 0.0, 0.0, 1.0)
+    // L* 60, less the black.
+    let half = s.rgb([0.0, 0.0, 0.5, 0.0])
+    assert near(half, 137.0, 137.0, 137.0, 4.0)
+    // One by one, and in bulk with the table as it is and unpacked.
+    let r = std.rand.seeded(4)
+    let src: Vec<u8> = []
+    for _ in 0..PRESS_MANY * 4 { src.push(r.below(256).to_u8()) }
+    let few: Vec<u8> = []
+    let many: Vec<u8> = []
+    s.rgb8(src.view_of()[0..4000], 1000, mut few)
+    s.rgb8(src, PRESS_MANY, mut many)
+    let far: i32 = 0
+    for i in 0..1000u64 {
+        let c = s.rgb([src[4 * i].to_f64() / 255.0, src[4 * i + 1].to_f64() / 255.0, src[4 * i + 2].to_f64() / 255.0, src[4 * i + 3].to_f64() / 255.0])
+        for k in 0..3u64 {
+            far = std.num.max(far, (many[3 * i + k].to_i32() - level(c[k]).to_i32()).abs())
+            far = std.num.max(far, (few[3 * i + k].to_i32() - level(c[k]).to_i32()).abs())
+        }
+    }
+    assert far <= 1
+    // Damage: truncated anywhere, and noise.
+    let whole = press_profile(10)
+    let n: u64 = 0
+    while n < whole.len() { let _ = press_table(whole.view_of()[0..n]); n += 97 }
+    for _ in 0..40 {
+        let bad = whole.clone()
+        for _ in 0..6 { bad[128 + r.below(80)] = r.below(256).to_u8() }
+        let q = press_space(Box.new(Space.Cmyk), press_table(bad))
+        let _ = q.rgb([0.3, 0.6, 0.9, 0.1])
+    }
+    assert press_space(Box.new(Space.Cmyk), []).rgb([0.0, 0.0, 0.0, 0.0])[0] == 1.0
+}

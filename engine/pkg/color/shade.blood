@@ -108,7 +108,7 @@ pub fn Mesh.parameter_range(m: Mesh) -> (f64, f64) {
 
 /// Colors for every pixel center of `box`: `out` becomes 4 floats per pixel (r, g, b, a premultiplied, a = 0 where nothing is painted).
 /// `inv` maps device pixels to shading space and `fwd` is its inverse. Called at once by many workers on different bands.
-/// With a background, every pixel the geometry leaves out gets it. /BBox clips the geometry, not the background.
+/// With a background, every pixel the geometry leaves out gets it. /BBox clips both, as everybody does.
 pub fn Shading.paint(s: Shading, inv: geo.Mat, fwd: geo.Mat, box: geo.IRect, mut out: Vec<f32>) {
     if box.is_empty() { out.clear(); return }
     let w = box.w().to_u64()
@@ -122,7 +122,6 @@ pub fn Shading.paint(s: Shading, inv: geo.Mat, fwd: geo.Mat, box: geo.IRect, mut
     } else {
         s.paint_with(s.make_ramp(), .None, inv, fwd, box, mut out)
     }
-    if s.bbox is .Some(r) { clip(r, inv, box, mut out) }
     if s.background is .Some(c) {
         for i in 0..w * h {
             if out[4 * i + 3] == 0.0 {
@@ -133,6 +132,7 @@ pub fn Shading.paint(s: Shading, inv: geo.Mat, fwd: geo.Mat, box: geo.IRect, mut
             }
         }
     }
+    if s.bbox is .Some(r) { clip(r, inv, box, mut out) }
 }
 priv fn Shading.paint_ready(s: Shading, r: Ready, inv: geo.Mat, box: geo.IRect, mut out: [f32]) {
     if s.geometry is .Plane { .. } && !r.image.is_empty() && r.box.meet(box) == box { return r.copy_image(box, mut out) }
@@ -316,7 +316,9 @@ priv fn Shading.radial(s: Shading, inv: geo.Mat, box: geo.IRect, p: [f64; 6], t0
     if !(r0 >= 0.0 && p[5] >= 0.0) || (dx == 0.0 && dy == 0.0 && dr == 0.0) { return }
     let a = dx * dx + dy * dy - dr * dr
     // Circles that touch from inside make a parabola; rounding must not turn it into something else.
-    if std.f64.abs(a) <= 1.0e-12 * (dx * dx + dy * dy + dr * dr) { a = 0.0 }
+    // Files give six digits of each number: with less than that, the second circle through a point would be a giant one that
+    // only comes from the rounding, and its color would take over everything.
+    if std.f64.abs(a) <= 2.0e-6 * (dx * dx + dy * dy + dr * dr) { a = 0.0 }
     let i: u64 = 0
     for y in box.y0..box.y1 {
         for x in box.x0..box.x1 {

@@ -450,7 +450,7 @@ fn area_stream(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, g: SampleGrid, kind: u3
     let space: color.Space = .Gray
     if kind != 2 {
         let cs = image_key(mut d, o, "ColorSpace", "CS")
-        if !(cs is .Null) { let .Some(s) = load_space(mut d, res, cs, 0) else { return .None }; space = move s } else if kind == 0 { return .None }
+        if !(cs is .Null) { let .Some(s) = load_space(mut d, if kind == 1 { .Null } else { res }, cs, 0) else { return .None }; space = move s } else if kind == 0 { return .None }
     }
     if kind == 1 && !(space is .Gray) { return .None }
     let comps = space.comps().to_u64()
@@ -622,7 +622,7 @@ fn area_plane(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Dec
     if src is .None { if area_stream(mut d, res, o, g, kind) is .Some(v) { return .Some(move v) } }
     let q = match move src { .Some(x) => move x, .None => image_data(mut d, o) }
     let spare = std.num.min(block(w, dw), block(h, dh))
-    let .Some(s) = samples(mut d, res, o, move q, kind == 2, spare) else { return .None }
+    let .Some(s) = samples(mut d, if kind == 1 { .Null } else { res }, o, move q, kind == 2, spare) else { return .None }
     if keep.id != 0 { keep.spare = spare; keep.s = .Some(s.clone()) }
     area_memory(mut d, o, mut s, at, kind)
 }

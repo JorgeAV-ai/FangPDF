@@ -1,82 +1,51 @@
 {
  "engine": [
-  "f0c85a4c367ba7ca"
+  "6e1e12a48debb079"
  ],
  "documents": 2906,
  "not_tried": 0,
  "pages": 2935,
- "judged_for_both": 2797,
+ "judged_for_both": 2799,
  "fastpdf": {
   "ends": {
    "ok": 2906
   },
   "pages": {
-   "good": 2901,
+   "good": 2911,
    "unjudged": 19,
-   "blank": 10,
    "wrong": 5
   },
-  "good_of_judged_for_both": 2797,
-  "gcycles": 54,
-  "median_gcycles": 0.017,
-  "most_mb": 62
+  "good_of_judged_for_both": 2799,
+  "gcycles": 58,
+  "median_gcycles": 0.019,
+  "most_mb": 61
  },
  "pdfium": {
   "ends": {
    "ok": 2906
   },
   "pages": {
-   "good": 2797,
-   "unjudged": 138
+   "good": 2799,
+   "unjudged": 136
   },
-  "good_of_judged_for_both": 2797,
-  "gcycles": 1088,
-  "median_gcycles": 0.37,
-  "most_mb": 52
+  "good_of_judged_for_both": 2799,
+  "gcycles": 979,
+  "median_gcycles": 0.332,
+  "most_mb": 51
  },
  "maybe_incomplete": {},
  "failures": {
   "PDF_A-1b__6.9 Interactive Forms__veraPDF test suite 6-9-t01-fail-b": {
    "1": "wrong"
   },
-  "PDF_A-2b__6.2 Graphics__6.2.10 Transparency__veraPDF test suite 6-2-10-t06-fail-b": {
-   "1": "blank"
-  },
-  "PDF_A-2b__6.2 Graphics__6.2.10 Transparency__veraPDF test suite 6-2-10-t06-fail-f": {
-   "1": "blank"
-  },
-  "PDF_A-2b__6.2 Graphics__6.2.10 Transparency__veraPDF test suite 6-2-10-t06-fail-g": {
-   "1": "blank"
-  },
-  "PDF_A-2b__6.2 Graphics__6.2.10 Transparency__veraPDF test suite 6-2-10-t06-pass-a": {
-   "1": "blank"
-  },
   "PDF_A-2b__6.2 Graphics__6.2.11 Fonts__6.2.11.4 Embedding__6.2.11.4.1 General__veraPDF test suite 6-2-11-4-1-t01-fail-a": {
    "1": "wrong"
-  },
-  "PDF_A-2b__6.2 Graphics__6.2.4.3 Uncalibrated -Device colour spaces__veraPDF test suite 6-2-4-3-t01-fail-f": {
-   "1": "blank"
   },
   "PDF_A-2b__6.4 Interactive forms__6.4.1 General__veraPDF test suite 6-4-1-t02-fail-a": {
    "1": "wrong"
   },
   "PDF_A-4__6.2 Graphics__6.2.10 Fonts__6.2.10.4 Embedding__6.2.10.4.1 General__veraPDF test suite 6-2-10-4-1-t01-fail-a": {
    "1": "wrong"
-  },
-  "PDF_A-4__6.2 Graphics__6.2.4 Colour spaces__6.2.4.3 Uncalibrated -Device colour spaces__veraPDF test suite 6-2-4-3-t01-fail-f": {
-   "1": "blank"
-  },
-  "PDF_A-4__6.2 Graphics__6.2.9 Transparency__veraPDF test suite 6-2-9-t06-fail-b": {
-   "1": "blank"
-  },
-  "PDF_A-4__6.2 Graphics__6.2.9 Transparency__veraPDF test suite 6-2-9-t06-fail-f": {
-   "1": "blank"
-  },
-  "PDF_A-4__6.2 Graphics__6.2.9 Transparency__veraPDF test suite 6-2-9-t06-pass-a": {
-   "1": "blank"
-  },
-  "PDF_A-4__6.2 Graphics__6.2.9 Transparency__veraPDF test suite 6-2-9-t06-fail-g": {
-   "1": "blank"
   },
   "PDF_A-4__6.4 Interactive forms__6.4.1 General__veraPDF test suite 6-4-1-t02-fail-a": {
    "1": "wrong"

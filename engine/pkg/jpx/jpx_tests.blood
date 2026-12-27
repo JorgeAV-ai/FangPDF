@@ -94,3 +94,23 @@ test "channels nobody wants are left out and the others stay the same" {
         }
     } }
 }
+
+test "a picture that is mostly missing and not of the size its file states is damaged" {
+    let seen = false
+    for f in fixtures() {
+        let d = f.data.clone()
+        let h = f.data.view_of().find(0, d.len(), b"ihdr")
+        let c = f.data.view_of().find(0, d.len(), b"\xff\x4f\xff\x51")
+        if h >= d.len() || c >= d.len() { continue }
+        seen = true
+        // Another size in the image header alone matters to nobody.
+        d[h + 6] = 9
+        d[h + 10] = 9
+        assert (try decode(d, 100_000_000)) is .Ok(_)
+        // And now many more rows of tiles than there are.
+        d[c + 13] = 0x10
+        assert (try decode(d, 1 << 40)) is .Err(_)
+        break
+    }
+    assert seen
+}

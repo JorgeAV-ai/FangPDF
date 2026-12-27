@@ -89,11 +89,52 @@ fn load_func_as(mut d: cos.Doc, o: cos.Obj, inputs: u32, depth: u32, later: bool
     .None
 }
 
+/// CMYK profiles worked out for one document: the next ones are drawn as DeviceCMYK.
+const PRESSES: u64 = 32
+
+/// The table of a CMYK profile. Many files have a copy for each image, so it goes by what is in it.
+fn press_of(mut d: cos.Doc, o: cos.Obj) -> Vec<u8> needs { std.tasks.Tasks } {
+    let (from, len, _) = d.stream_raw(o)
+    let end = std.num.min(from + len, d.data.len())
+    if from >= end { return [] }
+    let raw = d.data[from..end]
+    let key: u64 = 14695981039346656037 ^ len
+    let i: u64 = 0
+    while i < raw.len() {
+        key = press_mix(key, raw[i].to_u64())
+        i += if i < 1024 || raw.len() - i < 1024 { 1u64 } else { std.num.max(1, std.num.min(raw.len() / 2048, raw.len() - i - 1023)) }
+    }
+    if d.worked.get_cloned(key) is .Some(v) { return v }
+    if d.worked.len() >= PRESSES { return [] }
+    let s = read(mut d, o, 67_108_864)
+    let t = color.press_table(s.data)
+    d.worked.insert(key, t.clone())
+    t
+}
+@overflow(wrap) fn press_mix(k: u64, v: u64) -> u64 { (k ^ v) * 1099511628211 }
+
+const DEFAULTS: [str; 3] = ["DefaultGray", "DefaultRGB", "DefaultCMYK"]
+/// The space that the resources put in the place of a device one, by its number of components (ISO 32000-1, 8.6.5.6).
+fn default_space(mut d: cos.Doc, res: cos.Obj, comps: u32) -> Option<color.Space> needs { std.tasks.Tasks } {
+    let list = d.get(res, "ColorSpace")
+    if list is .Null { return .None }
+    let e = d.get(list, DEFAULTS[if comps == 1 { 0u64 } else if comps == 3 { 1 } else { 2 }])
+    if !(e is .Arr(_)) { return .None }
+    // On its own: a device space inside it is just that.
+    let .Some(s) = load_space(mut d, .Null, e, 1) else { return .None }
+    if s.comps() != comps || s is .Pattern(_) || s is .Indexed { .. } { return .None }
+    .Some(s.clone())
+}
+
 pub fn load_space(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Option<color.Space> needs { std.tasks.Tasks } {
     if depth > 8 { return .None }
     let c = d.resolve(o)
     if c is .Name(_) {
         let n = d.name(c)
+        if depth == 0 {
+            let k: u32 = if n == "DeviceGray" || n == "G" { 1 } else if n == "DeviceRGB" || n == "RGB" { 3 } else if n == "DeviceCMYK" || n == "CMYK" { 4 } else { 0 }
+            if k != 0 { if default_space(mut d, res, k) is .Some(s) { return .Some(s.clone()) } }
+        }
         if n == "DeviceGray" || n == "G" || n == "CalGray" { return .Some(.Gray) }
         if n == "DeviceRGB" || n == "RGB" || n == "CalRGB" { return .Some(.Rgb) }
         if n == "DeviceCMYK" || n == "CMYK" || n == "CalCMYK" { return .Some(.Cmyk) }
@@ -127,8 +168,8 @@ pub fn load_space(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Optio
         if !(a is .Null) {
             if load_space(mut d, res, a, depth + 1) is .Some(s) { if k == 0 || s.comps().to_i64() == k { if !(s is .Pattern(_)) { alt = s.clone() } } }
         }
-        // Only gray and RGB profiles say how to draw: one of CMYK is often big, and used by thousands of images.
         let own = alt.comps()
+        if own == 4 { return .Some(color.press_space(Box.new(move alt), press_of(mut d, one))) }
         if own != 1 && own != 3 { return .Some(color.icc_space(Box.new(move alt), [])) }
         let s = read(mut d, one, 67_108_864)
         return .Some(color.icc_space(Box.new(move alt), s.data))

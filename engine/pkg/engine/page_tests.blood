@@ -357,3 +357,80 @@ test "many colors over one row of pixels add up like one by one" {
         assert at(c, 50, 49) == [0u8, 0, 255]
     }
 }
+
+test "a composite font made of a simple one writes characters, as wide as they are" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let cmap = "1 begincodespacerange <00> <FF> endcodespacerange 1 begincidrange <00> <FF> 0 endcidrange"
+        let more = "10 0 obj<</Type/Font/Subtype/Type0/BaseFont/Helvetica/Encoding 11 0 R/DescendantFonts[12 0 R]>>endobj\n11 0 obj<</Type/CMap/Length ${cmap.len()}>>stream\n$cmap\nendstream endobj\n12 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n13 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n"
+        let a = shot("", "/Font<</F 10 0 R>>", "BT /F 30 Tf 5 40 Td (Hilo) Tj ET", more)
+        let b = shot("", "/Font<</F 13 0 R>>", "BT /F 30 Tf 5 40 Td (Hilo) Tj ET", more)
+        let far: u64 = 0
+        for i in 0..a.len() { if std.num.max(a[i], b[i]) - std.num.min(a[i], b[i]) > 60 { far += 1 } }
+        assert dark(a, 0, 0, 100, 100) > 100 && far < 60
+    }
+}
+
+test "the box of a shading bounds its background too" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let v = shot("", "/Pattern<</P<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Background[0 0 1]/BBox[0 0 50 100]/Coords[0 0 20 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>>>>>>>", "/Pattern cs /P scn 0 0 100 100 re f", "")
+        assert at(v, 10, 50) == [255u8, 0, 0]
+        assert at(v, 40, 50) == [0u8, 0, 255]
+        assert at(v, 75, 50) == [255u8, 255, 255]
+    }
+}
+
+test "the height of a JPEG is put where its frame says it" {
+    let v = b"\xff\xd8\xff\xe0\x00\x04\xff\xc0\xff\xc2\x00\x0b\x08\xff\xff\x00\x10\x01\x01\x11\x00\x00".to_vec()
+    assert lower(mut v, 0x318) && v[13] == 3 && v[14] == 0x18 && v[7] == 0xc0
+    let w = b"\xff\xd8\xff\xe0\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00".to_vec()
+    assert !lower(mut w, 5)
+}
+
+test "Brotli streams, with their predictor" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // Two rows of four pixels: blue ones, and the same with red added to each.
+        let data = "1f1900f8a70104020ad609a70401633a>"
+        let im = "10 0 obj<</Type/XObject/Subtype/Image/Width 4/Height 2/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter[/ASCIIHexDecode/BrotliDecode]/DecodeParms[null<</Predictor 15/Columns 4/Colors 3>>]/Length ${data.len()}>>stream\n$data\nendstream endobj\n"
+        let v = shot("", "/XObject<</I 10 0 R>>", "100 0 0 100 0 0 cm /I Do", im)
+        assert at(v, 12, 12) == [0u8, 0, 1] && at(v, 90, 12) == [0u8, 0, 1]
+        assert at(v, 12, 90) == [5u8, 0, 1] && at(v, 90, 90) == [5u8, 0, 1]
+    }
+}
+
+test "a picture written in the page may end right before EI" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        for gap in ["", " ", "\n"] {
+            let v = shot("", "", "q 50 0 0 100 0 0 cm BI /W 2 /H 2 /BPC 8 /CS /G ID EI a${gap}EI Q 1 0 0 rg 50 0 50 100 re f", "")
+            assert at(v, 75, 50) == [255u8, 0, 0]
+            assert at(v, 10, 10)[0] < 90
+        }
+    }
+}
+
+test "strips of a picture, each under a clip of its own size, let nothing through" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let im = "10 0 obj<</Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/ASCIIHexDecode/Length 5>>stream\n0000>\nendstream endobj\n"
+        let c = ""
+        for k in 0..150u64 {
+            let y = 200 + k * 33
+            let p = "${y / 100}.${if y % 100 < 10 { "0" } else { "" }}${y % 100}"
+            if k % 3 != 0 { c.push("q 20 $p 50 .33 re W n q 50 ${if k < 75 { "0" } else { "-.0000095" }} 0 .33 20 $p cm /I Do Q Q ") } else { c.push("q 50 0 0 .33 20 $p cm /I Do Q ") }
+        }
+        let v = shot("", "/XObject<</I 10 0 R>>", c, im)
+        for y in 55..90u64 { assert at(v, 45, y)[0] < 4 }
+        // A clip that takes away part of the picture still does.
+        let w = shot("", "/XObject<</I 10 0 R>>", "q 20 20 30.5 50 re W n q 60 0 0 50 20 20 cm /I Do Q Q", im)
+        assert at(w, 49, 50) == [0u8, 0, 0] && at(w, 50, 50)[0] > 100 && at(w, 50, 50)[0] < 150 && at(w, 52, 50) == [255u8, 255, 255]
+    }
+}
+
+test "default color spaces take the place of the device ones, and not in soft masks" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let more = "/ColorSpace<</DefaultGray[/Separation/Ink/DeviceRGB 10 0 R]/DefaultRGB[/DeviceN[/A/B/C]/DeviceRGB 11 0 R]>>/XObject<</I 12 0 R>>"
+        let objs = "10 0 obj<</FunctionType 2/Domain[0 1]/C0[0 0 1]/C1[1 1 0]/N 1>>endobj\n11 0 obj<</FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1 0 1 0 1]/Length 14>>stream\n{pop exch 0.5}\nendstream endobj\n12 0 obj<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/SMask 13 0 R/Filter/ASCIIHexDecode/Length 7>>stream\nFF0000>\nendstream endobj\n13 0 obj<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/ASCIIHexDecode/Length 3>>stream\nFF>\nendstream endobj\n"
+        let v = shot("", more, "0 g 0 80 20 20 re f 1 0 0 rg 20 80 20 20 re f 1 0 0 rg /DeviceGray cs 40 80 20 20 re f /DeviceRGB cs 60 80 20 20 re f q 20 0 0 20 80 80 cm /I Do Q", objs)
+        assert at(v, 10, 10) == [0u8, 0, 255] && at(v, 50, 10) == [0u8, 0, 255]
+        assert at(v, 30, 10) == [0u8, 255, 128] && at(v, 70, 10) == [0u8, 0, 128]
+        assert at(v, 90, 10) == [0u8, 255, 128]
+    }
+}

@@ -152,6 +152,8 @@ fn unpenned(t: Tape, s: [u8]) -> bool {
 /// drawn the ordinary way.
 fn Ctx.flood(mut c: Ctx, mut d: cos.Doc, p: cos.Page, s: State) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
     if std.tasks.Tasks.width() < 2 { return false }
+    let _ = c.take_defaults(mut d, p.resources)
+    if c.device != [0u32, 1, 2] { return false }
     let list = flood_ranges(mut d, p.obj)
     if list.is_empty() { return false }
     let top = Known { ctm: s.ctm, fill_ok: true, line_ok: true, fill_space: 0, line_space: 0, round: s.cap is .Round, set: S_ALL }
