@@ -54,7 +54,7 @@ test "axial: colors, extensions and background" {
 test "a ramp keeps the steps of a stitched function" {
     let flat: Vec<Func> = []
     for i in 0..3 { flat.push(Func.Expo { domain: [0.0, 1.0], range: [], c0: [i.to_f64() / 2.0], c1: [i.to_f64() / 2.0], n: 1.0 }) }
-    let f = Func.Stitch { domain: [0.0, 1.0], range: [], funcs: flat, bounds: [0.33333, 0.7001], encode: [0.0, 1.0, 0.0, 1.0, 0.0, 1.0] }
+    let f = Func.Stitch { domain: [0.0, 1.0], range: [], funcs: flat, which: [0, 1, 2], bounds: [0.33333, 0.7001], encode: [0.0, 1.0, 0.0, 1.0, 0.0, 1.0] }
     let r = Ramp.new(f, .Gray, 0.0, 1.0)
     let good = true
     for i in 0..20001u64 {
@@ -347,5 +347,20 @@ test "strips of patches cut differently leave no holes between them" {
         let holes: u64 = 0
         for y in 0..486i32 { for x in 0..583i32 { if px(v, 583, x, y)[3] != 1.0 { holes += 1 } } }
         assert holes == 0
+    }
+}
+test "a ramp of steps inside steps, too many to look at one by one, is exact" {
+    // Four levels of 32 pieces, each the next level: a million steps.
+    let f = Func.Expo { domain: [0.0, 1.0], range: [], c0: [0.0], c1: [1.0], n: 1.0 }
+    for _ in 0..4 {
+        let bounds = [i.to_f64() / 32.0 for i in 1..32]
+        let encode: Vec<f64> = []
+        for _ in 0..32 { encode.push(0.0); encode.push(1.0) }
+        f = Func.Stitch { domain: [0.0, 1.0], range: [], funcs: [f.clone()], which: Vec.filled(32, 0u32), bounds: bounds, encode: encode }
+    }
+    let r = Ramp.new(f, .Gray, 0.0, 1.0)
+    for i in 0..997u64 {
+        let t = i.to_f64() / 997.0
+        assert (r.color(f, .Gray, t)[0].to_f64() - at(f, [t])[0]).abs() < 1.0e-6
     }
 }

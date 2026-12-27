@@ -67,8 +67,8 @@ test "crowds paint the same with equal edges put together" {
             let e = flatten(fans_again(turn), geo.Mat.identity(), 0.05)
             assert !e.bins.is_empty()
             let far = banded(e, rule, 32, 32, 16)
-            e.merged = merged_of(e)
-            assert !e.merged.bins.is_empty()
+            e.heaps = [Heaps { merged: merged_of(e) }]
+            assert !e.heaps[0].merged.bins.is_empty()
             assert most_apart(banded(e, rule, 32, 32, 16), far) <= 1
             // And bands of other heights see the same.
             assert most_apart(banded(e, rule, 32, 32, 7), banded(e, rule, 32, 32, 32)) <= 1

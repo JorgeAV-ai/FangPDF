@@ -151,6 +151,17 @@ fn dye(mut v: Vec<f32>, t: [f32; 3]) {
     while i + 3 < v.len() { v[i] *= t[0]; v[i + 1] *= t[1]; v[i + 2] *= t[2]; i += 4 }
 }
 
+/// Does the texture, there, cover all of `b`?
+fn SameUse.holds(u: SameUse, t: Texture, b: geo.IRect) -> bool {
+    b.x0 >= u.x && b.y0 >= u.y && b.x1 <= u.x + t.w.to_i32() && b.y1 <= u.y + t.h.to_i32() && t.px.len() >= t.w.to_u64() * t.h.to_u64() * 4
+}
+fn same_rows(t: Texture, u: SameUse, b: geo.IRect, mut out: Vec<f32>) {
+    out.clear()
+    if !u.holds(t, b) { return }
+    let w = b.w().to_u64() * 4
+    for y in b.y0..b.y1 { let from = ((y - u.y).to_u64() * t.w.to_u64() + (b.x0 - u.x).to_u64()) * 4; for i in 0..w { out.push(t.px[from + i]) } }
+}
+
 /// Composites the coverage in `m` (already clipped) with the item's paint.
 fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, mut rows: Vec<f32>, mut wk: Worker) {
     let slow = careful(layer)
@@ -161,6 +172,19 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
         for y in b.y0..b.y1 { let at = row_at(layer.box, b.x0, y) * 4; book.strips[it.shape.to_u64()].over(b.x0, y, mut layer.px.items.slice_mut(at, at + w * 4)) }
         return
     }
+    if it.source != NONE && !slow && !layer.joint && layer.alone.is_empty() && (it.op is .Image) {
+        if book.sources[it.source.to_u64()] is .Same(u) {
+            let .Texture(t) = book.sources[u.texture.to_u64()] else { return }
+            if !u.holds(t, b) { return }
+            for y in b.y0..b.y1 {
+                let r = (y - b.y0).to_u64() * w
+                let at = row_at(layer.box, b.x0, y) * 4
+                let from = ((y - u.y).to_u64() * t.w.to_u64() + (b.x0 - u.x).to_u64()) * 4
+                row_source(mut layer.px.items.slice_mut(at, at + w * 4), t.px.view_of()[from..from + w * 4], m.data.view_of()[r..r + w], it.alpha, it.blend)
+            }
+            return
+        }
+    }
     if it.op is .Chain { chain_rows(book.chains[it.shape.to_u64()], b, mut rows) } else if it.op is .Strips { strips_rows(book.strips[it.shape.to_u64()], b, mut rows) } else if it.source != NONE {
         match book.sources[it.source.to_u64()] {
             .Texture(t) => sample(t, t.inv, t.taps, t.bilinear, b, mut rows),
@@ -168,6 +192,7 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
             .Cell(u) => if book.sources[u.texture.to_u64()] is .Texture(t) { sample_cell(t, u.inv, u.tint, m, mut rows) } else { rows.clear() },
             .Still(u) => if book.sources[u.texture.to_u64()] is .Texture(t) { sample_still(t, u.inv, m, mut rows) } else { rows.clear() },
             .Quad(u) => if book.sources[u.texture.to_u64()] is .Texture(t) { sample_quad(t, u.inv, m, mut rows) } else { rows.clear() },
+            .Same(u) => if book.sources[u.texture.to_u64()] is .Texture(t) { same_rows(t, u, b, mut rows) } else { rows.clear() },
             .Fine(u) => paint_fine(book, u, b, mut rows, mut wk),
             .Film(g, tint) => film_rows(g, if tint { .Some(it.rgb) } else { .None }, b, mut rows),
             .Web(v) => web_rows(v, it.rgb, b, mut rows),

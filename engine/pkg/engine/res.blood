@@ -10,6 +10,7 @@ fn read(mut d: cos.Doc, o: cos.Obj, most: u64) -> cos.Decoded needs { std.tasks.
 }
 
 fn numbers(mut d: cos.Doc, dict: cos.Obj, key: str) -> Vec<f64> { let o = d.get(dict, key); d.nums(o) }
+fn box_of_dict(mut d: cos.Doc, dict: cos.Obj) -> Vec<f64> { let o = d.get(dict, "BBox"); d.first_nums(o, 4) }
 fn number_of(mut d: cos.Doc, dict: cos.Obj, key: str, other: f64) -> f64 { let o = d.get(dict, key); d.num(o) ?? other }
 fn int_of(mut d: cos.Doc, dict: cos.Obj, key: str, other: i64) -> i64 { whole(number_of(mut d, dict, key, other.to_f64())) }
 /// An integer that sums and small products cannot overflow.
@@ -57,16 +58,24 @@ fn load_func_as(mut d: cos.Doc, o: cos.Obj, inputs: u32, depth: u32, later: bool
     if kind == 3 {
         let list = d.get(f, "Functions")
         let v: Vec<color.Func> = []
+        // An object used by many pieces is read once.
+        let which: Vec<u32> = []
+        let known: Map<u32, u32> = Map.new()
         for i in 0..std.num.min(d.arr_len(list), 4096) {
-            let e = d.at(list, i)
+            let e = d.at_raw(list, i)
+            if e is .Ref { num, .. } {
+                if known.get_cloned(num) is .Some(k) { which.push(k); continue }
+                known.insert(num, v.len().to_u32())
+            }
             let .Some(g) = load_func(mut d, e, inputs, depth + 1) else { return .None }
+            which.push(v.len().to_u32())
             v.push(move g)
         }
         let bounds = numbers(mut d, f, "Bounds")
         let encode = numbers(mut d, f, "Encode")
-        if v.is_empty() || bounds.len() + 1 < v.len() { return .None }
-        while encode.len() < v.len() * 2 { encode.push(0.0); encode.push(1.0) }
-        return .Some(.Stitch { domain: move domain, range: move range, funcs: move v, bounds: move bounds, encode: move encode })
+        if v.is_empty() || bounds.len() + 1 < which.len() { return .None }
+        while encode.len() < which.len() * 2 { encode.push(0.0); encode.push(1.0) }
+        return .Some(.Stitch { domain: move domain, range: move range, funcs: move v, which: move which, bounds: move bounds, encode: move encode })
     }
     if kind == 4 {
         let s = read(mut d, f, MAX_STREAM)
@@ -181,7 +190,7 @@ pub fn load_shading(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, tol: f64) -> Optio
     // Axial, radial and mesh shadings have one parameter; a function with any other number of inputs paints nothing.
     if kind != 1 && inputs_of(func) > 1 { return .None }
     let bg = numbers(mut d, s, "Background")
-    let bb = numbers(mut d, s, "BBox")
+    let bb = box_of_dict(mut d, s)
     let ext = d.get(s, "Extend")
     let e0 = d.at(ext, 0) is .Bool(true)
     let e1 = d.at(ext, 1) is .Bool(true)
@@ -218,7 +227,8 @@ pub fn rect_of(v: [f64]) -> geo.Rect {
     geo.Rect { x0: std.f64.min(v[0], v[2]), y0: std.f64.min(v[1], v[3]), x1: std.f64.max(v[0], v[2]), y1: std.f64.max(v[1], v[3]) }
 }
 pub fn matrix_of(mut d: cos.Doc, dict: cos.Obj, key: str) -> geo.Mat {
-    let v = numbers(mut d, dict, key)
+    let o = d.get(dict, key)
+    let v = d.first_nums(o, 6)
     if v.len() < 6 { return geo.Mat.identity() }
     geo.Mat { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
 }

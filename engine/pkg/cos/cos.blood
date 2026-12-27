@@ -127,11 +127,14 @@ pub fn Doc.num(mut d: Doc, o: Obj) -> Option<f64> {
     }
 }
 /// Every number of an array.
-pub fn Doc.nums(mut d: Doc, a: Obj) -> Vec<f64> {
+pub fn Doc.nums(mut d: Doc, a: Obj) -> Vec<f64> { d.first_nums(a, std.u64.MAX) }
+/// The first `most` of them: a box has four, however long its array is.
+pub fn Doc.first_nums(mut d: Doc, a: Obj, most: u64) -> Vec<f64> {
     let v = d.resolve(a)
     let n = d.arr_len(v)
-    let out: Vec<f64> = Vec.with_capacity(n)
+    let out: Vec<f64> = Vec.with_capacity(std.num.min(n, most))
     for i in 0..n {
+        if out.len() == most { break }
         let x = d.at_raw(v, i)
         if d.num(x) is .Some(f) { out.push(f) }
     }

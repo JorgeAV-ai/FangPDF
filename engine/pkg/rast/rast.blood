@@ -57,13 +57,19 @@ pub struct Edges {
     pub rect: bool = false
     /// Where each bin of the sorted edges starts, and what it covers. Empty: not sorted.
     pub bins: Vec<Bin> = []
+    /// For huge paths only, one at most: most pages have thousands of small ones, and an empty list takes little room.
+    pub heaps: Vec<Heaps> = []
+}
+pub struct Heaps {
     /// The same path with equal edges put together, for tiles that many edges cross. Empty: too few are equal.
     pub merged: Merged = Merged {}
     /// The path as triangles and a few edges, when it is a heap of those: then `lines` is empty.
     pub shards: Shards = Shards {}
 }
+/// Has it been turned into triangles?
+@inline pub fn Edges.sharded(e: Edges) -> bool { !e.heaps.is_empty() && !e.heaps[0].shards.is_empty() }
 pub fn Edges.new() -> Edges { Edges { lines: [], box: geo.IRect {} } }
-@inline pub fn Edges.is_empty(e: Edges) -> bool { (e.lines.is_empty() && e.shards.is_empty()) || e.box.is_empty() }
+@inline pub fn Edges.is_empty(e: Edges) -> bool { (e.lines.is_empty() && !e.sharded()) || e.box.is_empty() }
 
 /// `lines[from..to]` (in edges) all lie inside rows `y0..y1`.
 @derive(Copy) pub struct Bin { pub y0: i32, pub y1: i32, pub from: u32, pub to: u32 }

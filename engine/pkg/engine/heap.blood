@@ -43,8 +43,8 @@ fn flat_heap(p: geo.Path, m: geo.Mat, view: geo.IRect, wind: bool, apart: bool) 
     let ends: [Cut] = cuts
     if wind && apart {
         let out = rast.Edges.new()
-        out.shards = shards_of(p, cuts, m, view, mut out.box)
-        if !out.shards.is_empty() { return out }
+        let s = shards_of(p, cuts, m, view, mut out.box)
+        if !s.is_empty() { out.heaps.push(rast.Heaps { shards: move s }); return out }
     }
     // Paths of small loops are taken apart: what cancels out goes away and, if nothing can be erased by it, so do copies.
     let loose = std.tasks.par_map_dynamic(idx, 1) { k => rast.loops_in(piece_of(p, ends[k], ends[k + 1]), m, TOL, view) ?? rast.Loops.new() }
@@ -107,7 +107,8 @@ fn flat_heap(p: geo.Path, m: geo.Mat, view: geo.IRect, wind: bool, apart: bool) 
     let (tried, left) = rast.merge_try(src, marks)
     if left * 8 >= tried * 7 { return out }
     let which: Vec<u64> = [k for k in 0..rast.MERGE_PARTS]
-    out.merged = rast.merge_all(std.tasks.par_map_dynamic(which, 1) { k => rast.merge_part(src, marks, k) })
+    let merged = rast.merge_all(std.tasks.par_map_dynamic(which, 1) { k => rast.merge_part(src, marks, k) })
+    out.heaps.push(rast.Heaps { merged: move merged })
     out
 }
 

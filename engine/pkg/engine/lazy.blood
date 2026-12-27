@@ -73,7 +73,7 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks } {
         // Usually everything goes in one step.
         let to = from
         let bytes: u64 = 0
-        while to < todo.len() && (bytes < EDGE_STEP || to == from) {
+        while to < todo.len() && to - from < EARLY && (bytes < EDGE_STEP || to == from) {
             bytes += if todo[to].font == NONE { weight(todo[to].path, todo[to]) } else { 4096 }
             to += 1
         }
@@ -84,7 +84,7 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks } {
             if q.font == NONE { flat_ink(q.path, q, wide) } else { flat_ink(fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }
         }
         let i = from
-        for e in move done { c.edge_bytes += e.edges.lines.len() * 4; c.place(todo[i].at, move e); i += 1 }
+        for e in move done { c.edge_bytes += e.edges.lines.len() * 4; c.place(todo[i].at, move e); todo[i].path = geo.Path.new(); i += 1 }
         if c.edge_bytes > c.most_edges { c.stopped = true; break }
         from = to
     }
@@ -92,6 +92,16 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks } {
 fn Ctx.place(mut c: Ctx, at: u32, move f: Flat) {
     if f.alpha < 1.0 { c.faint.insert(at, f.alpha) }
     c.book.edges[at.to_u64()] = move f.edges
+}
+
+/// Shapes that wait before some are flattened ahead of time: a million of them take more memory than what they become.
+const EARLY: u64 = 1 << 16
+/// Flattens what waits when it is a lot. Not when looking at all of it together may say something: how fine the dashes can
+/// be, what the wide pens may cost, or which clips follow one another (chain.blood).
+fn Ctx.settle_early(mut c: Ctx) needs { std.tasks.Tasks } {
+    if c.pending.len() < EARLY || c.pending.len() % EARLY != 0 || c.book.clips.len() * 64 > c.pending.len() || wide_ops(c.pending) > 0 { return }
+    for q in c.pending { if q.pen is .Some(k) { if !k.dash.is_empty() { return } } }
+    c.settle()
 }
 
 /// Notes a shape down; answers its index. The box is only an upper bound until [[Ctx.settle]].
@@ -104,7 +114,7 @@ fn Ctx.later(mut c: Ctx, move q: Pending) -> u32 {
 }
 
 /// A form tile to be drawn when all its shapes are there. Those of a level only need the ones below.
-@derive(Copy) struct Oven { source: u32, scene: u32, w: u32, h: u32, level: u32 }
+@derive(Copy) struct Oven { source: u32, scene: u32, w: u32, h: u32, level: u32, x: i32 = 0, y: i32 = 0 }
 
 /// [[Ctx.seal]] for a scene that nobody draws until later: its shapes can wait for the rest. `side`: of its tile, if any.
 fn Ctx.seal_soon(mut c: Ctx, move saved: Vec<Item>, side: u32) -> u32 needs { std.tasks.Tasks, std.sys.Fs } {
@@ -145,7 +155,7 @@ fn Ctx.bake(mut c: Ctx) needs { std.tasks.Tasks } {
         let book: view Book = c.book
         let strips: Vec<(Oven, u32)> = []
         for o in now { let y: u32 = 0; while y < o.h { strips.push((o, y)); y += OVEN_ROWS } }
-        let done = std.tasks.par_map_dynamic(strips, 1) { s => rasterize_part(book, s.0.scene, geo.IRect { x0: 0, y0: s.1.to_i32(), x1: s.0.w.to_i32(), y1: std.num.min(s.0.h, s.1 + OVEN_ROWS).to_i32() }) }
+        let done = std.tasks.par_map_dynamic(strips, 1) { s => rasterize_part(book, s.0.scene, geo.IRect { x0: s.0.x, y0: s.0.y + s.1.to_i32(), x1: s.0.x + s.0.w.to_i32(), y1: s.0.y + std.num.min(s.0.h, s.1 + OVEN_ROWS).to_i32() }) }
         let i: u64 = 0
         let px: Vec<f32> = []
         for part in move done {

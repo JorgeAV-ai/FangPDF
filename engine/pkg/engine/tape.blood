@@ -65,6 +65,8 @@ pub struct Tape {
     pub inline: bool,
     /// It ended with operands that wait for an operator.
     pub dangling: bool = false,
+    /// Where those operands begin.
+    pub left: u64 = 0,
 }
 fn Tape.at(start: u64) -> Tape { Tape { start: start, end: start, ops: [], nums: [], slow: [], runs: [], sizes: [], bounds: [], marches: [], peels: [], peel_runs: [], outlines: [], text: [], whole: false, inline: false } }
 
@@ -171,6 +173,44 @@ fn Tape.neutral(mut t: Tape, s: [u8], begin: u64, a: u64, i: u64, have: u64, num
     false
 }
 
+/// The end of the run of blanks at `i`. Long ones repeat one byte, and go sixty-four at a time.
+@inline
+@overflow(wrap)
+fn blank_end(s: [u8], i: u64, n: u64) -> u64 {
+    let k = i + 1
+    if k >= n || CLASS[s[k].to_u64()] != 1 { return k }
+    long_blank(s, k, n)
+}
+@inline(never)
+@overflow(wrap)
+fn long_blank(s: [u8], i: u64, n: u64) -> u64 {
+    let k = i
+    while k < n {
+        let c = s[k]
+        if CLASS[c.to_u64()] != 1 { return k }
+        k += 1
+        k = same_end(s, k, n, c)
+    }
+    k
+}
+/// The first byte from `i` on that is not blank: blanks before the operands are not worth keeping.
+@inline
+fn past_blanks(s: [u8], i: u64) -> u64 { if i < s.len() && CLASS[s[i].to_u64()] == 1 { blank_end(s, i, s.len()) } else { i } }
+/// Skips copies of `c`, in blocks: some may be left.
+@inline
+@overflow(wrap)
+fn same_end(s: [u8], i: u64, n: u64, c: u8) -> u64 {
+    let w = c.to_u64() * 0x0101_0101_0101_0101
+    let k = i
+    while k + 64 <= n {
+        let a = (std.bytes.load_u64_le(s, k) ^ w) | (std.bytes.load_u64_le(s, k + 8) ^ w) | (std.bytes.load_u64_le(s, k + 16) ^ w) | (std.bytes.load_u64_le(s, k + 24) ^ w)
+        let b = (std.bytes.load_u64_le(s, k + 32) ^ w) | (std.bytes.load_u64_le(s, k + 40) ^ w) | (std.bytes.load_u64_le(s, k + 48) ^ w) | (std.bytes.load_u64_le(s, k + 56) ^ w)
+        if (a | b) != 0 { break }
+        k += 64
+    }
+    k
+}
+
 /// How far past its end a chunk looks for an operator. Content without any for this long (a stream that is all blanks, or one
 /// endless string) is walked once, when the chunks are put together, instead of once per chunk.
 const LOOK: u64 = 524_288
@@ -201,7 +241,7 @@ fn Tape.fill(mut t: Tape, all: [u8], stop: u64, look: u64) {
             have += 1
             continue
         }
-        if k == 1 { i += 1; continue }
+        if k == 1 { i += 1; if i < n && s[i] == c { i = long_blank(s, i, n) }; continue }
         if k == 2 {
             if c == '%' { while i < n && s[i] != 10 && s[i] != 13 { i += 1 }; continue }
             plain = false
@@ -239,8 +279,8 @@ fn Tape.fill(mut t: Tape, all: [u8], stop: u64, look: u64) {
         if code == T_RESTORE && t.ops.len() > 0 && t.ops[t.ops.len() - 1] == T_SAVE { let _ = t.ops.try_pop(); t.end = i; have = 0; plain = true; begin = i; if i >= stop { t.whole = true; return }; continue }
         if code == T_SLOW {
             // An inline image is data up to EI: only the interpreter knows how to walk it, so the chunk stops being trustworthy.
-            if i - a == 2 && c == 'B' && s[a + 1] == 'I' { t.slow.push((begin, full)); t.ops.push(T_SLOW); t.end = full; t.inline = true; return }
-            t.slow.push((begin, i))
+            if i - a == 2 && c == 'B' && s[a + 1] == 'I' { t.slow.push((past_blanks(s, begin), full)); t.ops.push(T_SLOW); t.end = full; t.inline = true; return }
+            t.slow.push((past_blanks(s, begin), i))
             t.ops.push(T_SLOW)
         } else {
             let m = t.ops.len()
@@ -280,6 +320,7 @@ fn Tape.fill(mut t: Tape, all: [u8], stop: u64, look: u64) {
     }
     // Operands with no operator at the end of the content mean nothing.
     t.dangling = have > 0 || !plain
+    t.left = past_blanks(s, begin)
     t.end = if n < full { begin } else { full }
 }
 
@@ -295,6 +336,7 @@ fn after_operator(s: [u8], from: u64) -> u64 {
         let k = CLASS[c.to_u64()]
         if k == 0 { while i < n && (CLASS[s[i].to_u64()] & 3) == 0 { i += 1 }; return i }
         if k == 4 { while i < n && (CLASS[s[i].to_u64()] & 3) == 0 { i += 1 }; continue }
+        if k == 1 { i = blank_end(s, i, n); continue }
         if c == '%' { while i < n && s[i] != 10 && s[i] != 13 { i += 1 }; continue }
         if c == '/' { i += 1; while i < n && (CLASS[s[i].to_u64()] & 3) == 0 { i += 1 }; continue }
         if c == '(' { i = skip_group(s[0..n], i); continue }

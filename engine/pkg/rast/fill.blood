@@ -41,7 +41,7 @@ pub fn fill_spans(e: Edges, rule: Rule, clip: geo.IRect, anti_alias: bool, mut s
 priv fn usable(e: Edges, clip: geo.IRect) -> geo.IRect {
     let far = geo.IRect { x0: -REACH * 8, y0: -REACH * 8, x1: REACH * 8, y1: REACH * 8 }
     let b = e.box.meet(clip).meet(far)
-    if b.is_empty() || (e.lines.len() < 8 && e.shards.is_empty()) { return geo.IRect { x0: b.x0, y0: b.y0, x1: b.x0, y1: b.y0 } }
+    if b.is_empty() || (e.lines.len() < 8 && !e.sharded()) { return geo.IRect { x0: b.x0, y0: b.y0, x1: b.x0, y1: b.y0 } }
     b
 }
 
@@ -66,7 +66,7 @@ priv fn paint(e: Edges, box: geo.IRect, st: Style, mut s: Scratch, mut rows: Vec
     }
     let binned = !e.bins.is_empty()
     // Tall sheets for small shapes; for the rest, groups of 16 rows, which stay in the nearest cache.
-    let tall: i32 = if w <= 128 && !binned && e.shards.is_empty() { 64 } else { TILE }
+    let tall: i32 = if w <= 128 && !binned && !e.sharded() { 64 } else { TILE }
     let words = if w <= 32 { 0 } else { ((w + 1) >> 9) + 1 }
     let sh = Sheet { x0: box.x0, y0: box.y0, w, h: 0, stride: w + 2, words }
     let y = box.y0
@@ -152,9 +152,9 @@ priv fn paint_sheet(
     mut s: Scratch, mut rows: Vec<u32>, mut runs: Vec<Run>, mut data: Vec<u8>, top: i32,
 ) {
     let at = (sh.y0 - top).to_u64() * sh.w
-    if !e.shards.is_empty() {
-        if st.rule == .NonZero { paint_shards(e.shards, sh, st, mut s, mut runs, mut rows, mut data, at) }
-        else { paint_sheet(e.shards.near(sh), sh, st, tagged, mut s, mut rows, mut runs, mut data, top) }
+    if e.sharded() {
+        if st.rule == .NonZero { paint_shards(e.heaps[0].shards, sh, st, mut s, mut runs, mut rows, mut data, at) }
+        else { paint_sheet(e.heaps[0].shards.near(sh), sh, st, tagged, mut s, mut rows, mut runs, mut data, top) }
         return
     }
     if !e.bins.is_empty() && paint_dense(e, sh, st, mut s, mut runs, mut rows, mut data, at) { return }

@@ -59,7 +59,7 @@ fn Ctx.mixing(mut c: Ctx, mut d: cos.Doc, f: cos.Obj, level: u32) -> u32 {
 /// Draws a group of nested blends at several samples per pixel. False when it is not one.
 fn Ctx.fine(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
     if c.mixing(mut d, f, 0) < 3 { return false }
-    let bb = numbers(mut d, f, "BBox")
+    let bb = box_of_dict(mut d, f)
     if bb.len() < 4 { return false }
     let m = matrix_of(mut d, f, "Matrix").then(outer.ctm)
     let box = rect_of(bb).transform(m).cover().meet(outer.clip_box)
@@ -97,7 +97,7 @@ fn plain_state(s: State, m: geo.Mat, box: geo.IRect) -> State {
 fn Ctx.grouped(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
     let id = ref_key(f)
     if id == 0 || !(outer.fill.pattern is .Null) || !(outer.line.pattern is .Null) || c.form_px > FORM_POOL * 2 { return false }
-    let bb = numbers(mut d, f, "BBox")
+    let bb = box_of_dict(mut d, f)
     if bb.len() < 4 { return false }
     let r = rect_of(bb)
     if !(r.x1 > r.x0) || !(r.y1 > r.y0) { return false }

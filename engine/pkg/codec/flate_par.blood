@@ -11,6 +11,13 @@ namespace codec
 
 priv const CHUNK_MIN: u64 = 128u64 << 10
 priv const CHUNK_MAX: u64 = 1536u64 << 10
+/// Chunks of streams that expand a lot are cut for pieces of this size, down to the least a chunk may be.
+priv const PIECE_GOOD: u64 = 2u64 << 20
+priv const CHUNK_LEAST: u64 = 16u64 << 10
+/// How much that is.
+priv const GROWS: u64 = 32
+/// From this growth on it is little more than one byte repeated: following it takes one worker less than guessing takes many.
+priv const RUNS: u64 = 400
 /// Most bytes in one piece (in cells, twice the memory), so that a small input that expands a lot cannot fill it.
 priv const PIECE_MAX: u64 = 12u64 << 20
 /// Slots only a gap may take, so the frontier can always move.
@@ -46,9 +53,11 @@ priv struct Slot {
     len: u64 = 0
     seq: u64 = 0
     offset: u64 = 0
+    /// Most bytes it may hold when it goes on from the frontier.
+    most: u64
 }
 
-priv fn slot_new() -> Slot { Slot { z: [flate_new(MAIN_BITS)], cells: [], buf: [], window: [] } }
+priv fn slot_new(most: u64) -> Slot { Slot { most, z: [flate_new(MAIN_BITS)], cells: [], buf: [], window: [] } }
 
 @derive(Copy, Eq)
 priv enum Task { Decode, Gap, Finish }
@@ -336,7 +345,7 @@ priv fn decode_gap(input: [u8], mut s: Slot, from: u64, until: u64) {
     if s.buf.len() < w + SLACK { s.buf.resize_u8(w + 65_536 + SLACK, 0) }
     let _ = std.slice.copy_bytes(mut s.buf.slice_mut(0, w), s.window)
     let pos = w
-    run_bytes(input, mut s.z[0], mut s.buf, mut pos, 0, w, w + PIECE_MAX, until)
+    run_bytes(input, mut s.z[0], mut s.buf, mut pos, 0, w, w + s.most, until)
     s.marked = 0
     s.head = w
     s.len = pos - w
@@ -429,6 +438,18 @@ priv fn par_worker<S: Stage + std.Portable + std.Storable + std.Shareable>(input
 @derive(Copy)
 priv struct Cut { piece: u64 = 0, workers: u64 = 0 }
 
+/// How many bytes come out of each one at the beginning of the stream.
+@overflow(wrap)
+priv fn growth(input: [u8], from: u64) -> u64 {
+    let z = flate_new(MAIN_BITS)
+    need_tables(mut z)
+    flate_start(mut z, input, from)
+    let out: Vec<u8> = []
+    let pos: u64 = 0
+    run_bytes(input, mut z, mut out, mut pos, 0, 0, 65_536, NOWHERE)
+    pos / (z.bits.at - from / 8 + 1) + 1
+}
+
 /// Decodes `input` from bit `from`, at most `max` bytes, through `proto`'s stage. Returns the merged
 /// total, the bytes made and whether the stream was whole.
 @overflow(wrap)
@@ -437,14 +458,22 @@ priv fn run_stage<S: Stage + std.Portable + std.Storable + std.Shareable>(input:
     let chunk = if cut.piece > 0 { cut.piece } else { input.len() / (width * 8) }
     if cut.piece == 0 && chunk < CHUNK_MIN { chunk = CHUNK_MIN }
     if chunk > CHUNK_MAX { chunk = CHUNK_MAX }
-    let chunks = if width < 2 { 0u64 } else { input.len() / chunk }
+    let runs = false
+    // What expands a lot goes in smaller chunks: workers then reuse memory that is still cached instead of filling a lot of it.
+    if width > 1 && input.len() >= CHUNK_MIN * 4 {
+        let g = growth(input, from)
+        runs = g >= RUNS
+        let most = PIECE_GOOD / g
+        if g >= GROWS && chunk > most { chunk = if most < CHUNK_LEAST { CHUNK_LEAST } else { most } }
+    }
+    let chunks = if width < 2 || runs { 0u64 } else { input.len() / chunk }
     // Small pieces asked for: more of them, so that a slow one holds nobody up.
     let slots = if chunks == 0 { 2u64 } else if cut.piece >= CHUNK_MIN && cut.piece < CHUNK_MAX { width * 4 } else { width * 2 + 4 }
     let h = Hub<S> {
         free: [], waiting: [], done: [], total: [Stage.fresh(proto)], window: [], z: [flate_new(MAIN_BITS)],
         chunk, chunks, next: 1, front: 1, at: from, max, most: slots,
     }
-    for _ in 0..slots { h.free.push(slot_new()) }
+    for _ in 0..slots { h.free.push(slot_new(if runs { PIECE_GOOD } else { PIECE_MAX })) }
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
     let hub: std.sync.Channel<Hub<S>> = std.sync.Channel.new(1)
     let stop = std.sync.Atomic.new(false)

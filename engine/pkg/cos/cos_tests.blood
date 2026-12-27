@@ -544,3 +544,19 @@ test "in a hybrid file the table goes first, but for what it says is free" {
         assert d.resolve(Obj.Ref { num: 5, gen: 0 }) == Obj.Int(77) && d.resolve(Obj.Ref { num: 6, gen: 0 }) == Obj.Null
     }
 }
+test "objects after many streams without an end are found, and a box is only its first numbers" {
+    provide { std.tasks.PoolTasks } {
+        let b: Vec<u8> = []
+        b.push_str("%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >> endobj\n")
+        b.push_str("9 0 obj << /Length 77 >> stream\n8 0 obj 1 endobj\nendstream endobj\n")
+        for i in 10..3000u64 { b.push_str("$i 0 obj << /Length 9 >> stream\nabc\nendobj\n") }
+        b.push_str("3 0 obj << /Type /Page /Parent 2 0 R /Box [1 null 2 (a) 3 4 5 6] >> endobj\n")
+        let d = Doc.open(b)?
+        let p = d.resolve(Obj.Ref { num: 3, gen: 0 })
+        let v = d.get(p, "Box")
+        assert d.first_nums(v, 4) == [1.0, 2.0, 3.0, 4.0]
+        assert d.nums(v).len() == 6 && d.first_nums(v, 99).len() == 6
+        assert d.resolve(Obj.Ref { num: 2999, gen: 0 }) is .Stream(_)
+        assert d.resolve(Obj.Ref { num: 8, gen: 0 }) is .Null
+    }
+}

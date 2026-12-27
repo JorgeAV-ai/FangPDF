@@ -43,16 +43,16 @@ priv fn func_append(f: Func, input: [f64], mut out: Vec<f64>) {
                 out.push(if range.is_empty() { if y == y { y } else { a } } else { bound(y, range, i) })
             }
         }
-        .Stitch { domain, range, funcs, bounds, encode } => {
-            if funcs.is_empty() { return }
+        .Stitch { domain, range, funcs, which, bounds, encode } => {
+            if which.is_empty() { return }
             let x = bound(at_or(input, 0, 0.0), domain, 0)
-            let last = funcs.len() - 1
+            let last = which.len() - 1
             let i: u64 = 0
             while i < last && i < bounds.len() && !(x < bounds[i]) { i += 1 }
             let lo = if i == 0 { at_or(domain, 0, 0.0) } else { at_or(bounds, i - 1, 0.0) }
             let hi = if i == last { at_or(domain, 1, 1.0) } else { at_or(bounds, i, 1.0) }
             let y: [f64; 1] = [remap(x, lo, hi, at_or(encode, 2 * i, 0.0), at_or(encode, 2 * i + 1, 1.0))]
-            func_append(funcs[i], y, mut out)
+            func_append(funcs[which[i].to_u64()], y, mut out)
             if !range.is_empty() { for k in from..out.len() { out[k] = bound(out[k], range, k - from) } }
         }
         .Sampled { domain, range, size, bps, encode, decode, data } => sampled(domain, range, size, bps, encode, decode, data, input, mut out)

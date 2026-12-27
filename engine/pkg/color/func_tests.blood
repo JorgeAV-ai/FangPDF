@@ -13,7 +13,7 @@ test "exponential and stitching functions" {
     assert close(y[0], 0.25) && close(y[1], 0.75)
     assert close(at(f, [7.0])[0], 1.0) && close(at(f, [-7.0])[0], 0.0)
     let g = Func.Expo { domain: [0.0, 1.0], range: [], c0: [0.0], c1: [1.0], n: 1.0 }
-    let s = Func.Stitch { domain: [0.0, 1.0], range: [], funcs: [g.clone(), g.clone(), g.clone()], bounds: [0.25, 0.5], encode: [0.0, 1.0, 1.0, 0.0, 0.0, 0.5] }
+    let s = Func.Stitch { domain: [0.0, 1.0], range: [], funcs: [g.clone()], which: [0, 0, 0], bounds: [0.25, 0.5], encode: [0.0, 1.0, 1.0, 0.0, 0.0, 0.5] }
     assert close(at(s, [0.125])[0], 0.5) && close(at(s, [0.25])[0], 1.0) && close(at(s, [0.4999999999])[0], 0.0000000004) && close(at(s, [1.0])[0], 0.5)
     assert close(at(Func.Many { funcs: [g.clone(), s] }, [0.5])[1], 0.0)
 }

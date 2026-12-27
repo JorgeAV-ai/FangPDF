@@ -207,7 +207,7 @@ fn annotations(mut c: Ctx, mut d: cos.Doc, page: cos.Obj, turn: i64, s: State) n
         let rv = numbers(mut d, a, "Rect")
         if ap is .Null && kind != "Link" || !(ap is .Null) && kind == "Widget" && form.renew(mut d, a) { c.note(mut d, mut form, a, kind, if rv.len() < 4 { geo.Rect {} } else { rect_of(rv) }, s); continue }
         if !(f is .Stream(_)) { continue }
-        let bv = numbers(mut d, f, "BBox")
+        let bv = box_of_dict(mut d, f)
         if rv.len() < 4 || bv.len() < 4 { continue }
         let r = rect_of(rv)
         let q = rect_of(bv).transform(matrix_of(mut d, f, "Matrix"))

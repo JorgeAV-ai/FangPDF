@@ -21,7 +21,7 @@ fn touches(ax: f64, ay: f64, bx: f64, by: f64, x0: f64, y0: f64, x1: f64, y1: f6
 @overflow(wrap)
 pub fn relate(e: rast.Edges, even_odd: bool, box: geo.IRect) -> Relation {
     // A heap of triangles, not looked at.
-    if !e.shards.is_empty() { return .Crosses }
+    if e.sharded() { return .Crosses }
     let x0 = box.x0.to_f64() - 0.01
     let y0 = box.y0.to_f64() - 0.01
     let x1 = box.x1.to_f64() + 0.01

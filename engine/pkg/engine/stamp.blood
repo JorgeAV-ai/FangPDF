@@ -27,7 +27,7 @@ fn Stamp.box(g: Stamp) -> geo.IRect {
 @inline(never) @overflow(wrap)
 fn Stamp.open(mut g: Stamp, k: u64) -> u64 {
     let old = g.bits.len()
-    if g.bits.cap() < old + 256 { g.bits.reserve(std.num.max(old, 4096)) }
+    if g.bits.cap() < old + 256 { g.bits.reserve(std.num.max(old, 256)) }
     for _ in 0..256u64 { g.bits.push(0) }
     let t = (old / 256 + 1).to_u32()
     g.index[k] = t

@@ -112,3 +112,55 @@ test "content with nothing in it for megabytes does not cost a walk per chunk or
         }
     }
 }
+
+/// The texts of the slow operators, one after the other, without the blanks around them.
+fn slow_text(v: Vec<Tape>, s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for t in v { for (a, b) in t.slow {
+        let from = if t.text.is_empty() { s[a..b].to_vec() } else { t.text.slice(a, b) }
+        let i: u64 = 0
+        while i < from.len() && CLASS[from[i].to_u64()] == 1 { i += 1 }
+        out.push_bytes(from.view_of()[i..from.len()])
+        out.push('|')
+    } }
+    out
+}
+
+test "reels skip blanks between operators, but not those of strings, wherever they are cut" {
+    provide { std.tasks.PoolTasks } {
+        let x: u64 = 77
+        for round in 0..12u64 {
+            let s: Vec<u8> = []
+            while s.len() < 1_500_000 {
+                let n = roll(mut x, 9)
+                s.push_str("${roll(mut x, 900)} ${roll(mut x, 900)} m 3 4 l S\n")
+                let fill = [32u8, 0, 10][roll(mut x, 3)]
+                if n < 3 { for _ in 0..roll(mut x, 90_000) { s.push(fill) } }
+                if n == 4 { s.push_str("(a"); for _ in 0..roll(mut x, 60_000) { s.push(32) }; s.push_str("b) Tj ") }
+                if n == 5 { s.push_str("7"); for _ in 0..roll(mut x, 60_000) { s.push(fill) }; s.push_str("w ") }
+            }
+            while s.len() % 16384 != 0 { s.push(32) }
+            let rows = s.len() / 16384
+            let all = Reel {}
+            let y: u64 = 0
+            while y < rows {
+                let r = Reel {}
+                let to = std.num.min(rows, y + 1 + roll(mut x, 30))
+                for k in y..to { codec.RowFold.row(mut r, k, s.view_of()[k * 16384..(k + 1) * 16384]) }
+                codec.RowFold.join(mut all, move r)
+                y = to
+            }
+            // A cut inside a string may be too much for it, and then it says so.
+            if all.bad { continue }
+            let rest = std.mem.take(mut all.rest)
+            let t = Tape.at(0)
+            t.fill(rest, rest.len(), 0)
+            all.keep(move t, rest)
+            let one = Tape.at(0)
+            one.fill(s, s.len(), 0)
+            let whole: Vec<Tape> = [move one]
+            assert total(all.tapes) == total(whole)
+            assert slow_text(all.tapes, []) == slow_text(whole, s)
+        }
+    }
+}

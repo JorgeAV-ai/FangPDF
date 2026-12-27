@@ -296,3 +296,31 @@ test "a buffer that grows keeps what was used and nothing else" {
     for i in 0..3000u64 { assert v[i] == (i % 251).to_u8() + 1 }
     for i in 3000..400_000u64 { assert v[i] == 0 }
 }
+/// Counts the bytes, and those that are not zero.
+priv struct Tally { n: u64 = 0, odd: u64 = 0 }
+impl ByteSink for Tally {
+    fn take(mut s: Self, bytes: [u8]) -> bool {
+        s.n += bytes.len()
+        for b in bytes { if b != 0 { s.odd += 1 } }
+        true
+    }
+    fn fresh(_proto: Self) -> Self { Tally {} }
+}
+test "streams that expand a lot come out whole, and in smaller pieces" {
+    provide { std.tasks.PoolTasks } {
+        // Mostly one byte, with some noise every so often: some seventy to one.
+        let r = Lcg { s: 5 }
+        let d: Vec<u8> = Vec.zeroed_u8(48_000_000)
+        let i: u64 = 0
+        while i + 300 < d.len() { for k in 0..220u64 { d[i + k] = 48 + (roll(mut r) % 10).to_u8() }; i += 8000 }
+        let z = std.compress.deflate.deflate_zlib_level(d, 6)
+        assert z.len() >= 524_288 && growth(z, 16) >= GROWS && growth(z, 16) < RUNS
+        let (s, n, ok) = inflate_stream(z, 1u64 << 40, Join { all: [], stop: std.u64.MAX })
+        assert ok && n == d.len() && s.all == d
+        // One byte and nothing else: a thousand to one.
+        let y = std.compress.deflate.deflate_zlib_level(Vec.zeroed_u8(560_000_000), 6)
+        assert y.len() >= 524_288 && growth(y, 16) >= RUNS
+        let (t, m, whole) = inflate_stream(y, 1u64 << 40, Tally {})
+        assert whole && m == 560_000_000 && t.n == m && t.odd == 0
+    }
+}

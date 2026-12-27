@@ -25,6 +25,26 @@ struct Reel {
     bad: bool = false,
     /// Size of `rest` at which to look again, after nothing was found in less.
     wait: u64 = 0,
+    /// Before all that, copies of one blank: there may be any number of them, and mostly nobody has to look at them again.
+    gap: u64 = 0,
+    fill: u8 = 32,
+}
+
+/// Is all of it one blank repeated?
+@overflow(wrap)
+fn one_blank(s: [u8]) -> bool {
+    if s.is_empty() || CLASS[s[0].to_u64()] != 1 { return false }
+    let i = same_end(s, 0, s.len(), s[0])
+    while i < s.len() && s[i] == s[0] { i += 1 }
+    i == s.len()
+}
+/// Adds the blanks before `next` after what `s` has. After an operator they mean nothing.
+fn Reel.blanks(mut s: Reel, n: u64, fill: u8) {
+    if n == 0 || (s.on && s.rest.is_empty()) { return }
+    if !s.on && s.rest.is_empty() && (s.gap == 0 || s.fill == fill) { s.gap += n; s.fill = fill; return }
+    // Long enough for the ordinary way.
+    if n > REEL_MOST { s.bad = true; return }
+    s.rest.resize_u8(s.rest.len() + n, fill)
 }
 
 impl codec.RowFold for Reel {
@@ -32,11 +52,14 @@ impl codec.RowFold for Reel {
     fn row(mut s: Self, y: u64, data: [u8]) {
         if s.bad { return }
         if y == 0 { s.on = true }
+        if s.rest.is_empty() && one_blank(data) { s.blanks(data.len(), data[0]); return }
         s.rest.push_bytes(data)
         if s.rest.len() >= std.num.max(REEL_STEP, s.wait) { s.wind() }
     }
     fn join(mut s: Self, move next: Self) {
         if s.bad || next.bad { s.bad = true; return }
+        s.blanks(next.gap, next.fill)
+        if s.bad { return }
         if !next.on { s.rest.push_bytes(next.rest); if s.rest.len() >= std.num.max(REEL_STEP * 2, s.wait) { s.wind() }; return }
         if !s.on {
             s.rest.push_bytes(next.head)
@@ -86,6 +109,13 @@ fn Reel.wind(mut s: Reel) {
     }
     let t = Tape.at(0)
     t.fill(s.rest, chunk_start(s.rest, n - REEL_MARGIN * 2), LOOK)
+    // Nothing but blanks after the last operator.
+    if !t.whole && !t.inline && !t.dangling && t.left >= n && s.rest[n - 1] != 0x25 && CLASS[s.rest[n - 1].to_u64()] == 1 {
+        let all = std.mem.take(mut s.rest)
+        s.keep(move t, all)
+        s.wait = 0
+        return
+    }
     // An operator that reaches the end may go on after it.
     if !t.whole || t.end + 1 >= n { if n > REEL_MOST || t.inline { s.bad = true }; return }
     let end = t.end
@@ -93,6 +123,7 @@ fn Reel.wind(mut s: Reel) {
     s.keep(move t, all)
     all.drop_front(end)
     s.wait = 0
+    if blank_end(all, 0, all.len()) >= all.len() && !all.is_empty() && CLASS[all[0].to_u64()] == 1 { all.clear() }
     s.rest = move all
 }
 
@@ -100,7 +131,7 @@ fn Reel.wind(mut s: Reel) {
 fn reels(mut d: cos.Doc, page: cos.Obj) -> Vec<Tape> needs { std.tasks.Tasks } {
     if std.tasks.Tasks.width() < 2 { return [] }
     let o = d.get(page, "Contents")
-    let list: Vec<(u64, u64)> = []
+    let list: Vec<Portion> = []
     let all: u64 = 0
     let n = if o is .Stream(_) { 1u64 } else { d.arr_len(o) }
     if n > 256 { return [] }
@@ -109,25 +140,60 @@ fn reels(mut d: cos.Doc, page: cos.Obj) -> Vec<Tape> needs { std.tasks.Tasks } {
         if !(e is .Stream(_)) { continue }
         let (from, len, plain) = d.stream_raw(e)
         let p = d.get(e, "DecodeParms")
-        if !plain || !(p is .Null) || from > d.data.len() || len > d.data.len() - from { return [] }
-        list.push((from, len))
-        all += len
+        if from > d.data.len() || len > d.data.len() - from { return [] }
+        if !plain || !(p is .Null) { if len > PORTION_SMALL { return [] }; plain = false }
+        list.push(Portion { obj: e, from: from, len: len, plain: plain })
+        if plain { all += len }
     }
     if all < REEL_MIN { return [] }
+    // The same trust in how much they unpack to as in [[contents]], for each and for all.
+    let room: u64 = 67_108_864
+    for p in list { room += p.len * 64 }
+    let made: u64 = 0
     let out: Vec<Tape> = []
-    for (from, len) in list {
-        // The same trust in how much a stream unpacks to as `read`.
-        let rows = (67_108_864 + len * 64) / REEL_ROW.to_u64()
-        let (r, _, whole_) = codec.inflate_rows(d.data[from..from + len], codec.RowPlan { predictor: 1, colors: 1, bpc: 8, columns: REEL_ROW, rows: rows }, Reel {})
-        if !whole_ || r.bad || (!r.on && !r.rest.is_empty()) { return [] }
-        let rest = std.mem.take(mut r.rest)
+    // Operands whose operator may be in the next stream (ISO 32000-1, 7.8.2).
+    let tail: Vec<u8> = []
+    for k in 0..list.len() {
+        let p = list[k]
+        if !p.plain || !tail.is_empty() || p.len < 4096 {
+            if p.len > PORTION_SMALL { return [] }
+            if made >= room { continue }
+            let most = std.num.min(room - made, PORTION_MOST)
+            let got = read(mut d, p.obj, most)
+            if got.data.len() >= PORTION_MOST { return [] }
+            made += got.data.len() + 1
+            // Tokens never span streams.
+            if !tail.is_empty() { tail.push(10) }
+            tail.push_bytes(got.data)
+        } else {
+            let same: u64 = 0
+            while same < k && !(list[same].blank && list[same].from == p.from && list[same].len == p.len) { same += 1 }
+            if same < k { continue }
+            let rows = (67_108_864 + p.len * 64) / REEL_ROW.to_u64()
+            let (r, y, whole_) = codec.inflate_rows(d.data[p.from..p.from + p.len], codec.RowPlan { predictor: 1, colors: 1, bpc: 8, columns: REEL_ROW, rows: rows }, Reel {})
+            if !whole_ || r.bad || (!r.on && !r.rest.is_empty()) { return [] }
+            tail = std.mem.take(mut r.rest)
+            // Nothing in it: the next time it is not even unpacked.
+            if r.tapes.is_empty() && tail.is_empty() { list[k].blank = true } else { made += y * REEL_ROW.to_u64() + 1 }
+            if made > room + REEL_ROW.to_u64() { return [] }
+            out.append_move(std.mem.take(mut r.tapes))
+        }
+        let rest = std.mem.take(mut tail)
         let t = Tape.at(0)
         t.fill(rest, rest.len(), 0)
-        // The operator of these operands may be in the next stream (ISO 32000-1, 7.8.2).
-        if t.dangling && list.len() > 1 { return [] }
+        if t.dangling { tail = rest.slice(t.left, rest.len()) }
+        let r = Reel {}
         r.keep(move t, rest)
         if r.bad { return [] }
         out.append_move(std.mem.take(mut r.tapes))
     }
+    // Read, and with nothing to draw.
+    if out.is_empty() { out.push(Tape.at(0)) }
     out
 }
+/// A stream of the contents. `blank`: it was read and has nothing.
+@derive(Copy)
+struct Portion { obj: cos.Obj, from: u64, len: u64, plain: bool, blank: bool = false }
+/// Most packed bytes of a stream that is unpacked whole, and most bytes it may have then.
+const PORTION_SMALL: u64 = 262_144
+const PORTION_MOST: u64 = 16_777_216

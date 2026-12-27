@@ -97,6 +97,8 @@ pub struct Ctx {
     shadings: Map<u64, color.Shading>,
     /// What is known of each form XObject, by identity.
     forms: Map<u64, FormUse>,
+    echoes: Map<(u64, u64), Echo>,
+    echo_px: u64,
     /// The forms and glyph procedures being drawn now, outermost first.
     within: Vec<u64> = [],
     /// Finished form tiles: (form, inherited state, size) to a texture source.
@@ -129,7 +131,7 @@ pub struct Ctx {
 }
 fn Ctx.new() -> Ctx {
     Ctx {
-        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), forms: Map.new(), tiles: Map.new(),
+        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
         faint: Map.new(), shades: Map.new(), keep: Keep.new(), base: geo.Mat.identity(), deadline: std.perf.now_ns() + MAX_NS,
     }
 }
@@ -171,6 +173,7 @@ fn Ctx.paint_shape(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move q: P
         return
     }
     q.wind = !even_odd
+    c.settle_early()
     let shape = c.later(move q)
     c.push(Item { op: .Fill, blend: s.blend, even_odd: even_odd, shape: shape, clip: s.clip, smask: s.smask, alpha: alpha, rgb: ink.rgb, box: box })
 }
@@ -242,7 +245,7 @@ fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Ite
         return
     }
     if !(p is .Stream(_)) { return }
-    let bb = numbers(mut d, p, "BBox")
+    let bb = box_of_dict(mut d, p)
     if bb.len() < 4 { return }
     let cell = rect_of(bb)
     let xs = std.f64.abs(number_of(mut d, p, "XStep", cell.x1 - cell.x0))
@@ -480,22 +483,24 @@ fn join_box(a: geo.IRect, b: geo.IRect) -> geo.IRect {
 
 /// `uses` counts direct expansions, `items` what one of them left in the display list, `pure` that nothing in it looks at the backdrop.
 @derive(Copy)
-struct FormUse { uses: u32 = 0, items: u64 = 0, pure: bool = false }
+struct FormUse { uses: u32 = 0, items: u64 = 0, pure: bool = false, work: u64 = 0, area: u64 = 0 }
 
 /// A form drawn this many times at most this many pixels wide is worth keeping as a texture.
 const TILE_USES: u32 = 2
 const TILE_PX: f64 = 72.0
 
 /// Everything a form's content inherits and could show.
-@overflow(wrap)
 fn inherited(s: State, c: Ctx) -> u64 {
-    let h: u64 = 14695981039346656037
-    let mix = [
+    mixed(14695981039346656037, [
         s.fill.rgb[0].to_f64(), s.fill.rgb[1].to_f64(), s.fill.rgb[2].to_f64(), s.line.rgb[0].to_f64(), s.line.rgb[1].to_f64(), s.line.rgb[2].to_f64(),
         s.fill.space.to_f64(), s.line.space.to_f64(), s.width, s.miter, s.phase, s.dash.to_f64(), s.font.to_f64(), s.size, s.char_space, s.word_space,
         s.scale, s.leading, s.rise, s.mode.to_f64(), if s.cap is .Butt { 0.0 } else if s.cap is .Round { 1.0 } else { 2.0 },
         if s.join is .Miter { 0.0 } else if s.join is .Round { 1.0 } else { 2.0 }, if c.locked { 1.0 } else { 0.0 },
-    ]
+    ])
+}
+@overflow(wrap)
+fn mixed(from: u64, mix: [f64]) -> u64 {
+    let h = from
     for v in mix { h = (h ^ v.to_bits()) * 1099511628211; h = h ^ (h >> 29) }
     h
 }
@@ -510,7 +515,7 @@ fn Ctx.tile(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
     let id = ref_key(f)
     let use_ = c.forms.get_cloned(id) ?? FormUse {}
     if id == 0 || c.knock || c.under || use_.uses < TILE_USES || !(use_.pure || isolated) || !(outer.fill.pattern is .Null) || !(outer.line.pattern is .Null) { return false }
-    let bb = numbers(mut d, f, "BBox")
+    let bb = box_of_dict(mut d, f)
     if bb.len() < 4 { return false }
     let r = rect_of(bb)
     let m = matrix_of(mut d, f, "Matrix").then(outer.ctm)
@@ -542,6 +547,13 @@ fn Ctx.tile(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
         let deep = c.deep
         c.deep = 0
         c.form_body(mut d, res, f, q, depth)
+        if c.items.is_empty() && !c.stopped {
+            c.items = move saved
+            c.blended = blended
+            c.deep = deep
+            c.tiles.insert(key, BLANK)
+            return true
+        }
         let sc = c.seal_soon(move saved, std.num.max(sw, sh))
         c.blended = blended
         c.book.sources.push(.Texture(Texture { w: sw, h: sh, px: [], inv: geo.Mat.identity() }))
@@ -551,6 +563,7 @@ fn Ctx.tile(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
         c.deep = deep
         c.tiles.insert(key, at)
     }
+    if at == BLANK { return true }
     c.deep = std.num.max(c.deep, c.levels.get_cloned(at) ?? 0)
     let .Some(inv) = m.invert() else { return true }
     let g = r.transform(m)
@@ -562,6 +575,96 @@ fn Ctx.tile(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
     c.push(Item { op: .Image, blend: outer.blend, clip: outer.clip, smask: outer.smask, alpha: outer.fill_alpha, source: (c.book.sources.len() - 1).to_u32(), box: box })
     true
 }
+
+/// In `Ctx.tiles`: read, and there is nothing to draw.
+const BLANK: u32 = NONE - 1
+/// A form drawn this many times at the same place inside a pixel is worth keeping as it looks there.
+const ECHO_USES: u32 = 3
+/// Pixels that a segment of a path takes as long as, and the most of all these textures.
+const ECHO_PX: u64 = 16
+const ECHO_POOL: u64 = 4_194_304
+const ECHO_SIDE: i32 = 8192
+
+/// Draws a form of any size again by copying the pixels it had, when it is the same but for whole pixels and its paths take
+/// longer than that. For the same forms as [[Ctx.tile]].
+fn Ctx.echo(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, isolated: bool, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+    let id = ref_key(f)
+    let use_ = c.forms.get_cloned(id) ?? FormUse {}
+    if id == 0 || c.dense || c.knock || c.under || outer.line_alpha != outer.fill_alpha || use_.uses < ECHO_USES || !(use_.pure || isolated) || !(outer.fill.pattern is .Null) || !(outer.line.pattern is .Null) { return false }
+    if use_.work * ECHO_PX < use_.area || use_.work < 256 * ECHO_USES.to_u64() { return false }
+    let m = matrix_of(mut d, f, "Matrix").then(outer.ctm)
+    if !(std.f64.abs(m.e) + std.f64.abs(m.f) < 1.0e6) { return false }
+    // The place inside the pixel, to a millionth.
+    let px = std.f64.round(m.e * 1048576.0) / 1048576.0
+    let py = std.f64.round(m.f * 1048576.0) / 1048576.0
+    let (ix, iy) = (std.f64.floor(px), std.f64.floor(py))
+    let h = mixed(inherited(outer, c), [m.a, m.b, m.c, m.d, px - ix, py - iy])
+    let key = (id, h)
+    let old = c.echoes.get_cloned(key) ?? Echo {}
+    if old.source == NONE {
+        if old.never { return false }
+        old.uses += 1
+        c.echoes.insert(key, old)
+        if old.uses < ECHO_USES { return false }
+        old.never = true
+        c.echoes.insert(key, old)
+        let bb = box_of_dict(mut d, f)
+        if bb.len() < 4 { return false }
+        let all = rect_of(bb).transform(geo.Mat { e: px - ix, f: py - iy, ..m })
+        if !(std.f64.abs(all.x0) + std.f64.abs(all.y0) + std.f64.abs(all.x1) + std.f64.abs(all.y1) < 1.0e6) { return false }
+        let room = all.cover()
+        if room.is_empty() || room.w() > ECHO_SIDE || room.h() > ECHO_SIDE { return false }
+        // Drawn from 0, 0 on.
+        let to = geo.Mat { e: px - ix - room.x0.to_f64(), f: py - iy - room.y0.to_f64(), ..m }
+        let saved = std.mem.take(mut c.items)
+        let blended = c.blended
+        let size = c.size
+        let deep = c.deep
+        c.blended = false
+        c.deep = 0
+        c.size = [room.w().to_u32(), room.h().to_u32()]
+        c.form_body(mut d, res, f, plain_state(outer, to, geo.IRect { x0: 0, y0: 0, x1: room.w(), y1: room.h() }), depth)
+        let box = geo.IRect {}
+        for it in c.items { if !it.box.is_empty() { box = if box.is_empty() { it.box } else { join_box(box, it.box) } } }
+        let area = box.w().to_u64() * box.h().to_u64()
+        if c.stopped || (!box.is_empty() && (c.echo_px + area > ECHO_POOL || (c.blended && !isolated))) {
+            // Not worth it. Its letters may be in use already, so its shapes stay.
+            c.items = move saved
+            c.blended = blended
+            c.size = size
+            c.deep = deep
+            return false
+        }
+        if box.is_empty() { old.source = BLANK; c.items = move saved } else {
+            c.echo_px += area
+            let sc = c.seal_soon(move saved, std.num.max(c.size[0], c.size[1]))
+            c.book.sources.push(.Texture(Texture { w: box.w().to_u32(), h: box.h().to_u32(), px: [], inv: geo.Mat.identity() }))
+            old.source = (c.book.sources.len() - 1).to_u32()
+            old.x = box.x0 + room.x0
+            old.y = box.y0 + room.y0
+            old.w = box.w()
+            old.h = box.h()
+            c.ovens.push(Oven { source: old.source, scene: sc, w: box.w().to_u32(), h: box.h().to_u32(), level: c.deep + 1, x: box.x0, y: box.y0 })
+            c.levels.insert(old.source, c.deep + 1)
+        }
+        c.blended = blended
+        c.size = size
+        c.deep = deep
+        c.echoes.insert(key, old)
+    }
+    if old.source == BLANK { return true }
+    c.deep = std.num.max(c.deep, c.levels.get_cloned(old.source) ?? 0)
+    let x = ix.to_i32() + old.x
+    let y = iy.to_i32() + old.y
+    let box = geo.IRect { x0: x, y0: y, x1: x + old.w, y1: y + old.h }.meet(outer.clip_box)
+    if box.is_empty() { return true }
+    c.book.sources.push(.Same(SameUse { texture: old.source, x: x, y: y }))
+    c.push(Item { op: .Image, blend: outer.blend, clip: outer.clip, smask: outer.smask, alpha: outer.fill_alpha, source: (c.book.sources.len() - 1).to_u32(), box: box })
+    true
+}
+/// The texture of [[Ctx.echo]], where it goes for a form at 0, 0, and how many times it was asked for.
+@derive(Copy)
+struct Echo { source: u32 = NONE, x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0, uses: u32 = 0, never: bool = false }
 
 /// Draws form XObject `f` (Matrix, BBox and Group applied) with state `s`.
 fn Ctx.form(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, depth: u32, bare: bool) needs { std.tasks.Tasks, std.sys.Fs } {
@@ -577,13 +680,15 @@ fn Ctx.form(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
     let knock = own || c.knock || c.under
     if !bare && c.hidden == 0 && isolated && !knock && (if c.dense { c.grouped(mut d, res, f, outer, depth) } else { c.fine(mut d, res, f, outer, depth) }) { return }
     if !bare && c.hidden == 0 && (alone || opaque) && !knock && c.tile(mut d, res, f, outer, isolated, depth) { return }
+    if !bare && c.hidden == 0 && (alone || opaque) && !knock && c.echo(mut d, res, f, outer, isolated, depth) { return }
     let id = ref_key(f)
     let before = c.items.len()
+    let waiting = c.pending.len()
     let blended = c.blended
     c.blended = false
     let s = outer
     s.ctm = matrix_of(mut d, f, "Matrix").then(outer.ctm)
-    let bb = numbers(mut d, f, "BBox")
+    let bb = box_of_dict(mut d, f)
     let p = geo.Path.new()
     if bb.len() >= 4 { let r = rect_of(bb); p.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0) }
     let grp = d.get(f, "Group")
@@ -610,7 +715,15 @@ fn Ctx.form(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
     if group { c.close_group(at); c.under = was }
     if id != 0 {
         let u = c.forms.get_cloned(id) ?? FormUse {}
-        c.forms.insert(id, FormUse { uses: u.uses + 1, items: std.num.max(u.items, c.items.len() - std.num.min(before, c.items.len())), pure: !c.blended && (u.uses == 0 || u.pure) })
+        let work = u.work
+        let area = u.area
+        if u.uses < ECHO_USES && c.pending.len() >= waiting && before <= c.items.len() {
+            for q in c.pending.view_of()[waiting..c.pending.len()] { work += (if q.font == NONE { q.path.ops.len() } else { 32 }) }
+            let box = geo.IRect {}
+            for it in c.items.view_of()[before..c.items.len()] { if !it.box.is_empty() { box = if box.is_empty() { it.box } else { join_box(box, it.box) } } }
+            area += box.w().to_u64() * box.h().to_u64()
+        }
+        c.forms.insert(id, FormUse { work: work, area: area, uses: u.uses + 1, items: std.num.max(u.items, c.items.len() - std.num.min(before, c.items.len())), pure: !c.blended && (u.uses == 0 || u.pure) })
     }
     c.blended = c.blended || blended
 }
@@ -630,7 +743,7 @@ fn Ctx.form_content(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s: Sta
 /// The form's BBox and content, for a caller that has already dealt with Matrix and Group.
 fn Ctx.form_body(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s0: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
     let s = s0
-    let bb = numbers(mut d, f, "BBox")
+    let bb = box_of_dict(mut d, f)
     if bb.len() >= 4 { let p = geo.Path.new(); let r = rect_of(bb); p.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0); c.add_clip(mut s, rast.flatten_in(p, s.ctm, TOL, roomy(s.clip_box)), false) }
     c.form_content(mut d, res, f, s, depth)
 }

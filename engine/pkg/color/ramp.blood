@@ -4,16 +4,18 @@ namespace color
 const RAMP: u64 = 1024
 /// Largest error accepted between two entries, in 0..1.
 const RAMP_ERROR: f32 = 0.0015
+/// With more places to look at than this, every color is computed: a few pieces inside others make millions.
+const KNOTS: u64 = 1 << 16
 
 /// sRGB of `func` (through its color space) on `RAMP` + 1 even points of t0..t1. `rough[i]` marks the cells where straight
 /// lines are not good enough; those colors are computed one by one.
 pub struct Ramp { priv t0: f64, priv t1: f64, priv scale: f64, priv rgb: Vec<f32>, priv rough: Vec<bool>, priv any: bool }
 
-/// Places inside (lo, hi) where a function of one input may break: ends of domains, bounds of stitching, samples.
-priv fn knots(f: Func, lo: f64, hi: f64, mut out: Vec<f64>, depth: u32) {
+/// Places where a function of one input may break: ends of domains, bounds of stitching, samples.
+priv fn knots(f: Func, mut out: Vec<f64>, depth: u32) {
     if depth > 6 || out.len() > 8192 { return }
     match f {
-        .Many(funcs) => for g in funcs { knots(g, lo, hi, mut out, depth + 1) }
+        .Many(funcs) => for g in funcs { knots(g, mut out, depth + 1) }
         .Expo { domain, .. } => for d in domain { out.push(d) }
         .Calc { domain, .. } => for d in domain { out.push(d) }
         .Sampled { domain, size, encode, .. } => {
@@ -27,18 +29,22 @@ priv fn knots(f: Func, lo: f64, hi: f64, mut out: Vec<f64>, depth: u32) {
             if e0 == e1 || size[0].to_u64() > RAMP { return }
             for i in 0..size[0] { out.push(a + (i.to_f64() - e0) * (b - a) / (e1 - e0)) }
         }
-        .Stitch { domain, funcs, bounds, encode, .. } => {
+        .Stitch { domain, funcs, which, bounds, encode, .. } => {
             for d in domain { out.push(d) }
             for b in bounds { out.push(b) }
-            for i in 0..funcs.len() {
+            // Those of each function, once.
+            let own: Vec<Vec<f64>> = [[] for _ in 0..funcs.len()]
+            let seen = Vec.filled(funcs.len(), false)
+            for i in 0..which.len() {
+                if out.len() > KNOTS { return }
                 let a = if i == 0 { at_or(domain, 0, 0.0) } else { at_or(bounds, i - 1, 0.0) }
-                let b = if i + 1 == funcs.len() { at_or(domain, 1, 1.0) } else { at_or(bounds, i, 1.0) }
+                let b = if i + 1 == which.len() { at_or(domain, 1, 1.0) } else { at_or(bounds, i, 1.0) }
                 let e0 = at_or(encode, 2 * i, 0.0)
                 let e1 = at_or(encode, 2 * i + 1, 1.0)
                 if e0 == e1 || a == b { continue }
-                let inner: Vec<f64> = []
-                knots(funcs[i], e0, e1, mut inner, depth + 1)
-                for k in inner { out.push(a + (k - e0) * (b - a) / (e1 - e0)) }
+                let w = which[i].to_u64()
+                if !seen[w] { seen[w] = true; knots(funcs[w], mut own[w], depth + 1) }
+                for k in own[w] { out.push(a + (k - e0) * (b - a) / (e1 - e0)) }
             }
         }
         .Identity => ()
@@ -78,7 +84,12 @@ pub fn Ramp.new(func: Func, space: Space, t0: f64, t1: f64) -> Ramp {
         if r.rough[i] { r.any = true }
     }
     let ks: Vec<f64> = []
-    knots(func, t0, t1, mut ks, 0)
+    knots(func, mut ks, 0)
+    if ks.len() > KNOTS {
+        for i in 0..RAMP { r.rough[i] = true }
+        r.any = true
+        return r
+    }
     for k in ks {
         let p = (k - t0) * r.scale
         if !(p >= 0.0 && p <= RAMP.to_f64()) { continue }

@@ -9,7 +9,8 @@ namespace color
 pub enum Func {
     Sampled { domain: Vec<f64>, range: Vec<f64>, size: Vec<u32>, bps: u32, encode: Vec<f64>, decode: Vec<f64>, data: Vec<u8> },
     Expo { domain: Vec<f64>, range: Vec<f64>, c0: Vec<f64>, c1: Vec<f64>, n: f64 },
-    Stitch { domain: Vec<f64>, range: Vec<f64>, funcs: Vec<Func>, bounds: Vec<f64>, encode: Vec<f64> },
+    /// Piece `i` is `funcs[which[i]]`: many pieces are often one function, which may be big.
+    Stitch { domain: Vec<f64>, range: Vec<f64>, funcs: Vec<Func>, which: Vec<u32>, bounds: Vec<f64>, encode: Vec<f64> },
     /// `prog` should come from [[Program.compile_in]] with this same domain: it knows more than [[Program.compile]].
     Calc { domain: Vec<f64>, range: Vec<f64>, prog: Program },
     /// An array of one-output functions.

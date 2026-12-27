@@ -327,6 +327,12 @@ fn Scan.dot(mut m: Scan) -> bool {
     m.need |= (S_WIDTH | S_DASH) & ~m.s.set
     let none = dx == 0.0 && dy == 0.0
     let knows = m.first || (m.s.set & S_CAP) != 0
+    if !knows && m.s.round && (m.s.set & S_LINE) != 0 {
+        // Dots in changing colors have to be painted one after the other, and not kept until their caps are known: they are
+        // supposed to be the ones of the beginning.
+        m.need |= S_CAP
+        knows = true
+    }
     // Without round caps, a line of no length paints nothing (ISO 32000-1, 8.5.3.2).
     if knows && !m.s.round { return none }
     let x = (m.pts[0] + m.pts[2]) * 0.5

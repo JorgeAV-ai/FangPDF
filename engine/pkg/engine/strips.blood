@@ -194,7 +194,7 @@ fn Ctx.find_strips(mut c: Ctx, mut items: Vec<Item>, w: u32, h: u32) -> u64 {
 fn Ctx.look_at(c: Ctx, it: Item, box: geo.IRect) -> Look {
     let e: view rast.Edges = c.book.edges[it.shape.to_u64()]
     let b = e.box.meet(box)
-    if !e.shards.is_empty() || (!b.is_empty() && b.meet(it.box) != b) { return .Other }
+    if e.sharded() || (!b.is_empty() && b.meet(it.box) != b) { return .Other }
     look(e, box)
 }
 

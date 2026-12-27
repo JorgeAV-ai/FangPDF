@@ -46,6 +46,7 @@ priv fn scan_file(mut d: Doc) {
     d.scan.done = true
     let n = d.data.len()
     let at: u64 = 0
+    let endless = false
     loop {
         let p = std.bytes.find(d.data, at, n, b"obj")
         if p >= n { break }
@@ -62,7 +63,7 @@ priv fn scan_file(mut d: Doc) {
             let keep = false
             let q = skip_ws(d.data, end)
             if has_word(d.data, q, b"stream") {
-                at = skip_stream(d.data, q + 6, lookup_key(d.ar, k, b"Length"))
+                at = skip_stream(d.data, q + 6, lookup_key(d.ar, k, b"Length"), mut endless)
                 if same_name(d.ar, t, b"ObjStm") { d.scan.packs.push((num, off)) }
                 if same_name(d.ar, t, b"XRef") && !(lookup_key(d.ar, k, b"Root") is .Null) {
                     d.scan.trailers.push(v)
@@ -108,15 +109,18 @@ priv fn head_before(s: [u8], p: u64) -> (u64, u32) {
 priv fn same_name(ar: Arena, o: Obj, b: [u8]) -> bool { if o is .Name(i) { std.bytes.eq(ar.names[i.to_u64()], b) } else { false } }
 
 /// Past the data of a stream, so nothing inside it passes for an object.
-priv fn skip_stream(s: [u8], from: u64, len: Obj) -> u64 {
+/// `none` remembers that there is no `endstream` from here on, for all the streams that come after.
+priv fn skip_stream(s: [u8], from: u64, len: Obj, mut none: bool) -> u64 {
     if len is .Int(n) && n > 0 && n.to_u64() < s.len() - from {
         // The end of line after the keyword is one byte or two.
         let e = from + n.to_u64()
         if ends_here(s, e) || ends_here(s, if e + 2 < s.len() { e + 2 } else { s.len() }) { return e }
     }
-    let p = std.bytes.find(s, from, s.len(), b"endstream")
     // Without an end, the rest of the file may still have objects.
-    if p >= s.len() { from } else { p }
+    if none { return from }
+    let p = std.bytes.find(s, from, s.len(), b"endstream")
+    none = p >= s.len()
+    if none { from } else { p }
 }
 
 /// Adds the objects inside object streams, once their contents can be deciphered.

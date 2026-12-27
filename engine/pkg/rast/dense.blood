@@ -122,13 +122,16 @@ priv fn Dense.paint(mut d: Dense, e: Edges, sh: Sheet, st: Style, mut s: Scratch
     d.whole.clear()
     d.whole_times.clear()
     d.many_all.clear()
-    if e.merged.bins.is_empty() {
+    let merged = !e.heaps.is_empty() && !e.heaps[0].merged.bins.is_empty()
+    if !merged {
         for b in e.bins {
             if b.y1 > ty && b.y0 < ty + TILE { d.collect(lines, [], b.from.to_u64(), b.to.to_u64(), ty, tx, cols, sh) }
         }
     }
-    for b in e.merged.bins {
-        if b.y1 > ty && b.y0 < ty + TILE { d.collect(e.merged.lines, e.merged.times, b.from.to_u64(), b.to.to_u64(), ty, tx, cols, sh) }
+    if merged {
+        for b in e.heaps[0].merged.bins {
+            if b.y1 > ty && b.y0 < ty + TILE { d.collect(e.heaps[0].merged.lines, e.heaps[0].merged.times, b.from.to_u64(), b.to.to_u64(), ty, tx, cols, sh) }
+        }
     }
     let crowded: u64 = 0
     for c in d.count {
