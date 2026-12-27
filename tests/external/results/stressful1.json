@@ -1,6 +1,6 @@
 {
  "engine": [
-  "8ad5ff74e40c3ded"
+  "d717e06b050bbdfc"
  ],
  "documents": 3792,
  "not_tried": 1,
@@ -13,15 +13,14 @@
    "error": 29
   },
   "pages": {
-   "good": 5854,
+   "good": 5862,
    "unjudged": 646,
-   "wrong": 71,
-   "blank": 2
+   "wrong": 65
   },
-  "good_of_judged_for_both": 4547,
+  "good_of_judged_for_both": 4558,
   "gcycles": 438,
   "median_gcycles": 0.06,
-  "most_mb": 915
+  "most_mb": 918
  },
  "pdfium": {
   "ends": {
@@ -35,9 +34,9 @@
    "missing": 5
   },
   "good_of_judged_for_both": 4542,
-  "gcycles": 1591,
-  "median_gcycles": 0.407,
-  "most_mb": 619
+  "gcycles": 1564,
+  "median_gcycles": 0.402,
+  "most_mb": 621
  },
  "maybe_incomplete": {},
  "failures": {
@@ -69,23 +68,11 @@
   "PDFBOX__PDFBOX-2053-0": {
    "4": "wrong"
   },
-  "PDFBOX__PDFBOX-3051-0": {
-   "9": "wrong"
-  },
-  "PDFBOX__PDFBOX-3949-0": {
-   "1": "wrong",
-   "2": "wrong",
-   "117": "wrong",
-   "234": "wrong"
-  },
   "PDFBOX__PDFBOX-2320-1": {
    "1": "wrong",
    "2": "wrong",
    "5": "wrong",
    "9": "wrong"
-  },
-  "PDFBOX__PDFBOX-3786-0": {
-   "1": "blank"
   },
   "PDFBOX__PDFBOX-142-0": {
    "1": "wrong"
@@ -95,6 +82,9 @@
   },
   "PDFBOX__PDFBOX-1810-2": {
    "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3951-0": {
+   "72": "wrong"
   },
   "PDFBOX__PDFBOX-4339-0": {},
   "PDFBOX__PDFBOX-1432-0": {
@@ -113,8 +103,7 @@
    "2": "wrong"
   },
   "PDFBOX__PDFBOX-1904-0": {
-   "1": "wrong",
-   "2": "wrong"
+   "1": "wrong"
   },
   "PDFBOX__PDFBOX-3894-0": {},
   "PDFBOX__PDFBOX-1020-0.7z-6": {
@@ -133,6 +122,12 @@
   },
   "PDFBOX__PDFBOX-4326-1": {
    "1": "wrong"
+  },
+  "PDFBOX__PDFBOX-3787-0": {
+   "1": "wrong",
+   "2": "wrong",
+   "32": "wrong",
+   "64": "wrong"
   },
   "PDFBOX__PDFBOX-1810-8": {
    "1": "wrong"
@@ -174,10 +169,10 @@
   "PDFBOX__PDFBOX-4604-0": {
    "1": "wrong"
   },
-  "PDFBOX__PDFBOX-2377-0": {
+  "PDFBOX__PDFBOX-4172-1": {
    "1": "wrong"
   },
-  "PDFBOX__PDFBOX-4172-1": {
+  "PDFBOX__PDFBOX-2377-0": {
    "1": "wrong"
   },
   "PDFBOX__PDFBOX-1074-0": {
@@ -187,14 +182,10 @@
    "1": "wrong"
   },
   "PDFBOX__PDFBOX-3950-1": {
-   "2": "blank"
+   "1": "wrong"
   },
   "PDFBOX__PDFBOX-3641-1": {
    "1": "wrong"
-  },
-  "PDFBOX__PDFBOX-3959-0": {
-   "1": "wrong",
-   "2": "wrong"
   },
   "PDFBOX__PDFBOX-492-1.jar-8": {
    "1": "wrong"
@@ -207,12 +198,6 @@
   },
   "PDFBOX__PDFBOX-4172-2": {
    "1": "wrong"
-  },
-  "PDFBOX__PDFBOX-3956-0": {
-   "1": "wrong",
-   "2": "wrong",
-   "3": "wrong",
-   "6": "wrong"
   },
   "PDFBOX__PDFBOX-4836-0": {
    "1": "wrong"
