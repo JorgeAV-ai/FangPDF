@@ -238,6 +238,8 @@ def confined(command: list, tmp: str) -> list:
 def execute(command: list, tmp: str) -> dict:
     """Run it within the limits. `end` is ok, error (a clean one), crash, hang or memory."""
     env = {**os.environ, "TMPDIR": tmp, "PYTHONDONTWRITEBYTECODE": "1"}
+    if len(command) > 1 and command[1] in ("draw", "count"):
+        env = {"MallocLargeCache": "0", **env}  # as the package runs its engine
     with open(f"{tmp}/stdout", "w+b") as out, open(f"{tmp}/stderr", "w+b") as err:
         began = time.monotonic()
         process = subprocess.Popen(confined(command, tmp), stdin=subprocess.DEVNULL, stdout=out,

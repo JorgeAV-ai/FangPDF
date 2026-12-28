@@ -672,7 +672,8 @@ test "an image with a mask is the same in bytes, but for the rounding" {
             let size: (u64, u64) = (0, 0)
             let old = combine(move px, w, h, a, aw, ah, mut size)
             let now: (u64, u64) = (0, 0)
-            let v = veiled(thinned(rgb.clone(), 3, 8, 6, f, f), 3, w, h, thinned(mask.clone(), 1, 12, 6, f, f), aw, ah, mut now)
+            let part = [0u64, 0, 0, 0]
+            let v = veiled(thinned(rgb.clone(), 3, 8, 6, f, f), 3, w, h, thinned(mask.clone(), 1, 12, 6, f, f), aw, ah, geo.Rect { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }, mut part, mut now)
             assert now == size && v.len() == old.len()
             for i in 0..v.len() { assert std.f32.abs(old[i] * 255.0 - v[i].to_f32()) < 1.6 }
         }
@@ -708,6 +709,35 @@ test "samples of one bit are averaged as if they were bytes" {
             unpack(src, w, h, 1, 1, if flip { [1.0, 0.0] } else { [0.0, 1.0] }, false, mut v)
             assert thinned(move v, 1, w, h, fx, fy) == thinned_bits(src, w, h, fx, fy, if flip { 255 } else { 0 }, if flip { 0 } else { 255 })
         } } }
+    }
+}
+
+test "bits taken two by two are the sums of each square" {
+    provide { std.tasks.PoolTasks } {
+        for (w, h, fy) in [(64u64, 40u64, 2u64), (70, 48, 1), (1030, 66, 3), (2, 2, 2)] {
+            let src: Vec<u8> = [((i * 7919) >> 4).to_u8() for i in 0..(w + 7) / 8 * h]
+            let v: Vec<u8> = []
+            unpack(src, w, h, 1, 1, [0.0, 1.0], false, mut v)
+            assert thinned(move v, 1, w, h, 2, fy) == thinned_bits(src, w, h, 2, fy, 0, 255)
+        }
+    }
+}
+
+test "the part of an image that is seen has the texels of the whole one" {
+    provide { std.tasks.PoolTasks } {
+        let (w, h) = (4200u64, 4100u64)
+        let v: Vec<u8> = [((i * 7919) >> 5).to_u8() for i in 0..w * h]
+        let a: Vec<u8> = [((i * 104729) >> 9).to_u8() for i in 0..2100 * 2050u64]
+        let size = (w, h)
+        let all = [0u64, 0, 0, 0]
+        let one = veiled(v, 1, w, h, a, 2100, 2050, geo.Rect { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }, mut all, mut size)
+        assert all == [0u64, 0, w, h] && size == (w, h)
+        let some = [0u64, 0, 0, 0]
+        let two = veiled(v, 1, w, h, a, 2100, 2050, geo.Rect { x0: 0.5, y0: -3.0, x1: 0.75, y1: 0.25 }, mut some, mut size)
+        assert size == (w, h) && some[0] <= 2100 && some[1] == 0 && some[2] >= 3150 && some[3] >= 1025 && some[2] < 3170 && some[3] < 1040
+        let wide = (some[2] - some[0]) * 4
+        assert two.len() == wide * (some[3] - some[1])
+        for y in 0..some[3] - some[1] { assert two.view_of()[y * wide..(y + 1) * wide] == one.view_of()[((y + some[1]) * w + some[0]) * 4..((y + some[1]) * w + some[2]) * 4] }
     }
 }
 

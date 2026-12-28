@@ -84,6 +84,8 @@ pub struct Ctx {
     grain: f64 = 1.0,
     /// Decoded images: (image, reduction, stencil color) to a texture source.
     rasters: Map<(u64, u64, u64), u32>,
+    /// Images that were drawn without their exact picture.
+    parted: Set<u64>,
     /// Images with an exact picture, and the page pixels in all of those.
     exact: Map<u64, u32>,
     kept: Again,
@@ -150,7 +152,7 @@ pub struct Ctx {
 }
 fn Ctx.new() -> Ctx {
     Ctx {
-        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), font_twins: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), once: Set.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
+        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), font_twins: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), parted: Set.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), once: Set.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
         faint: Map.new(), shades: Map.new(), keep: Keep.new(), base: geo.Mat.identity(), deadline: color.Due.after(std.perf.now_ns(), MAX_NS),
     }
 }
@@ -847,7 +849,7 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     let p = geo.Path.new()
     p.rect(0.0, 0.0, 1.0, 1.0)
     let e = rast.flatten_in(p, s.ctm, TOL, roomy(s.clip_box))
-    if c.masked && square_on(s.ctm) { e = whole_pixels(s.ctm, roomy(s.clip_box), true) }
+    if c.masked && square_on(s.ctm) { e = fullpixels(s.ctm, roomy(s.clip_box), true) }
     let box = e.box.meet(s.clip_box)
     if box.is_empty() || c.hidden > 0 || c.late() { return }
     let m = s.ctm
@@ -868,21 +870,34 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     if at == NONE { source = c.exact_image(mut d, res, o, data, m, box, ink, id) }
     if source == NONE {
         if at == NONE {
+            // The first time, only what is seen of a huge one; if it comes back, all of it.
+            let full = geo.Rect { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }
+            let seen = if id == 0 || c.parted.insert(id) { geo.Rect { x0: box.x0.to_f64(), y0: box.y0.to_f64(), x1: box.x1.to_f64(), y1: box.y1.to_f64() }.transform(texels(m, 1.0, 1.0)) } else { full }
             let big: Option<Raster> = if data is .None { area_blocks(mut d, res, o, dw, dh, ink, stencil) } else { .None }
-            let done = if big is .Some(_) { move big } else { load_raster(mut d, res, o, move data, if id != 0 && c.kept.id == id { std.mem.replace(mut c.kept, Again {}) } else { Again {} }, dw, dh, ink) }
+            let done = if big is .Some(_) { move big } else { load_raster(mut d, res, o, move data, if id != 0 && c.kept.id == id { std.mem.replace(mut c.kept, Again {}) } else { Again {} }, dw, dh, ink, seen) }
             let .Some(r) = move done else { return }
-            c.book.sources.push(.Texture(Texture { w: r.w.to_u32(), h: r.h.to_u32(), px: std.mem.take(mut r.px), raw: std.mem.take(mut r.raw), tone: std.mem.take(mut r.tone), inv: geo.Mat.identity(), bilinear: r.smooth, real: r.real }))
-            at = (c.book.sources.len() - 1).to_u32()
-            if id != 0 { c.rasters.insert(key, at) }
+            let (x0, y0, x1, y1) = (r.part[0], r.part[1], r.part[2], r.part[3])
+            if x1 > 0 && (x1 - x0) * (y1 - y0) < r.w * r.h {
+                c.book.sources.push(.Texture(Texture { w: (x1 - x0).to_u32(), h: (y1 - y0).to_u32(), px: [], raw: std.mem.take(mut r.raw), tone: std.mem.take(mut r.tone), inv: geo.Mat.identity(), bilinear: r.smooth }))
+                let to = texels(m, r.real[0], r.real[1]).then(geo.Mat.translate(-x0.to_f64(), -y0.to_f64()))
+                c.book.sources.push(.Tile(TileUse { texture: (c.book.sources.len() - 1).to_u32(), inv: to, taps: taps_for(r.ratio), bilinear: r.smooth && r.ratio < 1.0 }))
+                source = (c.book.sources.len() - 1).to_u32()
+            } else {
+                c.book.sources.push(.Texture(Texture { w: r.w.to_u32(), h: r.h.to_u32(), px: std.mem.take(mut r.px), raw: std.mem.take(mut r.raw), tone: std.mem.take(mut r.tone), inv: geo.Mat.identity(), bilinear: r.smooth, real: r.real }))
+                at = (c.book.sources.len() - 1).to_u32()
+                if id != 0 { c.rasters.insert(key, at) }
+            }
         }
-        let tw: u64 = 1
-        let th: u64 = 1
-        let smooth = false
-        let real = [1.0f64, 1.0]
-        if c.book.sources[at.to_u64()] is .Texture(t) { tw = t.w.to_u64(); th = t.h.to_u64(); smooth = t.bilinear; real = if t.real[0] > 0.0 && t.real[1] > 0.0 { t.real } else { [tw.to_f64(), th.to_f64()] } }
-        let ratio = std.f64.max(tw.to_f64() / std.f64.max(1.0, dw), th.to_f64() / std.f64.max(1.0, dh))
-        c.book.sources.push(.Tile(TileUse { texture: at, inv: texels(m, real[0], real[1]), taps: taps_for(ratio), bilinear: smooth && ratio < 1.0 }))
-        source = (c.book.sources.len() - 1).to_u32()
+        if source == NONE {
+            let tw: u64 = 1
+            let th: u64 = 1
+            let smooth = false
+            let real = [1.0f64, 1.0]
+            if c.book.sources[at.to_u64()] is .Texture(t) { tw = t.w.to_u64(); th = t.h.to_u64(); smooth = t.bilinear; real = if t.real[0] > 0.0 && t.real[1] > 0.0 { t.real } else { [tw.to_f64(), th.to_f64()] } }
+            let ratio = std.f64.max(tw.to_f64() / std.f64.max(1.0, dw), th.to_f64() / std.f64.max(1.0, dh))
+            c.book.sources.push(.Tile(TileUse { texture: at, inv: texels(m, real[0], real[1]), taps: taps_for(ratio), bilinear: smooth && ratio < 1.0 }))
+            source = (c.book.sources.len() - 1).to_u32()
+        }
     }
     let shape = c.shape(move e)
     // An image's own soft mask takes the place of the one in the graphics state (ISO 32000-1, 11.6.5.3).
@@ -896,14 +911,14 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     // A stencil painted with a pattern: the pattern under a soft mask made of the stencil. The edge of the stencil is the only
     // one that counts, and it goes to whole pixels: photographs come cut in strips like these.
     let straight = square_on(m)
-    if straight { shape = c.shape(whole_pixels(m, roomy(s.clip_box), false)); box = c.book.spots[shape.to_u64()].box.meet(s.clip_box); if box.is_empty() { return } }
+    if straight { shape = c.shape(fullpixels(m, roomy(s.clip_box), false)); box = c.book.spots[shape.to_u64()].box.meet(s.clip_box); if box.is_empty() { return } }
     c.book.scenes.push(Scene { items: [Item { op: .Image, shape: shape, source: source, box: box }] })
     c.book.smasks.push(SoftMask { scene: (c.book.scenes.len() - 1).to_u32(), luminosity: false, backdrop: [0.0, 0.0, 0.0], transfer: [], box: box, parent: s.smask })
     let q = s
     q.smask = (c.book.smasks.len() - 1).to_u32()
     let was = c.masked
     c.masked = true
-    c.paint_edges(mut d, res, q, if straight { whole_pixels(m, roomy(s.clip_box), true) } else { rast.flatten_in(p, s.ctm, TOL, roomy(s.clip_box)) }, false, s.fill, s.fill_alpha, depth)
+    c.paint_edges(mut d, res, q, if straight { fullpixels(m, roomy(s.clip_box), true) } else { rast.flatten_in(p, s.ctm, TOL, roomy(s.clip_box)) }, false, s.fill, s.fill_alpha, depth)
     c.masked = was
 }
 /// Half a pixel and a bit: strips side by side end at halves that differ in the last digits.
@@ -911,7 +926,7 @@ const HALF: f64 = 0.51
 /// Do the sides of the unit square stay along the axes?
 fn square_on(m: geo.Mat) -> bool { std.f64.abs(m.b) + std.f64.abs(m.c) < SAME_EDGE || std.f64.abs(m.a) + std.f64.abs(m.d) < SAME_EDGE }
 /// The unit square under `m` with its sides at the nearest whole pixels, or at the next ones outwards.
-fn whole_pixels(m: geo.Mat, room: geo.IRect, outwards: bool) -> rast.Edges {
+fn fullpixels(m: geo.Mat, room: geo.IRect, outwards: bool) -> rast.Edges {
     let r = geo.Rect { x1: 1.0, y1: 1.0 }.transform(m)
     let b = if outwards { [std.f64.floor(r.x0), std.f64.floor(r.y0), std.f64.ceil(r.x1), std.f64.ceil(r.y1)] } else { [std.f64.floor(r.x0 + HALF), std.f64.floor(r.y0 + HALF), std.f64.floor(r.x1 + HALF), std.f64.floor(r.y1 + HALF)] }
     // Thinner than a pixel, but there.

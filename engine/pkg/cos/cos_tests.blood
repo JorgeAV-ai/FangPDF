@@ -667,3 +667,16 @@ test "a MediaBox with impossible numbers leaves its place to the CropBox" {
         assert p.crop[3] == 842.0 && p.media[3] == 842.0
     }
 }
+
+test "run lengths of run lengths do not fill the memory" {
+    provide { std.tasks.PoolTasks } {
+        for (times, most) in [(1u64, 128u64), (2, 8192), (8, RUNS_OF_RUNS)] {
+            let names = ""
+            for _ in 0..times { names.push("/RunLengthDecode ") }
+            let (d, o) = parse("<</Filter [/ASCIIHexDecode $names]>>")
+            let got = d.decode_with(o, std.bytes.of_str("8181>"), 1u64 << 30)
+            assert got.data.len() == most
+            for b in got.data.view_of()[..64] { assert b == 0x81 }
+        }
+    }
+}

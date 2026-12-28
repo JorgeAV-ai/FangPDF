@@ -37,6 +37,8 @@ pub struct Doc {
     priv nest: u32
     /// What the engine worked out of some streams and wants again, by a key of its own.
     pub worked: Map<u64, Vec<u8>>
+    /// Room of a stream that nobody needs any longer, for the next one: pages may have thousands of small images.
+    pub spare: Vec<u8> = []
 }
 
 /// `data` starts at byte 0 of the file. Falls back to a full scan when the xref is damaged.

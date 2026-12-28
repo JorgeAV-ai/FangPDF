@@ -765,11 +765,17 @@ fn area_memory(mut d: cos.Doc, o: cos.Obj, mut s: Samples, at: Place, kind: u32)
     if n == 1 && !(space is .Gray | .Pattern(_)) {
         let data = std.mem.take(mut s.data)
         let form: Form = .Other(Paints { space: space.clone(), comps: 1, bpc: s.bpc, decode: move decode, lut: space.lut8() })
-        return .Some(area_means(Area.of(g, move form, 3, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]), g, data, stride, 0))
+        let v = area_means(Area.of(g, move form, 3, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]), g, data, stride, 0)
+        s.data = move data
+        return .Some(move v)
     }
+    let size = (s.rw, s.rh, s.lead)
     let p = to_pixels(mut d, o, std.mem.replace(mut s, no_samples()))
     let k: u64 = if p.gray { 1 } else { 3 }
-    .Some(area_means(Area.of(g, .Bytes, k, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]), g, p.rgb, w * k, 0))
+    let v = area_means(Area.of(g, .Bytes, k, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]), g, p.rgb, w * k, 0)
+    // Its colors serve as samples as well as what they came from.
+    s = Samples { w: p.w, h: p.h, comps: k, bpc: 8, data: std.mem.take(mut p.rgb), space: .Some(if p.gray { color.Space.Gray } else { .Rgb }), alpha: std.mem.take(mut p.alpha), rw: size.0, rh: size.1, lead: size.2 }
+    .Some(move v)
 }
 fn no_samples() -> Samples { Samples { w: 0, h: 0, comps: 1, bpc: 8, data: [], space: .None, alpha: [], rw: 0.0, rh: 0.0 } }
 
@@ -920,9 +926,16 @@ fn area_plane(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Dec
     // Wavelets leave detail out well: one sample per pixel is enough, as each is already an average. Blocks of cosines need more.
     let spare = if q.codec is .Jpx { std.f64.max(1.0, std.f64.min(w.to_f64() / std.f64.max(1.0, dw), h.to_f64() / std.f64.max(1.0, dh))).to_u64() } else { std.num.min(block(w, dw), block(h, dh)) }
     let .Some(s) = samples(mut d, if kind == 1 { .Null } else { res }, o, move q, kind == 2, spare) else { return .None }
-    if keep.id != 0 { keep.spare = spare; keep.s = .Some(s.clone()) }
-    area_memory(mut d, o, mut s, at, kind)
+    // They are there afterwards, or their colors are, without a copy: only those that /Decode changed would be changed again.
+    let dv = image_key(mut d, o, "Decode", "D")
+    let once = kind != 0 || !(dv is .Null)
+    if keep.id != 0 { keep.spare = spare; if once { keep.s = .Some(s.clone()) } }
+    let v = area_memory(mut d, o, mut s, at, kind)
+    if keep.id != 0 && !once { keep.s = .Some(move s) } else if s.data.cap() <= SPARE_MOST && s.data.cap() > d.spare.cap() { d.spare = std.mem.take(mut s.data) }
+    v
 }
+/// Most bytes kept for the next stream.
+const SPARE_MOST: u64 = 4 << 20
 /// Big images that go the ordinary way, turned ones above all, in blocks for about `dw` x `dh` pixels and straight from the
 /// file. None for the rest, and for those with masks.
 fn area_blocks(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, dw: f64, dh: f64, ink: [f32; 3], stencil: bool) -> Option<Raster> needs { std.tasks.Tasks } {

@@ -18,6 +18,11 @@ _REASONS = {
 }
 
 
+# macOS keeps the big blocks that a program frees, in case it wants them again. For the engine that is up to half of
+# its memory, and doing without costs it 2 to 4 % of its time. It is only read when a process starts.
+_MEMORY = {"MallocLargeCache": "0"}
+
+
 class FastPDFError(RuntimeError):
     """The document could not be opened or drawn."""
 
@@ -34,6 +39,7 @@ def _run(path: Path, password: str | None, *args: str) -> tuple[int, list[int]]:
             [engine, command, path.absolute(), *rest],
             input=(password or "").encode(),
             capture_output=True,
+            env={**_MEMORY, **os.environ},
         )
     except OSError as e:
         raise FastPDFError(f"could not run the engine: {e}") from e
