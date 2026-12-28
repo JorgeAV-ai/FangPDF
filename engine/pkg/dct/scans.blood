@@ -33,7 +33,7 @@ pub fn decode_scans(d: [u8], mut dec: Decoder, denom: u64) -> Vec<u8> needs { st
         } else {
             let ecs = read_entropy(d, at)
             at = ecs.end
-            sequential_scan(ecs, dec, scan, mut planes)
+            scan_whole(ecs, dec, scan, mut planes)
         }
     }
     if scans == 0 { fail .Malformed }

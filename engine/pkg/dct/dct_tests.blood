@@ -285,3 +285,38 @@ test "progressive samples made row by row are those of whole planes" {
         assert late >= 24
     }
 }
+
+/// The rows one after another, and where they should go on.
+priv struct Heap { from: u64, next: u64, data: Vec<u8>, whole: bool }
+impl Rows for Heap {
+    fn fresh(proto: Self) -> Self { Heap { from: 0, next: 0, data: [], whole: true } }
+    fn rows(mut s: Self, y: u64, line: u64, data: [u8]) { s.from = y; s.next = y + data.len() / line; s.data.push_bytes(data) }
+    fn join(mut s: Self, move next: Self) { s.whole = s.whole && next.whole && next.from == s.next; s.next = next.next; s.data.push_bytes(next.data) }
+}
+
+test "rows handed out as they come are those of the whole image" {
+    let files: Vec<Vec<u8>> = [f.data.clone() for f in fixtures()]
+    let small = files.len()
+    // Longer than what is worked on at a time, with blocks of every kind of upsampling and cut in the middle too.
+    for luma in [0x11u8, 0x21, 0x12, 0x22] { files.push(noise(1500, 1100, 3, luma, false, 0)) }
+    files.push(noise(1500, 1100, 1, 0x11, false, 0))
+    files.push(noise(1500, 1100, 3, 0x22, false, 50))
+    let cut = files[small + 3].clone()
+    cut.truncate(cut.len() / 2)
+    files.push(move cut)
+    provide { std.tasks.PoolTasks } {
+        let flowed: u64 = 0
+        for i in 0..files.len() {
+            for denom in [1u64, 2, 4, 8] {
+                let im = decode_scaled(files[i], -1, 100000000, denom)?
+                let .Some(f) = Flow.open(files[i], 100000000, denom) else { assert i < small; continue }
+                assert f.w == im.w && f.h == im.h && f.comps == im.comps
+                let got = f.run(-1, Heap { from: 0, next: 0, data: [], whole: true })
+                assert got.whole && got.next == im.h
+                assert got.data == im.data
+                flowed += 1
+            }
+        }
+        assert flowed >= 60
+    }
+}

@@ -3,9 +3,9 @@ namespace dct
 
 /// How a component reaches full resolution.
 @derive(Copy)
-priv enum Up { None, H2V1, H1V2, H2V2, Repeat { h: u64, v: u64 }, Nearest }
+enum Up { None, H2V1, H1V2, H2V2, Repeat { h: u64, v: u64 }, Nearest }
 
-priv fn plan_up(dec: Decoder, i: u64, size: u64) -> Up {
+fn plan_up(dec: Decoder, i: u64, size: u64) -> Up {
     let c = dec.comps[i]
     let hn = dec.hmax * size
     let vn = dec.vmax * size
@@ -26,10 +26,10 @@ priv fn plan_up(dec: Decoder, i: u64, size: u64) -> Up {
 
 /// What to do with the full-size rows.
 @derive(Copy, Eq)
-priv enum Convert { Copy, YccRgb, YcckCmyk }
+enum Convert { Copy, YccRgb, YcckCmyk }
 
 /// ISO 32000 table 13, with the Adobe marker taking precedence.
-priv fn plan_convert(dec: Decoder, transform: i64) -> Convert {
+fn plan_convert(dec: Decoder, transform: i64) -> Convert {
     let n = dec.comps.len()
     if n == 3 {
         let ycc = if dec.adobe { dec.adobe_transform != 0 }
@@ -124,7 +124,7 @@ priv fn render_late(dec: Decoder, ups: [Up; 4], convert: Convert, w: u64, h: u64
 }
 
 /// `planes` begins at MCU row `top`.
-priv fn render_rows(dec: Decoder, planes: [u8], top: u64, ups: [Up; 4], convert: Convert, w: u64, h: u64, first: u64, mut out: [u8]) {
+fn render_rows(dec: Decoder, planes: [u8], top: u64, ups: [Up; 4], convert: Convert, w: u64, h: u64, first: u64, mut out: [u8]) {
     let n = dec.comps.len()
     let line = w * n
     let wide = dec.mcus_x * dec.hmax * 8 + PAD * 2

@@ -135,6 +135,12 @@ impl codec.Lines for Area {
     @overflow(wrap)
     fn rows(mut s: Self, from: u64, to: u64, data: [u8]) { s.add(from, to, data) }
 }
+impl dct.Rows for Area {
+    fn fresh(proto: Self) -> Self { codec.RowFold.fresh(proto) }
+    @overflow(wrap)
+    fn rows(mut s: Self, y: u64, line: u64, data: [u8]) { for i in 0..data.len() / line { s.add(y + i, y + i + 1, data[i * line..(i + 1) * line]) } }
+    fn join(mut s: Self, move next: Self) { codec.RowFold.join(mut s, move next) }
+}
 impl codec.RowFold for Area {
     fn fresh(proto: Self) -> Self { Area { form: proto.form.clone(), n: proto.n, xs: proto.xs.clone(), ys: proto.ys.clone(), bits: proto.bits, low: proto.low.clone(), span: proto.span.clone(), wide: proto.wide.clone(), tall: proto.tall, small: proto.small, rough: proto.rough } }
     @overflow(wrap)
@@ -925,6 +931,7 @@ fn area_plane(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Dec
     if q.codec is .Fax(p) && keep.id == 0 { if area_fax(mut d, res, o, q.data, p, g, kind) is .Some(v) { return .Some(move v) } }
     // Wavelets leave detail out well: one sample per pixel is enough, as each is already an average. Blocks of cosines need more.
     let spare = if q.codec is .Jpx { std.f64.max(1.0, std.f64.min(w.to_f64() / std.f64.max(1.0, dw), h.to_f64() / std.f64.max(1.0, dh))).to_u64() } else { std.num.min(block(w, dw), block(h, dh)) }
+    if q.codec is .Dct { transform } && keep.id == 0 && kind != 2 { if area_flow(mut d, res, o, q.data, transform, at, kind, spare) is .Some(v) { return .Some(move v) } }
     let .Some(s) = samples(mut d, if kind == 1 { .Null } else { res }, o, move q, kind == 2, spare) else { return .None }
     // They are there afterwards, or their colors are, without a copy: only those that /Decode changed would be changed again.
     let dv = image_key(mut d, o, "Decode", "D")
@@ -933,6 +940,46 @@ fn area_plane(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Dec
     let v = area_memory(mut d, o, mut s, at, kind)
     if keep.id != 0 && !once { keep.s = .Some(move s) } else if s.data.cap() <= SPARE_MOST && s.data.cap() > d.spare.cap() { d.spare = std.mem.take(mut s.data) }
     v
+}
+/// Fewer samples than this may as well be all in memory.
+const FLOW_MIN: u64 = 1 << 20
+/// The averages of a JPEG whose rows are done with as soon as they come out: the same as [[samples]] and [[area_memory]] give.
+/// None for what is out of the ordinary.
+fn area_flow(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: [u8], transform: i64, at: Place, kind: u32, spare: u64) -> Option<Plane> needs { std.tasks.Tasks } {
+    let w = std.num.max(0, image_int(mut d, o, "Width", "W", 0)).to_u64()
+    let h = std.num.max(0, image_int(mut d, o, "Height", "H", 0)).to_u64()
+    let part: u64 = if spare < 2 { 1 } else if spare < 4 { 2 } else if spare < 8 { 4 } else { 8 }
+    if w == 0 || h == 0 || w > MAX_PIXELS / h || w * h / (part * part) < FLOW_MIN { return .None }
+    let key = d.get(o, "Mask")
+    if key is .Arr(_) { return .None }
+    let head = try dct.probe(data)
+    let .Ok(info) = head else { return .None }
+    if info.progressive || info.w != w || info.h != h { return .None }
+    let cs = image_key(mut d, o, "ColorSpace", "CS")
+    let named: Option<color.Space> = if cs is .Null { .None } else { load_space(mut d, if kind == 1 { .Null } else { res }, cs, 0) }
+    let fits = if named is .Some(s) { s.comps().to_u64() == info.comps } else { false }
+    // Whether four components are upside down is a long story.
+    if !fits && info.comps != 1 && info.comps != 3 { return .None }
+    let space: color.Space = if info.comps == 1 { .Gray } else { .Rgb }
+    if fits { if move named is .Some(s) { space = move s } }
+    if space is .Pattern(_) || (kind == 1 && !(space is .Gray)) { return .None }
+    let .Some(f) = dct.Flow.open(data, MAX_PIXELS, part) else { return .None }
+    let .Some(g) = grid_of(at, f.w, f.h, real_size(w, part, f.w), real_size(h, part, f.h), 0.0) else { return .None }
+    let dv = image_key(mut d, o, "Decode", "D")
+    let decode = d.nums(dv)
+    let n = f.comps
+    let lo_hi: Vec<f64> = []
+    let form: Form = .Bytes
+    if (space is .Gray && n == 1) || (space is .Rgb && n == 3) {
+        for i in 0..n * 2 { lo_hi.push(if decode.len() >= n * 2 { std.f64.clamp(decode[i], 0.0, 1.0) } else { (i % 2).to_f64() }) }
+    } else {
+        n = 3
+        lo_hi = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]
+        form = .Other(Paints { space: space.clone(), comps: f.comps, bpc: 8, decode: move decode, lut: space.lut8() })
+    }
+    let all = f.run(transform, Area.of(g, move form, n, lo_hi))
+    all.settle()
+    .Some(Area.means(move all, g))
 }
 /// Most bytes kept for the next stream.
 const SPARE_MOST: u64 = 4 << 20

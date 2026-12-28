@@ -17,10 +17,10 @@ const PARALLEL_BYTES: u64 = 98304
 const ROUND_COEFFS: u64 = 262144
 
 @derive(Copy)
-priv struct BlockPlan { slot: u64, comp: u64, dc: u64, ac: u64, bx: u64, by: u64 }
+struct BlockPlan { slot: u64, comp: u64, dc: u64, ac: u64, bx: u64, by: u64 }
 
 /// How a scan's MCUs map to blocks.
-priv struct Plan {
+struct Plan {
     blocks: [BlockPlan; 64],
     count: u64,
     /// Scan components; `last_block[slot]` is the slot's last block in an MCU.
@@ -34,7 +34,7 @@ priv struct Plan {
 
 /// Decoded MCUs in scan order. Flat blocks are common, so only blocks with AC coefficients take one
 /// of the 64-coefficient `slots`: `slot` says which. The one after the last in use is always zero.
-priv struct Part {
+struct Part {
     coeffs: Vec<i16>,
     used: u64,
     dc: Vec<i16>,
@@ -55,7 +55,7 @@ priv struct Part {
 /// Blocks `from..from + count` of a part, which are blocks `first..` of the scan. `dc_add` goes on
 /// top of each scan component's DC terms.
 @derive(Copy)
-priv struct Piece { part: u64, from: u64, count: u64, first: u64, dc_add: [i32; 4] }
+struct Piece { part: u64, from: u64, count: u64, first: u64, dc_add: [i32; 4] }
 
 priv fn Part.new() -> Part {
     Part { coeffs: [], used: 0, dc: [], slot: [], last: [], starts: [], count: 0, bits: Bits { bits: 0, count: 0, at: 0 }, pred: [0; 4], stop: 0, want: 0, from: 0, to: 0 }
@@ -212,7 +212,7 @@ priv fn decode_mcus(d: [u8], dec: Decoder, plan: Plan, mut p: Part, want: u64, u
     }
 }
 
-priv fn make_plan(dec: Decoder, scan: Scan) -> Plan {
+fn make_plan(dec: Decoder, scan: Scan) -> Plan {
     let plan = Plan { blocks: [BlockPlan { slot: 0, comp: 0, dc: 0, ac: 0, bx: 0, by: 0 }; 64], count: 0, slots: scan.comps.len(), last_block: [0; 4], mcus_x: dec.mcus_x, total: 0, rows: 1 }
     let lone = scan.comps.len() == 1
     for slot in 0..scan.comps.len() {
@@ -237,24 +237,24 @@ priv fn make_plan(dec: Decoder, scan: Scan) -> Plan {
     plan
 }
 
-/// Decodes a sequential scan and writes its samples into `planes`. `ecs` is its cleaned data.
-pub fn sequential_scan(ecs: Entropy, dec: Decoder, scan: Scan, mut planes: Vec<u8>) needs { std.tasks.Tasks } {
+/// Decodes a sequential scan and hands its samples to `to`. `ecs` is its cleaned data.
+pub fn sequential_scan<T: Rows + std.Clone + std.Portable + std.Shareable>(ecs: Entropy, dec: Decoder, scan: Scan, mut to: Window<T>) needs { std.tasks.Tasks } {
     let plan = make_plan(dec, scan)
     if plan.count > 64 || plan.total == 0 { return }
     let width = std.num.min(std.tasks.Tasks.width(), 64)
     if ecs.data.len() >= PARALLEL_BYTES && width > 1 {
         if dec.restart > 0 {
-            if ecs.in_order(dec.restart, plan.total) { by_intervals(ecs, dec, plan, width, mut planes); return }
+            if ecs.in_order(dec.restart, plan.total) { by_intervals(ecs, dec, plan, width, mut to); return }
         } else if ecs.segs.len() == 1 {
-            by_guessing(ecs.data, dec, plan, width, mut planes)
+            by_guessing(ecs.data, dec, plan, width, mut to)
             return
         }
     }
-    serially(ecs, dec, plan, mut planes)
+    serially(ecs, dec, plan, mut to)
 }
 
 /// Every restart interval is where it should be: hand them out.
-priv fn by_intervals(ecs: Entropy, dec: Decoder, plan: Plan, width: u64, mut planes: Vec<u8>) needs { std.tasks.Tasks } {
+priv fn by_intervals<T: Rows + std.Clone + std.Portable + std.Shareable>(ecs: Entropy, dec: Decoder, plan: Plan, width: u64, mut to: Window<T>) needs { std.tasks.Tasks } {
     let every = dec.restart
     let parts: Vec<Part> = []
     let pieces: Vec<Piece> = []
@@ -287,7 +287,7 @@ priv fn by_intervals(ecs: Entropy, dec: Decoder, plan: Plan, width: u64, mut pla
                 ps[0].push_blank(missing, plan.count)
             }
         }
-        place(dec, plan, parts, pieces, mut planes)
+        to.put(dec, plan, parts, pieces)
     }
 }
 
@@ -303,7 +303,7 @@ priv fn Plan.uniform(p: Plan) -> bool {
 /// component a block belongs to, and a guesser that starts on the wrong one never finds out. So
 /// blocks are then decoded as if they were MCUs of their own with one chain of DC terms, and
 /// `sort_dc` hands out the differences afterwards.
-priv fn by_guessing(d: [u8], dec: Decoder, whole: Plan, width: u64, mut planes: Vec<u8>) needs { std.tasks.Tasks } {
+priv fn by_guessing<T: Rows + std.Clone + std.Portable + std.Shareable>(d: [u8], dec: Decoder, whole: Plan, width: u64, mut to: Window<T>) needs { std.tasks.Tasks } {
     let plan = whole.clone()
     let loose = whole.count > 1 && whole.uniform()
     if loose {
@@ -373,7 +373,7 @@ priv fn by_guessing(d: [u8], dec: Decoder, whole: Plan, width: u64, mut planes: 
             from = j
         }
         if loose { sort_dc(whole, mut parts, mut pieces, mut sorter) }
-        place(dec, whole, parts, pieces, mut planes)
+        to.put(dec, whole, parts, pieces)
         mcu += taken
         if taken == 0 { break }
     }
@@ -386,7 +386,7 @@ priv fn by_guessing(d: [u8], dec: Decoder, whole: Plan, width: u64, mut planes: 
         pieces.clear()
         pieces.push(Piece { part: 0, from: 0, count: 1, first: mcu, dc_add: [0; 4] })
         sort_dc(whole, mut parts, mut pieces, mut sorter)
-        place(dec, whole, parts, pieces, mut planes)
+        to.put(dec, whole, parts, pieces)
         mcu += 1
     }
     // The data ended early: the rest is mid grey.
@@ -398,7 +398,7 @@ priv fn by_guessing(d: [u8], dec: Decoder, whole: Plan, width: u64, mut planes: 
         parts[0].push_blank(n, 1)
         pieces.clear()
         pieces.push(Piece { part: 0, from: 0, count: n, first: at, dc_add: [0; 4] })
-        place(dec, whole, parts, pieces, mut planes)
+        to.put(dec, whole, parts, pieces)
         at += n
     }
 }
@@ -429,7 +429,7 @@ priv fn sort_dc(whole: Plan, mut parts: Vec<Part>, mut pieces: Vec<Piece>, mut s
 }
 
 /// One worker, following restart markers wherever they turn up.
-priv fn serially(ecs: Entropy, dec: Decoder, plan: Plan, mut planes: Vec<u8>) needs { std.tasks.Tasks } {
+priv fn serially<T: Rows + std.Clone + std.Portable + std.Shareable>(ecs: Entropy, dec: Decoder, plan: Plan, mut to: Window<T>) needs { std.tasks.Tasks } {
     let blocks = plan.count
     let round = plan.mcus_x * std.num.max(1, ROUND_COEFFS / (plan.mcus_x * blocks * 64))
     let parts: Vec<Part> = [Part.new()]
@@ -467,13 +467,13 @@ priv fn serially(ecs: Entropy, dec: Decoder, plan: Plan, mut planes: Vec<u8>) ne
         }
         pieces.clear()
         pieces.push(Piece { part: 0, from: 0, count: want * blocks, first: mcu * blocks, dc_add: [0; 4] })
-        place(dec, plan, parts, pieces, mut planes)
+        to.put(dec, plan, parts, pieces)
         mcu += want
     }
 }
 
 /// Runs the IDCT over every block in `pieces` (consecutive, in order) into the planes.
-priv fn place(dec: Decoder, plan: Plan, parts: Vec<Part>, pieces: Vec<Piece>, mut planes: Vec<u8>) needs { std.tasks.Tasks } {
+fn place(dec: Decoder, plan: Plan, parts: Vec<Part>, pieces: Vec<Piece>, mut planes: Vec<u8>) needs { std.tasks.Tasks } {
     if pieces.is_empty() { return }
     let first = pieces[0].first
     let final = pieces[pieces.len() - 1].first + pieces[pieces.len() - 1].count
@@ -490,7 +490,7 @@ priv fn place(dec: Decoder, plan: Plan, parts: Vec<Part>, pieces: Vec<Piece>, mu
     }
 }
 
-priv fn place_row_of(dec: Decoder, plan: Plan, parts: Vec<Part>, pieces: Vec<Piece>, r: u64, per: u64, mut strip: [u8]) {
+fn place_row_of(dec: Decoder, plan: Plan, parts: Vec<Part>, pieces: Vec<Piece>, r: u64, per: u64, mut strip: [u8]) {
     for pc in pieces {
         let a = std.num.max(pc.first, r * per)
         let b = std.num.min(pc.first + pc.count, (r + 1) * per)

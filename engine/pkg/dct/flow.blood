@@ -1,0 +1,150 @@
+/// Sequential images a few rows at a time: what has been decoded goes to the caller before the rest is, so that neither the
+/// planes nor the pixels are ever all there.
+namespace dct
+
+/// What to do with the rows of an image. A value sees some consecutive rows; values are then joined in order. `fresh` makes
+/// an empty one with the same settings.
+pub trait Rows {
+    fn fresh(proto: Self) -> Self from {};
+    /// Whole rows, the first of them number `y`.
+    fn rows(mut s: Self, y: u64, line: u64, data: [u8]);
+    /// `next` holds rows right after those of `s`.
+    fn join(mut s: Self, move next: Self);
+}
+
+/// An image that [[Flow.run]] can decode, and its size once it is reduced.
+pub struct Flow { pub w: u64, pub h: u64, pub comps: u64, priv dec: Decoder, priv scan: Scan, priv ecs: Entropy, priv denom: u64 }
+
+/// Only for images of one sequential scan with every component: the rest need all of the file before their first row.
+pub fn Flow.open(d: [u8], max_pixels: u64, denom: u64) -> Option<Flow> {
+    let r = try parse_header(d)
+    let .Ok(dec) = move r else { return .None }
+    if dec.progressive || dec.w == 0 || dec.h == 0 || dec.w * dec.h > max_pixels { return .None }
+    let fit = try layout(mut dec, 8 / denom)
+    if fit is .Err(_) { return .None }
+    let at = dec.at
+    while next_marker(d, at) is .Some(m) {
+        let (code, body) = m
+        if code == EOI { return .None }
+        if code != SOS { at = parse_misc(d, body, code, mut dec); continue }
+        at = body + segment_len(d, body)
+        let .Some(scan) = parse_scan(d, body, dec) else { return .None }
+        if scan.comps.len() != dec.comps.len() { return .None }
+        default_tables(mut dec, scan)
+        for sc in scan.comps { dec.comps[sc.comp].latched = true; dec.comps[sc.comp].quant = dec.quants[dec.comps[sc.comp].tq] }
+        let ecs = read_entropy(d, at)
+        at = ecs.end
+        while next_marker(d, at) is .Some(n) {
+            if n.0 == EOI { break }
+            if n.0 == SOS { return .None }
+            at = n.1
+        }
+        let plan = make_plan(dec, scan)
+        if plan.count > 64 || plan.total == 0 { return .None }
+        return .Some(Flow { w: div_up(dec.w, denom), h: div_up(dec.h, denom), comps: dec.comps.len(), dec: move dec, scan: move scan, ecs: move ecs, denom })
+    }
+    .None
+}
+
+/// Bytes of planes worked on at a time.
+const WINDOW: u64 = 2u64 << 20
+
+/// The planes of MCU rows `top..`, of which those from `next` on are not in `all` yet.
+struct Window<T> {
+    /// Whether rows are passed on at all, or `planes` are to be whole.
+    flows: bool,
+    all: T, ups: [Up; 4], convert: Convert, w: u64, h: u64,
+    /// Rows of the image in one of MCUs.
+    per: u64,
+    /// MCU rows that have to be there on each side: smoothing looks at the next samples.
+    near: u64,
+    top: u64, next: u64, planes: Vec<u8>,
+}
+
+/// All the rows through copies of `to`, which come back as one.
+pub fn Flow.run<T: Rows + std.Clone + std.Portable + std.Shareable>(f: Flow, transform: i64, move to: T) -> T needs { std.tasks.Tasks } {
+    let ups: [Up; 4] = [.None; 4]
+    let near: u64 = 0
+    for i in 0..f.comps { ups[i] = plan_up(f.dec, i, 8 / f.denom); if ups[i] is .H1V2 | .H2V2 | .Nearest { near = 1 } }
+    let win = Window { flows: true, all: move to, ups, convert: plan_convert(f.dec, transform), w: f.w, h: f.h, per: f.dec.vmax * 8 / f.denom, near, top: 0, next: 0, planes: [] }
+    sequential_scan(f.ecs, f.dec, f.scan, mut win)
+    // Nothing should be left, but what is would be as empty planes are.
+    while win.next < f.dec.mcus_y { win.grow(f.dec, std.num.min(f.dec.mcus_y, win.next + 16)); win.hand_out(f.dec, std.num.min(f.dec.mcus_y, win.next + 16)) }
+    win.all
+}
+
+/// Makes room for the MCU rows before `to`.
+priv fn Window.grow<T>(mut s: Window<T>, dec: Decoder, to: u64) {
+    let size = (to - s.top) * dec.strip
+    if size > s.planes.len() { s.planes.resize_u8(size, 0) }
+}
+
+/// Passes on the rows that nothing else can change, now that MCU rows before `done` are finished, and lets go of them.
+priv fn Window.hand_out<T: Rows + std.Clone + std.Portable + std.Shareable>(mut s: Window<T>, dec: Decoder, done: u64) needs { std.tasks.Tasks } {
+    let limit = if done >= dec.mcus_y { dec.mcus_y } else { done.saturating_sub(s.near) }
+    if limit <= s.next { return }
+    let group = std.num.max(1, 262144 / dec.strip)
+    let parts: Vec<(u64, u64)> = []
+    let a = s.next
+    while a < limit { let b = std.num.min(limit, a + group); if a * s.per < s.h { parts.push((a, b)) }; a = b }
+    let model = Rows.fresh(s.all)
+    let (planes, top, per, w, h, ups, convert) = (s.planes.view_of(), s.top, s.per, s.w, s.h, s.ups, s.convert)
+    let line = w * dec.comps.len()
+    let made = std.tasks.par_map_dynamic(parts, 1) { r =>
+        let one: T = Rows.fresh(model)
+        let first = r.0 * per
+        let out: Vec<u8> = Vec.zeroed_u8((std.num.min(h, r.1 * per) - first) * line)
+        render_rows(dec, planes, top, ups, convert, w, h, first, mut out.view_of_mut())
+        Rows.rows(mut one, first, line, out)
+        one
+    }
+    for one in move made { Rows.join(mut s.all, move one) }
+    s.next = limit
+    let keep = limit.saturating_sub(s.near)
+    if keep > s.top {
+        let gone = (keep - s.top) * dec.strip
+        let rest = s.planes.len().saturating_sub(gone)
+        if rest > 0 { s.planes.copy_within(0, gone, rest) }
+        s.planes.truncate(rest)
+        s.top = keep
+    }
+}
+
+/// Takes blocks that come right after those before.
+fn Window.put<T: Rows + std.Clone + std.Portable + std.Shareable>(mut s: Window<T>, dec: Decoder, plan: Plan, parts: Vec<Part>, pieces: Vec<Piece>) needs { std.tasks.Tasks } {
+    if !s.flows { place(dec, plan, parts, pieces, mut s.planes); return }
+    if pieces.is_empty() { return }
+    let first = pieces[0].first
+    let final = pieces[pieces.len() - 1].first + pieces[pieces.len() - 1].count
+    if final <= first { return }
+    let per = plan.mcus_x * plan.rows * plan.count
+    let r = first / per
+    let end = std.num.min((final - 1) / per + 1, dec.mcus_y)
+    let step = std.num.max(4, WINDOW / dec.strip)
+    while r < end {
+        let to = std.num.min(end, r + step)
+        s.grow(dec, to)
+        let from = r
+        let rows = s.planes.slice_mut((from - s.top) * dec.strip, (to - s.top) * dec.strip)
+        if final - first < 2048 { rows.chunks_mut_each(dec.strip) { k, mut strip => place_row_of(dec, plan, parts, pieces, from + k, per, mut strip) } }
+        else { std.tasks.par_for_chunks_mut(mut rows, dec.strip) { k, mut strip => place_row_of(dec, plan, parts, pieces, from + k, per, mut strip) } }
+        let last = final >= plan.total * plan.count && to == end
+        // Few rows do not keep every worker busy: they wait for more.
+        if last || (to - s.next) * dec.strip >= WINDOW { s.hand_out(dec, if last { dec.mcus_y } else { std.num.min(to, final / per) }) }
+        r = to
+    }
+}
+
+/// For planes that are to be whole.
+struct Nobody {}
+impl Rows for Nobody {
+    fn fresh(proto: Self) -> Self { Nobody {} }
+    fn rows(mut s: Self, y: u64, line: u64, data: [u8]) {}
+    fn join(mut s: Self, move next: Self) {}
+}
+/// A sequential scan into whole planes.
+fn scan_whole(ecs: Entropy, dec: Decoder, scan: Scan, mut planes: Vec<u8>) needs { std.tasks.Tasks } {
+    let win: Window<Nobody> = Window { flows: false, all: Nobody {}, ups: [.None; 4], convert: .Copy, w: 0, h: 0, per: 0, near: 0, top: 0, next: 0, planes: std.mem.take(mut planes) }
+    sequential_scan(ecs, dec, scan, mut win)
+    planes = std.mem.take(mut win.planes)
+}
