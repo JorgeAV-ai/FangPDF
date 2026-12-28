@@ -43,6 +43,12 @@ struct State {
 }
 
 /// Everything that lives as long as the page.
+/// An image inside a content stream that is run many times: its dictionary, where the content goes on, and its samples.
+struct Inline { o: cos.Obj, after: u64, data: cos.Decoded }
+/// Bytes of samples in one of those, and in all.
+const INLINE_MOST: u64 = 1 << 16
+const INLINES_MOST: u64 = 8u64 << 20
+
 pub struct Ctx {
     book: Book,
     items: Vec<Item>,
@@ -124,6 +130,11 @@ pub struct Ctx {
     echo_px: u64,
     /// The forms and glyph procedures being drawn now, outermost first.
     within: Vec<u64> = [],
+    /// The glyph procedure being run and how deep, or 0; and the stencils inside those, by procedure and place, unpacked.
+    proc: u64 = 0,
+    proc_depth: u32 = 0,
+    inlines: Map<(u64, u64), Inline>,
+    inline_bytes: u64 = 0,
     /// Finished form tiles: (form, inherited state, size) to a texture source.
     tiles: Map<(u64, u64, u32), u32>,
     /// Matrix patterns are relative to: the one of the page, form or cell being run.
@@ -157,7 +168,7 @@ pub struct Ctx {
 fn Ctx.new() -> Ctx {
     Ctx {
         book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), font_twins: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), parted: Set.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), once: Set.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
-        faint: Map.new(), shades: Map.new(), keep: Keep.new(), base: geo.Mat.identity(), deadline: color.Due.after(std.perf.now_ns(), MAX_NS),
+        faint: Map.new(), inlines: Map.new(), shades: Map.new(), keep: Keep.new(), base: geo.Mat.identity(), deadline: color.Due.after(std.perf.now_ns(), MAX_NS),
     }
 }
 
@@ -239,6 +250,19 @@ fn Ctx.painted(c: Ctx, from: u64) -> geo.IRect {
 
 /// Adds edges to the pool and answers their index.
 fn Ctx.shape(mut c: Ctx, move e: rast.Edges) -> u32 { let k = c.book.spots.len().to_u32(); c.book.spots.push(Spot {}); c.book.place(k, move e, false); k }
+/// The same for the frame of a picture: when there are thousands they go together. Not for clips, whose lines are looked at again.
+fn Ctx.frame(mut c: Ctx, move e: rast.Edges) -> u32 {
+    if c.book.edges.len() < SHAPES_APART || e.lines.len() > 16 { return c.shape(move e) }
+    let n = c.book.pools.len()
+    if n == 0 || c.book.pools[n - 1].len() + 64 > c.book.pools[n - 1].cap() { c.book.pools.push(Vec.with_capacity(1 << 15)) }
+    let k = c.book.spots.len().to_u32()
+    c.book.spots.push(Spot {})
+    c.book.place(k, move e, true)
+    k
+}
+/// Shapes with room of their own before those of pictures share it.
+const SHAPES_APART: u64 = 1024
+
 
 fn Ctx.paint_edges(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move e: rast.Edges, even_odd: bool, ink: Ink, alpha: f32, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let box = e.box.meet(s.clip_box)
@@ -909,7 +933,8 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     let key = (id, if w * h < STREAM_MIN { (block(w, dw) << 32) ^ block(h, dh) } else { (texels_for(w, dw) << 32) ^ texels_for(h, dh) ^ (1u64 << 63) }, tint)
     let at = if id == 0 { NONE } else { c.rasters.get_cloned(key) ?? NONE }
     let source = NONE
-    if at == NONE { source = c.exact_image(mut d, res, o, data, m, box, ink, id) }
+    // A letter made of dots is small and comes many times: its exact picture takes less than its samples, however often it does.
+    if at == NONE { source = c.exact_image(mut d, res, o, data, m, box, ink, if data is .None { id } else { 0 }) }
     if source == NONE {
         if at == NONE {
             // The first time, only what is seen of a huge one; if it comes back, all of it.
@@ -941,7 +966,7 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
             source = (c.book.sources.len() - 1).to_u32()
         }
     }
-    let shape = c.shape(move e)
+    let shape = c.frame(move e)
     // An image's own soft mask takes the place of the one in the graphics state (ISO 32000-1, 11.6.5.3).
     let own = d.get(o, "SMask")
     let it = Item { op: .Image, blend: s.blend, shape: shape, clip: clip, smask: if own is .Stream(_) { NONE } else { s.smask }, alpha: s.fill_alpha, source: source, box: box }
@@ -1095,7 +1120,12 @@ fn Ctx.show(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut s: State, mut t: TextS
                 let locked = c.locked
                 let base = c.base
                 c.within.push(id)
+                let outer = (c.proc, c.proc_depth)
+                c.proc = id
+                c.proc_depth = depth + 1
                 c.run(mut d, if own is .Null { res } else { own }, st.data, q, depth + 1)
+                c.proc = outer.0
+                c.proc_depth = outer.1
                 let _ = c.within.pop() catch { _ => 0 }
                 c.locked = locked
                 c.base = base
@@ -1638,10 +1668,28 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
 
 /// BI ... ID data EI. Returns the position after EI.
 fn Ctx.inline_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], at: u64, s: State, depth: u32) -> u64 needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    // Letters made of dots: read once, and not once for every letter of the page.
+    let again = c.proc != 0 && c.proc_depth == depth
+    let key = (c.proc, at)
+    if again { if c.inlines.get_cloned(key) is .Some(q) {
+        c.image(mut d, res, q.o, .Some(std.mem.replace(mut q.data, cos.Decoded { data: [], codec: .None, complete: true })), s, depth)
+        return q.after
+    } }
     let (o, p) = d.parse_image_dict(src, at)
     if !is_dict(o) { return std.num.max(p, at) }
     let (begin, end, after) = inline_span(mut d, res, src, p, o)
     let q = d.decode_with(o, src[begin..end], MAX_STREAM)
+    if again && c.inline_bytes < INLINES_MOST && is_stencil(mut d, o) && (q.codec is .None | .Fax(_)) {
+        let w = std.num.max(0, image_int(mut d, o, "Width", "W", 0)).to_u64()
+        let h = std.num.max(0, image_int(mut d, o, "Height", "H", 0)).to_u64()
+        if (w + 7) / 8 * h <= INLINE_MOST && w <= INLINE_MOST * 8 && q.data.len() <= INLINE_MOST {
+            if samples(mut d, res, o, q.clone(), true, 1) is .Some(v) { if v.w == w && v.h == h && v.bpc == 1 && v.data.len() <= INLINE_MOST {
+                c.inline_bytes += v.data.len() + 256
+                q = cos.Decoded { data: std.mem.take(mut v.data), codec: .None, complete: true }
+                c.inlines.insert(key, Inline { o: o, after: after, data: q.clone() })
+            } }
+        }
+    }
     c.image(mut d, res, o, .Some(move q), s, depth)
     after
 }

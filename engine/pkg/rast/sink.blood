@@ -257,7 +257,7 @@ fn Sink.finish(move s: Sink) -> Edges {
 /// Leaves a small shape only the room it takes: a drawing has them by the hundred thousand, all kept until it is painted.
 pub fn Edges.slim(mut e: Edges) {
     let n = e.lines.len()
-    if n >= BIN_MIN * 4 { return }
+    if !e.bins.is_empty() { return }
     // Nobody asks which edges may cross where none do.
     if e.safe && !e.keys.is_empty() { e.keys = [] }
     if e.lines.cap() > n + n / 8 { e.lines = std.slice.to_vec(e.lines.view_of()) }

@@ -1070,3 +1070,39 @@ test "with only the colors and opacities that are seen, texels are the same" {
         assert got == want && p == q && s == t && p == part
     }
 }
+
+test "letters made of dots look like the same pictures in the page" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let dots = "BI /W 8 /H 3 /BPC 1 /IM true /D[1 0] /F /AHx ID 7E7E18> EI"
+        let g = "1 0 0 0 1 1 d1 $dots"
+        let font = "10 0 obj<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/FirstChar 97/LastChar 97/Widths[1]/Encoding<</Differences[97/a]>>/CharProcs<</a 11 0 R>>>>endobj\n11 0 obj<</Length ${g.len()}>>stream\n$g\nendstream endobj\n"
+        // More of them than the shapes that have room of their own.
+        let text = "0 0 1 rg BT /T 1 Tf\n"
+        let plain = "0 0 1 rg\n"
+        for i in 0..1500u64 {
+            let x = (i % 40).to_f64() * 2.375 + 1.25
+            let y = (i / 40).to_f64() * 2.5 + 2.125
+            text.push("2.25 0 0 2.25 $x $y Tm (a) Tj\n")
+            plain.push("q 2.25 0 0 2.25 $x $y cm $dots Q\n")
+        }
+        text.push("ET")
+        let a = shot("", "/Font<</T 10 0 R>>", text, font)
+        let b = shot("", "", plain, "")
+        assert a.len() == 30000 && b.len() == 30000
+        for i in 0..a.len() { assert std.num.max(a[i], b[i]) - std.num.min(a[i], b[i]) <= 1 }
+        assert at(a, 50, 50) != [255u8, 255, 255]
+    }
+}
+
+test "clips keep their lines when there are thousands of pictures" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let dot = "BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000> EI"
+        let many = ""
+        for i in 0..1500u64 { many.push("q 1 0 0 1 ${i % 50} ${i / 50} cm $dot Q\n") }
+        // The clip goes round the picture: its edges count once and not twice.
+        let last = "q 20.5 50.5 30.25 20.25 re W n 30.25 0 0 20.25 20.5 50.5 cm $dot Q"
+        let a = shot("", "", "$many$last", "")
+        let b = shot("", "", last, "")
+        for y in 25..55u64 { for x in 15..60u64 { assert at(a, x, y) == at(b, x, y) } }
+    }
+}

@@ -193,6 +193,16 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
         }
     }
     if it.source != NONE && !slow && !layer.joint && layer.alone.is_empty() && (it.op is .Image) && (it.blend is .Normal) {
+        if book.sources[it.source.to_u64()] is .Mark(p) {
+            if p.box.meet(b) == b {
+                for y in b.y0..b.y1 {
+                    let r = (y - b.y0).to_u64() * w
+                    let at = row_at(layer.box, b.x0, y) * 4
+                    p.over(book.marks, mut layer.px.items.slice_mut(at, at + w * 4), m.data.view_of()[r..r + w], b.x0, y, it.alpha)
+                }
+                return
+            }
+        }
         if book.sources[it.source.to_u64()] is .Picture(p) {
             if p.box.meet(b) == b {
                 for y in b.y0..b.y1 {
@@ -217,6 +227,7 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
             .Web(v) => web_rows(v, it.rgb, b, mut rows),
             .Frieze(g) => frieze_rows(g, b, mut rows),
             .Picture(p) => p.rows(b, mut rows),
+            .Mark(p) => p.rows(book.marks, b, mut rows),
             .Stamps(v) => stamp_rows(v, it.rgb, b, mut rows),
             .Shade(q) => {
                 let s = q.view()

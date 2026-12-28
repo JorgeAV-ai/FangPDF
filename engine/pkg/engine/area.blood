@@ -908,6 +908,36 @@ fn Picture.over(p: Picture, mut dst: [f32], cov: [u8], x: i32, y: i32, alpha: f3
     }
 }
 
+/// The texel of a [[Mark]] whose opacity is `v`, premultiplied.
+@inline(always)
+fn Mark.texel(p: Mark, v: u8) -> simd<f32, 4> { let k = UNIT[v.to_u64()]; std.simd.f32x4.from_array([k * p.ink[0], k * p.ink[1], k * p.ink[2], k]) }
+/// [[Picture.rows]] of one of `marks`.
+@overflow(wrap)
+fn Mark.rows(p: Mark, marks: [u8], b: geo.IRect, mut out: Vec<f32>) {
+    out.clear()
+    out.reserve(area4(b))
+    let w = p.box.w().to_i64()
+    for y in b.y0..b.y1 {
+        let r = p.at + std.num.clamp((y - p.box.y0).to_i64(), 0, p.box.h().to_i64() - 1).to_u64() * w.to_u64()
+        for x in b.x0..b.x1 { for q in std.simd.f32x4.to_array(p.texel(marks[r + std.num.clamp((x - p.box.x0).to_i64(), 0, w - 1).to_u64()])) { out.push(q) } }
+    }
+}
+/// [[Picture.over]] of one of `marks`.
+@overflow(wrap)
+fn Mark.over(p: Mark, marks: [u8], mut dst: [f32], cov: [u8], x: i32, y: i32, alpha: f32) {
+    let from = p.at + (y - p.box.y0).to_u64() * p.box.w().to_u64() + (x - p.box.x0).to_u64()
+    let k = alpha / 255.0f32
+    let one = std.simd.f32x4.splat(1.0)
+    for i in 0..std.num.min(dst.len() / 4, cov.len()) {
+        let c = cov[i].to_f32() * k
+        let s = p.texel(marks[from + i])
+        let sa = std.simd.f32x4.lane(s, 3) * c
+        if sa > 0.0 { std.simd.f32x4.store_slice(s * std.simd.f32x4.splat(c) + std.simd.f32x4.load_slice(dst, i * 4) * (one - std.simd.f32x4.splat(sa)), mut dst, i * 4) }
+    }
+}
+/// Pixels of the biggest [[Mark]].
+const MARK_MOST: u64 = 1 << 12
+
 /// The exact picture of an image under the page pixels of `at.box`. `src` is decoded only when it is
 /// needed. None when the image has to go the ordinary way.
 fn area_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Decoded>, at: Place, ink: [f32; 3], dw: f64, dh: f64, stencil: bool, mut keep: Again) -> Option<Picture> needs { std.tasks.Tasks } {
@@ -1092,7 +1122,13 @@ fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: O
     if keep.id != 0 { c.kept = move keep }
     let .Some(p) = move done else { return NONE }
     c.exact_bytes += cells * (p.v.n + (if p.a.rows.is_empty() { 0 } else { 1 }))
-    c.book.sources.push(.Picture(move p))
+    let inks = p.ink
+    let area = p.box
+    if inks is .Some(q) && cells <= MARK_MOST && p.v.n == 1 && p.v.rows.len() == area.h().to_u64() && p.v.w == area.w().to_u64() {
+        let first = c.book.marks.len()
+        for y in 0..p.v.rows.len() { c.book.marks.push_bytes(p.v.row(y)) }
+        c.book.sources.push(.Mark(Mark { box: area, at: first, ink: q }))
+    } else { c.book.sources.push(.Picture(move p)) }
     let last = (c.book.sources.len() - 1).to_u32()
     if id != 0 { c.exact.insert(id, Exact { times: used + 1, m: m, tint: tint, box: box, source: last }) }
     last

@@ -97,7 +97,7 @@ fn twins_of(mut todo: Vec<Pending>) {
 }
 
 /// Shapes of a crowd flattened at a time: until they are packed together each one takes room of its own.
-const CROWD_STEP: u64 = 1 << 15
+const CROWD_STEP: u64 = 1 << 13
 /// Fewer shapes than this are not worth waking the workers for.
 const LAZY_MIN: u64 = 48
 
