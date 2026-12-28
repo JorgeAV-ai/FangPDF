@@ -28,6 +28,9 @@ pub shareable service Jit default Jit.Off {
     fn gpu_poll(g: u64, job: u64, wait: bool) -> u32;
     /// Gives back a buffer or a finished job.
     fn gpu_release(g: u64, o: u64);
+    /// Processor time of this program so far, and the time its threads were ready to run, in the same unit: with other programs
+    /// in the way the second is longer. Zeros where nobody knows.
+    fn busy() -> (u64, u64);
 }
 pub layer Jit.Off: Jit {
     fn on() -> bool { false }
@@ -41,6 +44,7 @@ pub layer Jit.Off: Jit {
     fn gpu_run(g: u64, buffers: [u64], words: [u32], threads: u64) -> u64 { 0 }
     fn gpu_poll(g: u64, job: u64, wait: bool) -> u32 { 2 }
     fn gpu_release(g: u64, o: u64) {}
+    fn busy() -> (u64, u64) { (0, 0) }
 }
 
 // Words at the start of the memory of the lanes.

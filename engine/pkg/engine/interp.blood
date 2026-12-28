@@ -64,6 +64,7 @@ pub struct Ctx {
     filled: Map<(u64, u64), (u32, f32)>,
     fonts: Vec<Font>,
     font_ids: Map<u64, u32>,
+    font_twins: Map<str, u32>,
     /// Pattern cells: (pattern, texels, color of an uncolored one) to a texture source, and those averaged for a certain pixel.
     cells: Map<(u64, u64, u64), u32>,
     softened: Map<(u32, u64), u32>,
@@ -117,9 +118,9 @@ pub struct Ctx {
     hidden: u32 = 0,
     /// Glyph procedures that only give a shape (d1) keep the caller's color.
     locked: bool = false,
-    deadline: u64,
+    deadline: color.Due,
     /// Shapes not flattened by now stay out.
-    settle_by: u64 = 18446744073709551615,
+    settle_by: color.Due = color.Due.never(),
     steps: u64 = 0,
     /// Pattern cells being run inside one another, and how many ran directly so far.
     nest: u32 = 0,
@@ -139,8 +140,8 @@ pub struct Ctx {
 }
 fn Ctx.new() -> Ctx {
     Ctx {
-        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
-        faint: Map.new(), shades: Map.new(), keep: Keep.new(), base: geo.Mat.identity(), deadline: std.perf.now_ns() + MAX_NS,
+        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), font_twins: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
+        faint: Map.new(), shades: Map.new(), keep: Keep.new(), base: geo.Mat.identity(), deadline: color.Due.after(std.perf.now_ns(), MAX_NS),
     }
 }
 
@@ -189,7 +190,7 @@ fn Ctx.painted(c: Ctx, from: u64) -> geo.IRect {
 /// Adds edges to the pool and answers their index.
 fn Ctx.shape(mut c: Ctx, move e: rast.Edges) -> u32 { c.book.edges.push(move e); (c.book.edges.len() - 1).to_u32() }
 
-fn Ctx.paint_edges(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move e: rast.Edges, even_odd: bool, ink: Ink, alpha: f32, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.paint_edges(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move e: rast.Edges, even_odd: bool, ink: Ink, alpha: f32, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let box = e.box.meet(s.clip_box)
     if box.is_empty() || ink.none || c.hidden > 0 { return }
     if !(ink.pattern is .Null) && relate(e, even_odd, box) is .Outside { return }
@@ -200,7 +201,7 @@ fn Ctx.paint_edges(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move e: r
 }
 
 /// Paints a shape that is flattened later. Patterns need its edges at once.
-fn Ctx.paint_shape(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move q: Pending, bounds: geo.IRect, even_odd: bool, ink: Ink, alpha: f32, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.paint_shape(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move q: Pending, bounds: geo.IRect, even_odd: bool, ink: Ink, alpha: f32, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let box = bounds.meet(s.clip_box)
     if box.is_empty() || ink.none || c.hidden > 0 { return }
     if !(ink.pattern is .Null) {
@@ -287,7 +288,7 @@ const MAX_DIRECT: u64 = 6000
 /// A letter with no side longer than this many pixels: tens of thousands of them on one pixel would not change it.
 const NOTHING: f64 = 0.0003
 
-fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Item, ink: Ink, alpha: f32, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Item, ink: Ink, alpha: f32, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     if depth > MAX_DEPTH || c.late() { return }
     let p = ink.pattern
     let m = matrix_of(mut d, p, "Matrix").then(c.base)
@@ -360,6 +361,7 @@ fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Ite
         // Few enough: run the cell once per tile, exactly where it goes.
         let q = State { ctm: m, clip: s.clip, clip_box: s.clip_box }
         let e = std.mem.replace(mut c.book.edges[it.shape.to_u64()], rast.Edges { lines: [], box: geo.IRect {} })
+        if e.cast != 0 { c.book.edges[it.shape.to_u64()] = move e; e = rast.Edges { lines: [], box: geo.IRect {} }; let _ = c.book.cast(it.shape, mut e) }
         c.add_clip(mut q, move e, it.even_odd)
         let group = alpha < 1.0 || !(s.blend is .Normal) || s.smask != NONE || c.knock
         let g = if group { c.open_group(s, true, false, alpha, q.clip_box) } else { MISSING }
@@ -388,7 +390,7 @@ fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Ite
 }
 
 /// Answers the clip of the cell's box, unless it does not cut anything.
-fn Ctx.run_cell(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, data: [u8], m: geo.Mat, cell: geo.Rect, q: State, ink: Ink, colored: bool, depth: u32) -> u32 needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.run_cell(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, data: [u8], m: geo.Mat, cell: geo.Rect, q: State, ink: Ink, colored: bool, depth: u32) -> u32 needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let s = q
     s.ctm = m
     let p = geo.Path.new()
@@ -409,7 +411,7 @@ fn Ctx.run_cell(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, data: [u8], m: geo.Mat
 }
 
 /// Stores the items built so far as a scene and puts `saved` back.
-fn Ctx.seal(mut c: Ctx, move saved: Vec<Item>) -> u32 needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.seal(mut c: Ctx, move saved: Vec<Item>) -> u32 needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let mine = std.mem.replace(mut c.items, move saved)
     if mine.len() >= CHAIN_MIN || c.book.chains.len() > 0 { c.find_chains(mut mine) }
     c.unsew(mut mine)
@@ -472,7 +474,7 @@ fn blend_of(n: str) -> Option<Blend> {
     })
 }
 
-fn Ctx.set_state(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, mut s: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.set_state(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, mut s: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     for i in 0..std.num.min(d.dict_len(o), 64) {
         let (key, raw) = d.dict_at(o, i)
         let v = d.resolve(raw)
@@ -510,7 +512,7 @@ fn Ctx.set_dash(mut c: Ctx, mut s: State, move a: Vec<f64>, phase: f64) {
 }
 fn Ctx.dash_of(c: Ctx, s: State) -> Vec<f64> { if s.dash == NONE { [] } else { c.dashes[s.dash.to_u64()].clone() } }
 
-fn Ctx.load_smask(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, s: State, depth: u32) -> u32 needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.load_smask(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, s: State, depth: u32) -> u32 needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let g = d.get(o, "G")
     if !(g is .Stream(_)) || depth > MAX_DEPTH { return NONE }
     let kind = d.get(o, "S")
@@ -591,7 +593,7 @@ fn tile_side(v: f64) -> u32 { let s: u32 = 16; while (s - 2 * QUAD_EDGE).to_f64(
 /// Draws a small, often repeated form from a texture of itself. Only for forms whose result cannot depend on what is under
 /// them: isolated groups, and content that never blends, which composes the same one object at a time or all at once.
 /// The texture has at least twice the pixels it is shown at. False when the form has to be drawn the ordinary way.
-fn Ctx.tile(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, isolated: bool, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.tile(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, isolated: bool, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let id = ref_key(f)
     let use_ = c.forms.get_cloned(id) ?? FormUse {}
     if id == 0 || c.knock || c.under || use_.uses < TILE_USES || !(use_.pure || isolated) || !(outer.fill.pattern is .Null) || !(outer.line.pattern is .Null) { return false }
@@ -667,7 +669,7 @@ const ECHO_SIDE: i32 = 8192
 
 /// Draws a form of any size again by copying the pixels it had, when it is the same but for whole pixels and its paths take
 /// longer than that. For the same forms as [[Ctx.tile]].
-fn Ctx.echo(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, isolated: bool, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.echo(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, isolated: bool, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let id = ref_key(f)
     let use_ = c.forms.get_cloned(id) ?? FormUse {}
     if id == 0 || c.dense || c.knock || c.under || outer.line_alpha != outer.fill_alpha || use_.uses < ECHO_USES || !(use_.pure || isolated) || !(outer.fill.pattern is .Null) || !(outer.line.pattern is .Null) { return false }
@@ -747,7 +749,7 @@ fn Ctx.echo(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
 struct Echo { source: u32 = NONE, x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0, uses: u32 = 0, never: bool = false }
 
 /// Draws form XObject `f` (Matrix, BBox and Group applied) with state `s`.
-fn Ctx.form(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, depth: u32, bare: bool) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.form(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, depth: u32, bare: bool) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     if depth > MAX_DEPTH || c.late() { return }
     let gk = d.get(f, "Group")
     let gs = d.get(gk, "S")
@@ -807,7 +809,7 @@ fn Ctx.form(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
     }
     c.blended = c.blended || blended
 }
-fn Ctx.form_content(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.form_content(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     // A form inside itself is an error, and drawing it could take four times as many copies at every level.
     let id = ref_key(f)
     if s.clip_box.is_empty() || (id != 0 && c.within.contains(id)) { return }
@@ -821,7 +823,7 @@ fn Ctx.form_content(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s: Sta
     c.base = base
 }
 /// The form's BBox and content, for a caller that has already dealt with Matrix and Group.
-fn Ctx.form_body(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s0: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.form_body(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s0: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let s = s0
     let bb = box_of_dict(mut d, f)
     if bb.len() >= 4 { let p = geo.Path.new(); let r = rect_of(bb); p.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0); c.add_clip(mut s, rast.flatten_in(p, s.ctm, TOL, roomy(s.clip_box)), false) }
@@ -831,7 +833,7 @@ fn Ctx.form_body(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s0: State
 // ---- images ----
 
 /// Draws an image on the unit square. Rasters are kept by identity, so an image used again is not decoded again.
-fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Option<cos.Decoded>, s: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Option<cos.Decoded>, s: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let p = geo.Path.new()
     p.rect(0.0, 0.0, 1.0, 1.0)
     let e = rast.flatten_in(p, s.ctm, TOL, roomy(s.clip_box))
@@ -911,7 +913,7 @@ fn whole_pixels(m: geo.Mat, room: geo.IRect, outwards: bool) -> rast.Edges {
 }
 fn is_stencil(mut d: cos.Doc, o: cos.Obj) -> bool { let v = image_key(mut d, o, "ImageMask", "IM"); v is .Bool(true) }
 
-fn Ctx.xobject(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, name: str, s: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.xobject(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, name: str, s: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let list = d.get(res, "XObject")
     let o = d.get(list, name)
     if !(o is .Stream(_)) { return }
@@ -933,13 +935,34 @@ fn Ctx.xobject(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, name: str, s: State, de
 
 // ---- text ----
 
+/// Writes down all a font says but its name in the file: two that say the same are the same. False if it takes too long to say.
+fn font_words(mut d: cos.Doc, o: cos.Obj, mut out: str) -> bool {
+    let n = d.dict_len(o)
+    if n > 16 { return false }
+    for i in 0..n {
+        let (key, v) = d.dict_at(o, i)
+        if key == "Name" { continue }
+        match v {
+            .Name(_) => out.push("/$key/${d.name(v)} "),
+            .Int(x) => out.push("/$key $x "),
+            .Ref { num, gen } => out.push("/$key $num $gen R "),
+            _ => return false,
+        }
+    }
+    true
+}
 fn Ctx.font_of(mut c: Ctx, mut d: cos.Doc, raw: cos.Obj) -> u32 needs { std.tasks.Tasks, std.sys.Fs } {
     let k = ref_key(raw)
     if k != 0 { if c.font_ids.get_cloned(k) is .Some(v) { return v } }
     let o = d.resolve(raw)
     if !is_dict(o) { return NONE }
+    // Some files write the same font down again for every line of text.
+    let same = ""
+    let known = font_words(mut d, o, mut same) && !same.is_empty()
+    if known { if c.font_twins.get_cloned(same) is .Some(v) { if k != 0 { c.font_ids.insert(k, v) }; return v } }
     c.fonts.push(load_font(mut d, o))
     let v = (c.fonts.len() - 1).to_u32()
+    if known { c.font_twins.insert(same, v) }
     if k != 0 { c.font_ids.insert(k, v) }
     v
 }
@@ -949,7 +972,7 @@ const MOST_CLIP: u64 = 50_000_000
 
 struct TextState { tm: geo.Mat, lm: geo.Mat, clip: Vec<f32>, clip_box: geo.IRect, clipping: bool }
 
-fn Ctx.show(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut s: State, mut t: TextState, str_: [u8], depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.show(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut s: State, mut t: TextState, str_: [u8], depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     if s.font == NONE { return }
     let fi = s.font.to_u64()
     let at: u64 = 0
@@ -1021,7 +1044,7 @@ fn Ctx.show(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut s: State, mut t: TextS
     }
 }
 
-fn Ctx.draw_glyph(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, mut t: TextState, fi: u64, gid: u32, m: geo.Mat, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.draw_glyph(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, mut t: TextState, fi: u64, gid: u32, m: geo.Mat, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let k = c.fonts[fi].glyph(gid).to_u64()
     if c.fonts[fi].paths[k].is_empty() { return }
     let mode = s.mode
@@ -1059,7 +1082,7 @@ fn Ctx.draw_glyph(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, mut t: Tex
     }
 }
 
-fn Ctx.stroke_path(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move p: geo.Path, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.stroke_path(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move p: geo.Path, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let pen: Option<rast.Stroke> = .Some(rast.Stroke { width: s.width, cap: s.cap, join: s.join, miter: s.miter, dash: c.dash_of(s), phase: s.phase })
     if s.cap is .Square { p = drop_points(move p); if p.is_empty() { return } }
     let b = reach(p, s.ctm, pen)
@@ -1165,7 +1188,7 @@ fn Frame.new(s: State) -> Frame {
 const TAPE_MIN: u64 = 262_144
 
 /// Runs one content stream. `s0` is the state it starts with; nothing it does outlives it except the items.
-fn Ctx.run(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], s0: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.run(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], s0: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     if depth > MAX_DEPTH + 4 || c.stopped { return }
     let f = Frame.new(s0)
     let hidden0 = c.hidden
@@ -1175,7 +1198,7 @@ fn Ctx.run(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], s0: State, depth
     c.hidden = hidden0
 }
 /// Runs more content in the frame `f`.
-fn Ctx.read_on(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.read_on(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     if src.len() < TAPE_MIN {
         let at: u64 = 0
         while c.step(mut d, res, src, mut f, mut at, depth) {}
@@ -1183,7 +1206,7 @@ fn Ctx.read_on(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame
         c.play_all(mut d, res, src, mut f, tapes(src, 131_072), depth)
     }
 }
-fn Ctx.play_all(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, move all: Vec<Tape>, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.play_all(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, move all: Vec<Tape>, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let i: u64 = 0
     let on = true
     while i < all.len() && on {
@@ -1203,7 +1226,7 @@ fn Ctx.play_all(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Fram
 }
 
 /// Runs a tape; false when the page has to stop.
-fn Ctx.play(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, t: Tape, id: u32, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.play(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, t: Tape, id: u32, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let k: u64 = 0
     let slow: u64 = 0
     let run: u64 = 0
@@ -1226,21 +1249,21 @@ fn Ctx.play(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, t
             f.cur = [v[k - 2], v[k - 1]]
             oi = e
         }
-        else if op == T_LINE { let x = v[k]; let y = v[k + 1]; k += 2; f.cur = [x, y]; if f.path.is_empty() { f.start = [x, y]; f.path.move_to(x, y) } else { f.path.line_to(x, y) } }
+        else if op == T_LINE { let x = v[k]; let y = v[k + 1]; k += 2; if !f.path.is_empty() { f.cur = [x, y]; f.path.line_to(x, y) } }
         else if op == T_MOVE { let x = v[k]; let y = v[k + 1]; k += 2; f.cur = [x, y]; f.start = [x, y]; f.path.move_to(x, y) }
         else if op == T_CURVE {
-            if f.path.is_empty() { f.start = [v[k], v[k + 1]]; f.path.move_to(v[k], v[k + 1]) }
-            f.path.cubic_to(v[k], v[k + 1], v[k + 2], v[k + 3], v[k + 4], v[k + 5]); f.cur = [v[k + 4], v[k + 5]]; k += 6
+            if !f.path.is_empty() { f.path.cubic_to(v[k], v[k + 1], v[k + 2], v[k + 3], v[k + 4], v[k + 5]); f.cur = [v[k + 4], v[k + 5]] }
+            k += 6
         }
         else if op == T_CLOSE { if !f.path.is_empty() { f.path.close(); f.cur = f.start } }
         else if op == T_RECT { f.path.rect(v[k], v[k + 1], v[k + 2], v[k + 3]); f.cur = [v[k], v[k + 1]]; f.start = f.cur; k += 4 }
         else if op == T_CURVE_V {
-            if f.path.is_empty() { f.cur = [v[k], v[k + 1]]; f.start = f.cur; f.path.move_to(v[k], v[k + 1]) }
-            f.path.cubic_to(f.cur[0], f.cur[1], v[k], v[k + 1], v[k + 2], v[k + 3]); f.cur = [v[k + 2], v[k + 3]]; k += 4
+            if !f.path.is_empty() { f.path.cubic_to(f.cur[0], f.cur[1], v[k], v[k + 1], v[k + 2], v[k + 3]); f.cur = [v[k + 2], v[k + 3]] }
+            k += 4
         }
         else if op == T_CURVE_Y {
-            if f.path.is_empty() { f.start = [v[k], v[k + 1]]; f.path.move_to(v[k], v[k + 1]) }
-            f.path.cubic_to(v[k], v[k + 1], v[k + 2], v[k + 3], v[k + 2], v[k + 3]); f.cur = [v[k + 2], v[k + 3]]; k += 4
+            if !f.path.is_empty() { f.path.cubic_to(v[k], v[k + 1], v[k + 2], v[k + 3], v[k + 2], v[k + 3]); f.cur = [v[k + 2], v[k + 3]] }
+            k += 4
         }
         else if op == T_STROKE || op == T_FILL { c.exec(mut d, res, src, mut f, if op == T_FILL { .Fill } else { .Stroke }, 0, depth); if !c.tick() { return false } }
         else if op == T_SEGMENTS {
@@ -1315,7 +1338,7 @@ fn Ctx.play(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, t
 }
 
 /// Each polygon filled on its own.
-fn Ctx.polygons(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut f: Frame, v: [f64], sizes: [u8], depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.polygons(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut f: Frame, v: [f64], sizes: [u8], depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let i: u64 = 0
     for z in sizes {
         let e = i + z.to_u64() * 2
@@ -1330,17 +1353,17 @@ fn Ctx.polygons(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut f: Frame, v: [f64]
 }
 
 /// Counts one operator and watches the clock.
-fn Ctx.tick(mut c: Ctx) -> bool {
+fn Ctx.tick(mut c: Ctx) -> bool needs { color.Jit } {
     c.steps += 1
-    if c.steps % 64 == 0 && std.perf.now_ns() > c.deadline { c.stopped = true }
+    if c.steps % 64 == 0 && c.deadline.late() { c.stopped = true }
     !c.stopped
 }
 
 /// Looks at the clock before something that may take long; true when it is too late to begin.
-fn Ctx.late(mut c: Ctx) -> bool { if std.perf.now_ns() > c.deadline { c.stopped = true }; c.stopped }
+fn Ctx.late(mut c: Ctx) -> bool needs { color.Jit } { if c.deadline.late() { c.stopped = true }; c.stopped }
 
 /// `m l S` once per four numbers.
-fn Ctx.segments(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut f: Frame, v: [f64], depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.segments(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut f: Frame, v: [f64], depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let i: u64 = 0
     while i + 3 < v.len() {
         // A path already begun goes with the first stroke, as `m` only starts a new subpath.
@@ -1353,7 +1376,7 @@ fn Ctx.segments(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut f: Frame, v: [f64]
 }
 
 /// Reads tokens up to and including one operator and runs it; false at the end of the stream.
-fn Ctx.step(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, mut at: u64, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.step(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, mut at: u64, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     f.num.clear()
     f.text.clear()
     f.list.clear()
@@ -1386,23 +1409,28 @@ fn Ctx.step(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, m
     }
 }
 
-fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v: Verb, at: u64, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v: Verb, at: u64, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let n = f.num.len()
     match v {
         .Move => if n >= 2 { f.cur = [f.num[n - 2], f.num[n - 1]]; f.start = f.cur; f.path.move_to(f.cur[0], f.cur[1]) },
-        .Line => if n >= 2 { f.cur = [f.num[n - 2], f.num[n - 1]]; if f.path.is_empty() { f.start = f.cur; f.path.move_to(f.cur[0], f.cur[1]) } else { f.path.line_to(f.cur[0], f.cur[1]) } },
-        .Curve => if n >= 6 {
-            if f.path.is_empty() { f.start = [f.num[n - 6], f.num[n - 5]]; f.path.move_to(f.start[0], f.start[1]) }
+        // Nothing goes on from no point: the other readers agree.
+        .Line => if n >= 2 && !f.path.is_empty() { f.cur = [f.num[n - 2], f.num[n - 1]]; f.path.line_to(f.cur[0], f.cur[1]) },
+        .Curve => if n >= 6 && !f.path.is_empty() {
             f.path.cubic_to(f.num[n - 6], f.num[n - 5], f.num[n - 4], f.num[n - 3], f.num[n - 2], f.num[n - 1]); f.cur = [f.num[n - 2], f.num[n - 1]]
         },
-        .CurveV => if n >= 4 { if f.path.is_empty() { f.cur = [f.num[n - 4], f.num[n - 3]]; f.start = f.cur; f.path.move_to(f.cur[0], f.cur[1]) }; f.path.cubic_to(f.cur[0], f.cur[1], f.num[n - 4], f.num[n - 3], f.num[n - 2], f.num[n - 1]); f.cur = [f.num[n - 2], f.num[n - 1]] },
-        .CurveY => if n >= 4 { if f.path.is_empty() { f.start = [f.num[n - 4], f.num[n - 3]]; f.path.move_to(f.start[0], f.start[1]) }; f.path.cubic_to(f.num[n - 4], f.num[n - 3], f.num[n - 2], f.num[n - 1], f.num[n - 2], f.num[n - 1]); f.cur = [f.num[n - 2], f.num[n - 1]] },
+        .CurveV => if n >= 4 && !f.path.is_empty() { f.path.cubic_to(f.cur[0], f.cur[1], f.num[n - 4], f.num[n - 3], f.num[n - 2], f.num[n - 1]); f.cur = [f.num[n - 2], f.num[n - 1]] },
+        .CurveY => if n >= 4 && !f.path.is_empty() { f.path.cubic_to(f.num[n - 4], f.num[n - 3], f.num[n - 2], f.num[n - 1], f.num[n - 2], f.num[n - 1]); f.cur = [f.num[n - 2], f.num[n - 1]] },
         .Close => if !f.path.is_empty() { f.path.close(); f.cur = f.start },
         .Rect => if n >= 4 { f.path.rect(f.num[n - 4], f.num[n - 3], f.num[n - 2], f.num[n - 1]); f.cur = [f.num[n - 4], f.num[n - 3]]; f.start = f.cur },
         .Save => if f.saved.len() < MAX_STATES { f.saved.push(f.s) },
         .Restore => if f.saved.try_pop() is .Some(o) { f.s = move o },
-        .Concat => if n >= 6 { f.s.ctm = geo.Mat { a: f.num[n - 6], b: f.num[n - 5], c: f.num[n - 4], d: f.num[n - 3], e: f.num[n - 2], f: f.num[n - 1] }.then(f.s.ctm) },
-        .Width => if n >= 1 { f.s.width = std.f64.abs(f.num[n - 1]) },
+        .Concat => if n < 6 {
+            // What is missing counts as 0, the first ones first: nothing shows from here on, as in the other readers.
+            let q: [f64; 6] = [0.0; 6]
+            for k in 0..n { q[6 - n + k] = f.num[k] }
+            f.s.ctm = geo.Mat { a: q[0], b: q[1], c: q[2], d: q[3], e: q[4], f: q[5] }.then(f.s.ctm)
+        } else { f.s.ctm = geo.Mat { a: f.num[n - 6], b: f.num[n - 5], c: f.num[n - 4], d: f.num[n - 3], e: f.num[n - 2], f: f.num[n - 1] }.then(f.s.ctm) },
+        .Width => f.s.width = if n >= 1 { std.f64.abs(f.num[n - 1]) } else { 0.0 },
         .Cap => if n >= 1 { f.s.cap = cap_of(f.num[n - 1]) },
         .Join => if n >= 1 { f.s.join = join_of(f.num[n - 1]) },
         .Miter => if n >= 1 { f.s.miter = f.num[n - 1] },
@@ -1542,7 +1570,7 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
 }
 
 /// BI ... ID data EI. Returns the position after EI.
-fn Ctx.inline_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], at: u64, s: State, depth: u32) -> u64 needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.inline_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], at: u64, s: State, depth: u32) -> u64 needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let (o, p) = d.parse_image_dict(src, at)
     if !is_dict(o) { return std.num.max(p, at) }
     let (begin, end, after) = inline_span(mut d, res, src, p, o)

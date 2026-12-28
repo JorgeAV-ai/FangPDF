@@ -21,7 +21,7 @@ fn sample_near(t: Texture, m: geo.Mat, n: u64, clear: bool, box: geo.IRect, mut 
     if tw == 0 || t.h == 0 || (t.raw.is_empty() && t.px.len() < tw * t.h.to_u64() * 4) { return }
     let raw = t.raw.view_of()
     let tone = t.tone.view_of()
-    let bytes: u64 = if raw.is_empty() { 0 } else if raw.len() >= tw * t.h.to_u64() * 3 { 3 } else { 1 }
+    let bytes = t.grain()
     if out.len() < total { out = Vec.filled(total, 0.0f32) } else { out.truncate(total) }
     let step = 1.0 / n.to_f64()
     // Offsets of the samples from the corner of the pixel, padded with copies that are not added.
@@ -66,8 +66,8 @@ fn sample_near(t: Texture, m: geo.Mat, n: u64, clear: bool, box: geo.IRect, mut 
                 let b = std.simd.i32x4.to_array(std.simd.f32x4.to_i32(std.simd.f32x4.clamp(v + std.simd.f32x4.load_slice(vs, i), 0.0, vmax)))
                 if bytes == 1 {
                     for c in 0..std.num.min(count - i, 4) { acc = acc + std.simd.f32x4.load_slice(tone, raw[b[c].to_u64() * tw + a[c].to_u64()].to_u64() * 4) }
-                } else if bytes == 3 {
-                    for c in 0..std.num.min(count - i, 4) { acc = acc + t.tone_at(b[c].to_u64() * tw + a[c].to_u64(), true) }
+                } else if bytes >= 3 {
+                    for c in 0..std.num.min(count - i, 4) { acc = acc + t.tone_at(b[c].to_u64() * tw + a[c].to_u64(), bytes) }
                 } else if i < whole {
                     acc = acc + std.simd.f32x4.load_slice(px, (b[0].to_u64() * tw + a[0].to_u64()) * 4)
                         + std.simd.f32x4.load_slice(px, (b[1].to_u64() * tw + a[1].to_u64()) * 4)
@@ -83,9 +83,15 @@ fn sample_near(t: Texture, m: geo.Mat, n: u64, clear: bool, box: geo.IRect, mut 
     }
 }
 
-/// Texel `i` of a texture of bytes, `three` a texel or one.
+/// Bytes of [[Texture.raw]] in a texel: 0 when there are none, 1, 3 or, with an opacity, 4.
+fn Texture.grain(t: Texture) -> u64 {
+    let n = t.w.to_u64() * t.h.to_u64()
+    if t.raw.is_empty() { 0 } else if t.raw.len() >= n * 4 { 4 } else if t.raw.len() >= n * 3 { 3 } else { 1 }
+}
+/// Texel `i` of a texture of bytes, `n` of them each.
 @inline(always) @overflow(wrap)
-fn Texture.tone_at(t: Texture, i: u64, three: bool) -> simd<f32, 4> {
-    if !three { return std.simd.f32x4.load_slice(t.tone, t.raw[i].to_u64() * 4) }
+fn Texture.tone_at(t: Texture, i: u64, n: u64) -> simd<f32, 4> {
+    if n == 4 { return std.simd.f32x4.from_array([t.raw[i * 4].to_f32(), t.raw[i * 4 + 1].to_f32(), t.raw[i * 4 + 2].to_f32(), t.raw[i * 4 + 3].to_f32()]) * std.simd.f32x4.splat(1.0f32 / 255.0f32) }
+    if n == 1 { return std.simd.f32x4.load_slice(t.tone, t.raw[i].to_u64() * 4) }
     std.simd.f32x4.from_array([t.tone[t.raw[i * 3].to_u64() * 4], t.tone[t.raw[i * 3 + 1].to_u64() * 4], t.tone[t.raw[i * 3 + 2].to_u64() * 4], t.tone[3]])
 }

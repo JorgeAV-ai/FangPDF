@@ -38,11 +38,12 @@ pub struct Keep {
     loans: Vec<FriezeLoan> = [],
     fonts: Vec<Font> = [],
     font_ids: Map<u64, u32>,
+    font_twins: Map<str, u32>,
     crew: Vec<Worker> = [],
     page: u64 = 0,
     mended: bool = false,
 }
-pub fn Keep.new() -> Keep { Keep { font_ids: Map.new() } }
+pub fn Keep.new() -> Keep { Keep { font_ids: Map.new(), font_twins: Map.new() } }
 
 /// Same place, give or take a millionth of a pixel anywhere on the page.
 fn same_place(a: FriezeKey, b: FriezeKey) -> bool {
@@ -87,7 +88,7 @@ fn Ctx.frieze_key(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s: State
 }
 
 /// Draws a form of the page from its film, or makes the film if the page before drew it too. False: the ordinary way.
-fn Ctx.frieze(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s: State, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.frieze(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s: State, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     if depth != 0 || !c.keeping { return false }
     let .Some(key) = c.frieze_key(mut d, res, f, s) else { return false }
     // Twice on one page: the film is out already.
@@ -141,7 +142,7 @@ fn Ctx.frieze_note(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s: Stat
 }
 
 /// Draws the films that this page makes: every shape has to be flat already.
-fn Ctx.frieze_bake(mut c: Ctx) needs { std.tasks.Tasks } {
+fn Ctx.frieze_bake(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
     for l in c.keep.loans {
         if l.scene == NONE { continue }
         let book: view Book = c.book
@@ -157,7 +158,7 @@ fn Ctx.frieze_bake(mut c: Ctx) needs { std.tasks.Tasks } {
 }
 /// One row of tiles, all of `at`.
 @overflow(wrap)
-fn frieze_row(book: Book, scene: u32, at: geo.IRect, reach_: geo.IRect) -> FriezeRow {
+fn frieze_row(book: Book, scene: u32, at: geo.IRect, reach_: geo.IRect) -> FriezeRow needs { color.Jit } {
     let w = at.w().to_u64()
     let cols = (w + TILE - 1) >> TILE_BITS
     let out = FriezeRow { index: Vec.filled(cols, 0u32), px: [] }
@@ -256,13 +257,14 @@ fn Ctx.give_back(mut c: Ctx, done: bool) -> Keep {
     if done { k.page += 1 }
     let size: u64 = 0
     for f in c.fonts { size += if f.face is .Some(x) { x.data.len() } else { 0 }; size += if f.spare is .Some(x) { x.data.len() } else { 0 }; size += f.paths.len() * 1024 }
-    if c.fonts.len() <= KEPT_FONTS && size <= KEPT_FONT_BYTES { k.fonts = std.mem.take(mut c.fonts); k.font_ids = std.mem.replace(mut c.font_ids, Map.new()) }
+    if c.fonts.len() <= KEPT_FONTS && size <= KEPT_FONT_BYTES { k.fonts = std.mem.take(mut c.fonts); k.font_ids = std.mem.replace(mut c.font_ids, Map.new()); k.font_twins = std.mem.replace(mut c.font_twins, Map.new()) }
     k
 }
 /// Begins a page with what the ones before left.
 fn Ctx.borrow_keep(mut c: Ctx, move k: Keep) {
     c.fonts = std.mem.take(mut k.fonts)
     c.font_ids = std.mem.replace(mut k.font_ids, Map.new())
+    c.font_twins = std.mem.replace(mut k.font_twins, Map.new())
     c.keeping = true
     c.keep = move k
 }

@@ -74,7 +74,7 @@ pub fn Program.chunk(p: Program, l: Loop, k: u64, chunks: u64, n: u64, careful: 
 }
 
 /// Every round, one after another.
-pub fn Program.plain_loop(p: Program, l: Loop, binds: [u32], total: u64, n: u64, mut mem: Vec<f64>) {
+pub fn Program.plain_loop(p: Program, l: Loop, binds: [u32], total: u64, n: u64, mut mem: Vec<f64>) needs { Jit } {
     let twice: Vec<u32> = []
     for _ in 0..2 { for j in 0..l.roles.len() { twice.push(binds[j]) } }
     for i in 0..total { if i % 16 == 0 && p.late() { return }; l.kernel.interpret(mut mem, twice, p.temp, n) }

@@ -160,7 +160,7 @@ fn stretch_of(inv_: geo.Mat, x: i32, y: i32, n: u64, mw: f64, mh: f64) -> Stretc
 
 /// Composes a [[thin_scene]] over `px`, the pixels of `box`.
 @overflow(wrap)
-fn thin_replay(book: Book, scene: u32, box: geo.IRect, mut px: [f16], mut w: Worker) {
+fn thin_replay(book: Book, scene: u32, box: geo.IRect, mut px: [f16], mut w: Worker) needs { color.Jit } {
     let saved = std.mem.take(mut w.smasks)
     let stack: Vec<ClipEntry> = []
     let m = std.mem.replace(mut w.mask, rast.Mask.new())
@@ -170,7 +170,7 @@ fn thin_replay(book: Book, scene: u32, box: geo.IRect, mut px: [f16], mut w: Wor
         if it.op is .Skip { continue }
         let b = it.box.meet(box)
         if b.is_empty() || (it.clip != NONE && !clip_mask(book, scene, it.clip, i, box, mut stack, [], mut w.scratch)) { continue }
-        if std.perf.now_ns() > book.deadline { break }
+        if book.deadline.late() { break }
         let .Still(u) = book.sources[it.source.to_u64()] else { continue }
         let .Texture(t) = book.sources[u.texture.to_u64()] else { continue }
         let masked = it.clip != NONE || it.smask != NONE

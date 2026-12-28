@@ -15,6 +15,7 @@ priv layer NoGpu: color.Jit needs { Native, Metal } {
     fn gpu_run(g: u64, buffers: [u64], words: [u32], threads: u64) -> u64 { metal_run(g, buffers, words, threads) }
     fn gpu_poll(g: u64, job: u64, wait: bool) -> u32 { metal_poll(g, job, wait) }
     fn gpu_release(g: u64, o: u64) { metal_release(g, o) }
+    fn busy() -> (u64, u64) { native_busy() }
 }
 priv layer Liar: color.Jit needs { Native, Metal } {
     fn on() -> bool { std.os.macos() }
@@ -31,6 +32,7 @@ priv layer Liar: color.Jit needs { Native, Metal } {
     fn gpu_run(g: u64, buffers: [u64], words: [u32], threads: u64) -> u64 { metal_run(g, buffers, words, threads) }
     fn gpu_poll(g: u64, job: u64, wait: bool) -> u32 { metal_poll(g, job, wait) }
     fn gpu_release(g: u64, o: u64) { metal_release(g, o) }
+    fn busy() -> (u64, u64) { native_busy() }
 }
 priv layer Failing: color.Jit needs { Native, Metal } {
     fn on() -> bool { std.os.macos() }
@@ -46,6 +48,7 @@ priv layer Failing: color.Jit needs { Native, Metal } {
     fn gpu_run(g: u64, buffers: [u64], words: [u32], threads: u64) -> u64 { metal_run(g, buffers, words, threads) }
     fn gpu_poll(g: u64, job: u64, wait: bool) -> u32 { { let s = metal_poll(g, job, wait); if s == 1 { 2 } else { s } } }
     fn gpu_release(g: u64, o: u64) { metal_release(g, o) }
+    fn busy() -> (u64, u64) { native_busy() }
 }
 priv layer Never: color.Jit needs { Native, Metal } {
     fn on() -> bool { std.os.macos() }
@@ -61,6 +64,7 @@ priv layer Never: color.Jit needs { Native, Metal } {
     fn gpu_run(g: u64, buffers: [u64], words: [u32], threads: u64) -> u64 { metal_run(g, buffers, words, threads) }
     fn gpu_poll(g: u64, job: u64, wait: bool) -> u32 { metal_poll(g, job, wait) }
     fn gpu_release(g: u64, o: u64) { metal_release(g, o) }
+    fn busy() -> (u64, u64) { native_busy() }
 }
 
 /// A page of `side` pixels of a long recurrence, enough work for the GPU to be used.

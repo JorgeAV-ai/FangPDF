@@ -34,7 +34,7 @@ fn Ctx.kiln_ready(mut c: Ctx, todo: Vec<Kiln>) {
     }
 }
 /// Draws those of one level and answers how many there were.
-fn Ctx.fire(mut c: Ctx, todo: Vec<Kiln>, level: u32) -> u64 needs { std.tasks.Tasks } {
+fn Ctx.fire(mut c: Ctx, todo: Vec<Kiln>, level: u32) -> u64 needs { std.tasks.Tasks, color.Jit } {
     let now = todo.filter { k => k.level == level }
     if now.is_empty() { return 0 }
     // Small ones whole or, when they have shapes to fill, in strips; big ones one after another, in place.
@@ -77,7 +77,7 @@ fn Ctx.kiln_done(mut c: Ctx, k: Kiln, move v: Vec<f16>) {
 }
 /// Rows from `y0` on of a texture, over clear texels.
 @overflow(wrap)
-fn kiln_rows(book: Book, k: Kiln, y0: u64, mut part: [f16]) {
+fn kiln_rows(book: Book, k: Kiln, y0: u64, mut part: [f16]) needs { color.Jit } {
     let w = k.side.to_u64()
     let rows = part.len() / (w * 4)
     if k.scene != NONE {

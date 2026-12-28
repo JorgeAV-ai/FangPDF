@@ -4,6 +4,9 @@ namespace engine
 @derive(Copy, Eq) pub enum Error { NoPage, TooBig }
 pub struct Bitmap { pub w: u32, pub h: u32, pub rgb: Vec<u8>, pub wpt: f64, pub hpt: f64 }
 
+/// Pixels of the longest side of a bitmap.
+pub const LONGEST_SIDE: u32 = 32768
+
 /// Draws page `page` (from 1) with its longest side `side` pixels long, on white.
 pub fn render(mut d: cos.Doc, page: u32, side: u32) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } { render_as(mut d, page, side, false)? }
 /// One page of several, with what they share in `keep`.
@@ -20,7 +23,7 @@ pub fn render_as(mut d: cos.Doc, page: u32, side: u32, plain: bool) -> Bitmap ne
 fn render_page(mut d: cos.Doc, page: u32, side: u32, plain: bool, mut keep: Vec<Keep>) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } {
     let r = try d.page(page)
     let .Ok(p) = move r else { fail .NoPage }
-    if side == 0 || side > 32768 { fail .TooBig }
+    if side == 0 || side > LONGEST_SIDE { fail .TooBig }
     let b = p.crop
     let w = b[2] - b[0]
     let h = b[3] - b[1]
@@ -30,13 +33,13 @@ fn render_page(mut d: cos.Doc, page: u32, side: u32, plain: bool, mut keep: Vec<
     let ph = if turned { w } else { h }
     let wpx = if pw >= ph { side } else { std.num.max(1, std.f64.floor(side.to_f64() * pw / ph + 0.5).to_u32()) }
     let hpx = if pw >= ph { std.num.max(1, std.f64.floor(side.to_f64() * ph / pw + 0.5).to_u32()) } else { side }
-    let t0 = std.perf.now_ns()
-    let out = draw(mut d, p, wpx, hpx, 1, t0, plain, mut keep)
+    let due = color.Due.start(std.perf.now_ns(), MAX_NS)
+    let out = draw(mut d, p, wpx, hpx, 1, due, plain, mut keep)
     // Strokes of partial coverage lie edge to edge, and mixing two neighbours in one pixel one after the other lets the paper
     // through twice. With several samples per pixel each sample belongs to one of them.
     if out.faint && out.rgb.is_empty() {
         let s = if out.items < 4096 { FINE } else { FINE / 2 }
-        let big = draw(mut d, p, wpx * s, hpx * s, s, t0, plain, mut keep)
+        let big = draw(mut d, p, wpx * s, hpx * s, s, due, plain, mut keep)
         out.rgb = shrink(big.rgb, wpx, hpx, s)
     }
     Bitmap { w: wpx, h: hpx, rgb: std.mem.take(mut out.rgb), wpt: pw * p.user_unit, hpt: ph * p.user_unit }
@@ -47,7 +50,7 @@ const FINE: u32 = 8
 
 struct Drawn { rgb: Vec<u8>, faint: bool, items: u64 }
 
-fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, t0: u64, plain: bool, mut keep: Vec<Keep>) -> Drawn needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, due: color.Due, plain: bool, mut keep: Vec<Keep>) -> Drawn needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let b = p.crop
     let w = b[2] - b[0]
     let h = b[3] - b[1]
@@ -67,9 +70,9 @@ fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, t0: u64, pla
     c.base = m
     c.size = [wpx, hpx]
     c.zoom = fine.to_f64()
-    c.deadline = t0 + time_for(std.u64.MAX / 64)
-    c.book.deadline = t0 + MAX_DRAW_NS
-    c.settle_by = t0 + MAX_DRAW_NS - 5_000_000_000
+    c.deadline = due.with(time_for(std.u64.MAX / 64))
+    c.book.deadline = due.with(MAX_DRAW_NS)
+    c.settle_by = due.with(MAX_DRAW_NS - 5_000_000_000)
     if keep.try_pop() is .Some(k) { c.borrow_keep(move k) }
     if plain || !c.flood(mut d, p, s) {
         let k: Option<Keep> = if c.keeping { .Some(c.give_back(false)) } else { .None }
@@ -82,10 +85,10 @@ fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, t0: u64, pla
         let src: Vec<u8> = if all.is_empty() { contents(mut d, p.obj) } else { [] }
         let size = src.len()
         for t in all { size += t.nums.len() * 8 }
-        c.deadline = t0 + time_for(size)
+        c.deadline = due.with(time_for(size))
         c.most_edges = MOST_EDGES + size * 24
-        c.book.deadline = t0 + MAX_DRAW_NS
-        c.settle_by = t0 + MAX_DRAW_NS - 5_000_000_000
+        c.book.deadline = due.with(MAX_DRAW_NS)
+        c.settle_by = due.with(MAX_DRAW_NS - 5_000_000_000)
         if all.is_empty() { c.run(mut d, p.resources, src, s, 0) } else {
             let f = Frame.new(s)
             let _ = c.take_defaults(mut d, p.resources)
@@ -98,7 +101,7 @@ fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, t0: u64, pla
     c.book.clear = c.blended
     let faint = c.loose > 1
     // The first pass only has to find out; the second one draws.
-    let quick = !c.stopped && std.perf.now_ns() - t0 < MAX_NS / 4
+    let quick = !c.stopped && !due.with(MAX_NS / 4).late()
     if faint && fine == 1 && quick && std.num.max(wpx, hpx) <= 2048 { if c.keeping { keep.push(c.give_back(true)) }; return Drawn { rgb: [], faint: true, items: c.book.scenes[sc.to_u64()].items.len() } }
     ready_shadings(mut c.book)
     ready_strips(mut c.book, wpx, hpx)
@@ -183,7 +186,7 @@ fn contents(mut d: cos.Doc, page: cos.Obj) -> Vec<u8> needs { std.tasks.Tasks, s
 }
 
 /// Normal appearances of the visible annotations, on top of the page.
-fn annotations(mut c: Ctx, mut d: cos.Doc, page: cos.Obj, turn: i64, s: State) needs { std.tasks.Tasks, std.sys.Fs } {
+fn annotations(mut c: Ctx, mut d: cos.Doc, page: cos.Obj, turn: i64, s: State) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let list = d.get(page, "Annots")
     let form = NoteForm {}
     for i in 0..std.num.min(d.arr_len(list), 20_000) {

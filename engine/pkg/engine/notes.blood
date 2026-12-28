@@ -160,7 +160,7 @@ fn note_endings(mut d: cos.Doc, mut b: std.bytes.Bytes, a: cos.Obj, v: Vec<f64>,
 }
 
 /// Draws annotation `a`, of subtype `kind`, that has no appearance to draw; `r` is its /Rect and `s0` the state of the page.
-fn Ctx.note(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, a: cos.Obj, kind: str, r: geo.Rect, s0: State) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.note(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, a: cos.Obj, kind: str, r: geo.Rect, s0: State) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     // All of them together may take a few times what the file has.
     if c.late() || form.written > NOTE_CONTENT * 4 + d.data.len() * 2 { return }
     if kind == "Widget" || kind == "FreeText" { c.note_field(mut d, mut form, a, kind, r, s0); return }

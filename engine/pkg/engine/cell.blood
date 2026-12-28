@@ -155,7 +155,7 @@ struct Motif { data: [u8], res: cos.Obj, cell: geo.Rect, xs: f64, ys: f64, ink: 
 
 /// Draws one step of the pattern on `tw` x `th` texels, each `grain` page pixels wide, uncolored content in `ink`. Second, whether
 /// anything in it blends.
-fn Ctx.draw_cell(mut c: Ctx, mut d: cos.Doc, g: Motif, ink: Ink, to: geo.Mat, tw: u32, th: u32, grain: f64) -> (Vec<f32>, bool) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.draw_cell(mut c: Ctx, mut d: cos.Doc, g: Motif, ink: Ink, to: geo.Mat, tw: u32, th: u32, grain: f64) -> (Vec<f32>, bool) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let saved = std.mem.take(mut c.items)
     let blended = c.blended
     c.blended = false
@@ -198,7 +198,7 @@ fn all_white(px: [f32]) -> bool {
 fn stir(v: [f64]) -> u64 { let h: u64 = 14695981039346656037; for x in v { h = (h ^ x.to_bits()) * 1099511628211; h = h ^ (h >> 29) }; h }
 
 /// Fills `it` with a pattern whose steps are `dw` x `dh` pixels; `inv` takes pixels to pattern space.
-fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: f64, dh: f64) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: f64, dh: f64) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let id = ref_key(ink_ref(g.ink))
     // An uncolored cell is drawn in white and takes its color as it is used, unless what it does inside depends on the color.
     let tint = if g.colored { [1.0f32, 1.0, 1.0] } else { g.ink.rgb }

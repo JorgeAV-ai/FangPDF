@@ -69,7 +69,7 @@ fn row_join(mut dst: [f32], src: [f32], cov: [u8]) {
 }
 
 /// Lays a finished run on the page, under the clip and the soft mask that its items share. `last`: one of them, number `i`.
-fn lay_run(book: Book, scene: u32, last: Item, i: u64, l: Layer, band: geo.IRect, mut to: Layer, mut stack: Vec<ClipEntry>, mut w: Worker) {
+fn lay_run(book: Book, scene: u32, last: Item, i: u64, l: Layer, band: geo.IRect, mut to: Layer, mut stack: Vec<ClipEntry>, mut w: Worker) needs { color.Jit } {
     if last.clip != NONE && !clip_mask(book, scene, last.clip, i.to_i64(), band, mut stack, w.shares, mut w.scratch) { return }
     let m = std.mem.replace(mut w.mask, rast.Mask.new())
     solid_mask(l.box, mut m)

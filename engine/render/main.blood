@@ -117,8 +117,10 @@ fn work(mut d: cos.Doc, job: Job, pages: [u32], next: std.sync.Atomic<u64>, fail
 fn page(mut d: cos.Doc, mut keep: engine.Keep, job: Job, n: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let r = try d.page(n)
     let .Ok(p) = move r else { return false }
-    let points = std.f64.max(p.crop[2] - p.crop[0], p.crop[3] - p.crop[1]) * p.user_unit
-    let side = std.f64.clamp(points * job.dpi / 72.0 + 0.5, 1.0, 1.0e9).to_u32()
+    let points = std.f64.max(p.crop[2] - p.crop[0], p.crop[3] - p.crop[1]) * job.dpi / 72.0
+    // A page of kilometres by its /UserUnit is drawn as if it had none, as PDFium does, rather than not at all.
+    let real = points * p.user_unit + 0.5
+    let side = std.f64.clamp(if p.user_unit > 1.0 && real > engine.LONGEST_SIDE.to_f64() + 1.0 { points + 0.5 } else { real }, 1.0, 1.0e9).to_u32()
     let drawn = try engine.render_with(mut d, mut keep, n, side)
     let .Ok(b) = move drawn else { return false }
     let number = "$n"

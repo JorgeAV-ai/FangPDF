@@ -1,0 +1,80 @@
+/// The outline of a letter flattened once, for all the places where it is written at the same size.
+namespace rast
+
+/// Edges around the origin, and their bounds.
+pub struct Mold { edges: Edges, x0: f32, y0: f32, x1: f32, y1: f32 }
+
+/// `p` under the linear part of `m`. None for outlines so big that they are sorted into bins, and for empty ones.
+pub fn Mold.of(p: geo.Path, m: geo.Mat, tol: f64) -> Option<Mold> {
+    let e = flatten(p, geo.Mat { a: m.a, b: m.b, c: m.c, d: m.d }, tol)
+    let n = e.lines.len()
+    if n < 8 || n >= BIN_MIN * 4 || !e.bins.is_empty() || !e.heaps.is_empty() { return .None }
+    let q = Mold { edges: Edges.new(), x0: e.lines[0], y0: e.lines[1], x1: e.lines[0], y1: e.lines[1] }
+    let i: u64 = 0
+    while i + 1 < n {
+        q.x0 = std.f32.min(q.x0, e.lines[i])
+        q.x1 = std.f32.max(q.x1, e.lines[i])
+        q.y0 = std.f32.min(q.y0, e.lines[i + 1])
+        q.y1 = std.f32.max(q.y1, e.lines[i + 1])
+        i += 2
+    }
+    // Nobody asks which edges may cross where none do.
+    if e.safe { e.keys = [] }
+    q.edges = move e
+    .Some(move q)
+}
+
+pub fn Mold.size(q: Mold) -> u64 { q.edges.lines.len() }
+/// The outline at (`x`, `y`), as [[flatten_in]] would leave it there but still without its lines, which [[Mold.fill_in]] gives.
+/// `name`: what goes into `Edges.cast`. None if part of it falls out of `view`, which would have cut it.
+@overflow(wrap)
+pub fn Mold.at(q: Mold, name: u32, x: f64, y: f64, view: geo.IRect) -> Option<Edges> {
+    // Where a coordinate still tells a thousandth of a pixel.
+    if !(std.f64.abs(x) < 16384.0) || !(std.f64.abs(y) < 16384.0) { return .None }
+    let dx = x.to_f32()
+    let dy = y.to_f32()
+    let box = pixel_box(q.x0 + dx, q.y0 + dy, q.x1 + dx, q.y1 + dy)
+    if box.x0 < view.x0 || box.y0 < view.y0 || box.x1 > view.x1 || box.y1 > view.y1 { return .None }
+    .Some(Edges { lines: [], box: box, safe: q.edges.safe, rect: q.edges.rect, cast: name, dx: dx, dy: dy })
+}
+/// The lines of `e`, which is one of [[Mold.at]], into `out`; whatever was there goes, but not its room.
+@overflow(wrap)
+pub fn Mold.fill_in(q: Mold, e: Edges, mut out: Edges) {
+    let n = q.edges.lines.len()
+    if out.lines.len() > n { out.lines.truncate(n) } else { while out.lines.len() < n { out.lines.push(0.0) } }
+    let src = q.edges.lines.view_of()
+    let dst = out.lines.view_of_mut()
+    let by = std.simd.f32x4.from_array([e.dx, e.dy, e.dx, e.dy])
+    let i: u64 = 0
+    while i + 4 <= n {
+        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(src, i) + by, mut dst, i)
+        i += 4
+    }
+    out.keys.clear()
+    out.keys.append_copy(q.edges.keys)
+    out.box = e.box
+    out.safe = e.safe
+    out.rect = e.rect
+    out.cast = 0
+}
+
+test "a letter moved into place is the one flattened there" {
+    let p = geo.Path.new()
+    p.move_to(0.1, 0.0)
+    p.cubic_to(0.1, 0.4, 0.6, 0.7, 0.5, 0.1)
+    p.line_to(0.3, 0.05)
+    p.close()
+    p.rect(0.2, 0.1, 0.1, 0.1)
+    let view = geo.IRect { x0: 0, y0: 0, x1: 200, y1: 200 }
+    for size in [3.0f64, 12.0, 90.0] {
+        let m = geo.Mat { a: size, b: 0.1, c: 0.0, d: -size, e: 57.3, f: 101.7 }
+        let .Some(q) = Mold.of(p, m, 0.02) else { assert false; return }
+        let .Some(e) = q.at(1, m.e, m.f, view) else { assert false; return }
+        let a = Edges.new()
+        q.fill_in(e, mut a)
+        let b = flatten_in(p, m, 0.02, view)
+        assert a.lines.len() == b.lines.len() && a.box == b.box && a.safe == b.safe && a.rect == b.rect
+        for i in 0..a.lines.len() { assert std.f32.abs(a.lines[i] - b.lines[i]) < 3.0e-5 }
+        assert q.at(1, 199.0, 20.0, view) is .None
+    }
+}

@@ -54,6 +54,8 @@ Tests that break every assumption: chain_tests, march_tests, strips_tests, tape_
 
 Time: interpretation stops 15 s after the page began (up to 30 s for content that is really there), flattening at 30 s and drawing
 at 35 s (`Book.deadline`, looked at by every band). Whatever may take long asks `Ctx.late` first. Memory: `MOST_EDGES`, `MAX_ITEMS`.
+These limits stretch by as much as other programs slow this one down (`color.Due`): macOS tells how long the threads were ready
+to run and how long they ran. So a page that is complete on an idle machine is complete on a busy one.
 
 ## Nested content
 - cell.blood: a pattern cell is drawn once on a multiple of its device size and convolved, wrapping around, with the parallelogram a

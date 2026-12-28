@@ -231,7 +231,7 @@ const NOTE_RISE: f64 = 0.3465
 const NOTE_SIZES: [f64; 25] = [4.0, 6.0, 8.0, 9.0, 10.0, 12.0, 14.0, 18.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0, 120.0, 130.0, 144.0]
 
 /// A field or a free text annotation.
-fn Ctx.note_field(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, a: cos.Obj, kind: str, r: geo.Rect, s0: State) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.note_field(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, a: cos.Obj, kind: str, r: geo.Rect, s0: State) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     form.look(mut d)
     let free = kind == "FreeText"
     let ft = note_value(mut d, form, a, "FT")
@@ -273,7 +273,7 @@ fn Ctx.note_field(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, a: cos.Obj, ki
 }
 
 /// The words of a field `w` by `h`, with a border `pen` wide.
-fn Ctx.note_words(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, mut b: std.bytes.Bytes, mut s: State, a: cos.Obj, what: str, flags: i64, w: f64, h: f64, pen: f64, free: bool) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.note_words(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, mut b: std.bytes.Bytes, mut s: State, a: cos.Obj, what: str, flags: i64, w: f64, h: f64, pen: f64, free: bool) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let mk = d.get(a, "MK")
     let vo = if free { d.get(a, "Contents") } else { note_value(mut d, form, a, "V") }
     let text: Vec<u32> = []
@@ -380,7 +380,7 @@ fn Ctx.note_words(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, mut b: std.byt
 }
 
 /// The options of a choice field, the ones chosen, and what a combo box shows.
-fn Ctx.note_choices(mut c: Ctx, mut d: cos.Doc, form: NoteForm, a: cos.Obj, v: cos.Obj, mut text: Vec<u32>, mut list: Vec<Vec<u32>>, mut chosen: Vec<u64>) {
+fn Ctx.note_choices(mut c: Ctx, mut d: cos.Doc, form: NoteForm, a: cos.Obj, v: cos.Obj, mut text: Vec<u32>, mut list: Vec<Vec<u32>>, mut chosen: Vec<u64>) needs { color.Jit } {
     let want: Vec<Vec<u8>> = []
     // What was read so far: the same long string can be named many times.
     let size: u64 = 0

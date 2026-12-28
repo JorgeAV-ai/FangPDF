@@ -57,7 +57,7 @@ fn Ctx.mixing(mut c: Ctx, mut d: cos.Doc, f: cos.Obj, level: u32) -> u32 {
 }
 
 /// Draws a group of nested blends at several samples per pixel. False when it is not one.
-fn Ctx.fine(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.fine(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     if c.mixing(mut d, f, 0) < 3 { return false }
     let bb = box_of_dict(mut d, f)
     if bb.len() < 4 { return false }
@@ -94,7 +94,7 @@ fn plain_state(s: State, m: geo.Mat, box: geo.IRect) -> State {
 }
 
 /// Inside such a group: an isolated form as a texture with at least one texel per sample, whatever its size.
-fn Ctx.grouped(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.grouped(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let id = ref_key(f)
     if id == 0 || !(outer.fill.pattern is .Null) || !(outer.line.pattern is .Null) || c.form_px > FORM_POOL * 2 { return false }
     let bb = box_of_dict(mut d, f)
@@ -289,7 +289,7 @@ const FINE_H: i32 = 16
 
 /// The mean over each pixel of `box` of the scene behind `u`.
 @overflow(wrap)
-fn paint_fine(book: Book, u: FineUse, box: geo.IRect, mut out: Vec<f32>, mut w: Worker) {
+fn paint_fine(book: Book, u: FineUse, box: geo.IRect, mut out: Vec<f32>, mut w: Worker) needs { color.Jit } {
     let k = SAMPLES
     let n = k.to_u64()
     let wide = box.w().to_u64()

@@ -54,6 +54,15 @@ def test_renders_every_page_in_order(pdf, tmp_path):
     assert png_size(files[-1]) == (200, 600)
 
 
+@pytest.mark.parametrize("unit, size", [(2, (400, 200)), (10000, (200, 100))])
+def test_user_unit(tmp_path, unit, size):
+    """A unit that would make the page too big to draw is left out, as PDFium does."""
+    path = tmp_path / "unit.pdf"
+    path.write_bytes(make_pdf([(200, 100)]).replace(b"/MediaBox", b"/UserUnit %d /MediaBox" % unit))
+    (file,) = fastpdf.render_pdf(path, tmp_path, dpi=72)
+    assert png_size(file) == size
+
+
 def test_pixels(pdf, tmp_path):
     (file,) = fastpdf.render_pdf(pdf, tmp_path, dpi=72, pages=[0])
     data, pos, idat = file.read_bytes(), 8, b""

@@ -141,8 +141,10 @@ priv fn icc_model(d: [u8], n: u32) -> IccModel {
     let zs = icc_tag(d, 0x6258595a)
     if xs.len() < 20 || ys.len() < 20 || zs.len() < 20 { return .Device }
     let .Some(r) = icc_curve(icc_tag(d, 0x72545243)) else { return .Device }
-    let .Some(g) = icc_curve(icc_tag(d, 0x67545243)) else { return .Device }
-    let .Some(b) = icc_curve(icc_tag(d, 0x62545243)) else { return .Device }
+    // The three are nearly always the same one, a thousand powers long.
+    let (tr, tg, tb) = (icc_tag(d, 0x72545243), icc_tag(d, 0x67545243), icc_tag(d, 0x62545243))
+    let .Some(g) = (if tg.eq(tr) { Option<Vec<f32>>.Some(r.clone()) } else { icc_curve(tg) }) else { return .Device }
+    let .Some(b) = (if tb.eq(tr) { Option<Vec<f32>>.Some(r.clone()) } else { icc_curve(tb) }) else { return .Device }
     let m: [f64; 9] = [0.0; 9]
     for i in 0..3 {
         let t = if i == 0 { xs } else if i == 1 { ys } else { zs }

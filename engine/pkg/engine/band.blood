@@ -37,6 +37,8 @@ pub struct Worker {
     /// Cells of patterns whose seams are being drawn, one inside another.
     shares: Vec<Share> = [],
     needle: Needle = Needle {},
+    /// The last shape that had its lines elsewhere.
+    spare: rast.Edges = rast.Edges { lines: [], box: geo.IRect {} },
 }
 /// The last pixels of a shading that is painted again.
 struct Kept { source: u32 = NONE, box: geo.IRect = geo.IRect {}, px: Vec<f32> = [] }
@@ -45,7 +47,7 @@ pub fn Worker.new() -> Worker { Worker { scratch: rast.Scratch.new(), mask: rast
 @inline fn row_at(b: geo.IRect, x: i32, y: i32) -> u64 { (y - b.y0).to_u64() * b.w().to_u64() + (x - b.x0).to_u64() }
 
 /// Brings the mask of clip `c` to the top of `stack`; false when nothing of it falls in `box`.
-fn clip_mask(book: Book, scene: u32, c: u32, now: i64, box: geo.IRect, mut stack: Vec<ClipEntry>, shares: [Share], mut s: rast.Scratch) -> bool {
+fn clip_mask(book: Book, scene: u32, c: u32, now: i64, box: geo.IRect, mut stack: Vec<ClipEntry>, shares: [Share], mut s: rast.Scratch) -> bool needs { color.Jit } {
     let todo: Vec<u32> = []
     let k = c
     while k != NONE {
@@ -56,6 +58,7 @@ fn clip_mask(book: Book, scene: u32, c: u32, now: i64, box: geo.IRect, mut stack
         if book.clips[k.to_u64()].masked { todo.push(k) }
         k = book.clips[k.to_u64()].parent
     }
+    let spare = rast.Edges { lines: [], box: geo.IRect {} }
     let i = todo.len()
     while i > 0 {
         i -= 1
@@ -63,6 +66,7 @@ fn clip_mask(book: Book, scene: u32, c: u32, now: i64, box: geo.IRect, mut stack
         let n = book.clips[id.to_u64()]
         let m = rast.Mask.new()
         if n.chain != NONE { let b = box.meet(n.box); if !b.is_empty() { chain_mask(book.chains[n.chain.to_u64()], n.parts, b, mut m) } }
+        else if book.cast(n.shape, mut spare) { rast.fill(spare, if n.even_odd { rast.Rule.EvenOdd } else { rast.Rule.NonZero }, box.meet(n.box), true, mut s, mut m) }
         else { rast.fill(book.edges[n.shape.to_u64()], if n.even_odd { rast.Rule.EvenOdd } else { rast.Rule.NonZero }, box.meet(n.box), true, mut s, mut m) }
         if n.whole || shares.len > 0 { own_clip(n.whole, id, scene, shares, mut m) }
         let top = stack.len()
@@ -141,7 +145,7 @@ fn texel(t: Texture, u: i64, v: i64, w: i64, h: i64) -> simd<f32, 4> {
         x = if x < 0 { 0i64 } else if x >= w { w - 1 } else { x }
         y = if y < 0 { 0i64 } else if y >= h { h - 1 } else { y }
     }
-    if !t.raw.is_empty() { return t.tone_at((y * w + x).to_u64(), t.raw.len() >= (w * h * 3).to_u64()) }
+    if !t.raw.is_empty() { return t.tone_at((y * w + x).to_u64(), t.grain()) }
     std.simd.f32x4.load_slice(t.px, (y * w + x).to_u64() * 4)
 }
 
@@ -163,7 +167,7 @@ fn same_rows(t: Texture, u: SameUse, b: geo.IRect, mut out: Vec<f32>) {
 }
 
 /// Composites the coverage in `m` (already clipped) with the item's paint.
-fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, mut rows: Vec<f32>, mut wk: Worker) {
+fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, mut rows: Vec<f32>, mut wk: Worker) needs { color.Jit } {
     let slow = careful(layer)
     let b = m.box
     if b.is_empty() { return }
@@ -236,7 +240,7 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
 
 /// Coverage of soft mask `id` over `part` of `band` at least, from the worker's cache. Asked for more the second time, it is
 /// worked out for the whole band.
-fn soft_mask(book: Book, id: u32, band: geo.IRect, part: geo.IRect, mut w: Worker) -> u64 {
+fn soft_mask(book: Book, id: u32, band: geo.IRect, part: geo.IRect, mut w: Worker) -> u64 needs { color.Jit } {
     let box = part
     let old = MISSING_MASK
     for i in 0..w.smasks.len() {
@@ -302,7 +306,7 @@ fn enlarge(v: [u8], low: geo.IRect, box: geo.IRect, step: i32) -> Vec<u8> {
 }
 
 /// What the mask says over `box`, in the pixels of its own scene.
-fn mask_values(book: Book, sm: SoftMask, box: geo.IRect, mut w: Worker) -> Vec<u8> {
+fn mask_values(book: Book, sm: SoftMask, box: geo.IRect, mut w: Worker) -> Vec<u8> needs { color.Jit } {
     let inner = box.meet(sm.box)
     let out: Vec<u8> = Vec.filled(area4(box) / 4, outside(sm))
     if inner.is_empty() { return out }
@@ -333,7 +337,7 @@ fn outside(sm: SoftMask) -> u8 {
 }
 
 /// `m` limited to the clip on top of `stack` and to soft mask `sm`.
-fn limit(book: Book, it: Item, stack: Vec<ClipEntry>, band: geo.IRect, mut m: rast.Mask, mut w: Worker) {
+fn limit(book: Book, it: Item, stack: Vec<ClipEntry>, band: geo.IRect, mut m: rast.Mask, mut w: Worker) needs { color.Jit } {
     if it.clip != NONE && stack.len() > 0 { m.intersect(stack[stack.len() - 1].mask) }
     if it.smask != NONE && !m.box.is_empty() {
         let k = soft_mask(book, it.smask, band, m.box, mut w)
@@ -347,7 +351,7 @@ fn solid_mask(box: geo.IRect, mut m: rast.Mask) {
 }
 
 /// Replays a scene, or just the items listed in `order` (ascending) when it is not empty.
-pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Worker) {
+pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Worker) needs { color.Jit } {
     let stack: Vec<ClipEntry> = []
     let layers: Vec<Layer> = []
     let band = root.box
@@ -369,7 +373,7 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
         at += 1
         if i < skip { if !some { at = skip }; continue }
         w.ticks += 1
-        if ((w.ticks & 7) == 0 || it_is_slow(book, scene, i)) && std.perf.now_ns() > book.deadline { break }
+        if ((w.ticks & 7) == 0 || it_is_slow(book, scene, i)) && book.deadline.late() { break }
         if w.begun[1] == i.to_u32() && w.begun[0] == scene { continue }
         let it = book.scenes[scene.to_u64()].items[i]
         if wash.n > 0 && !(it.op is .Skip) && !(it.op is .Fill && it.source == NONE && it.box.meet(layers[layers.len() - 1].box) == wash.box) { wash.lay(mut layers[layers.len() - 1]) }
@@ -396,12 +400,14 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
             .Fill | .Shade | .Image | .Dabs | .Chain | .Strips => if !box.is_empty() && !lay_direct(book, it, box, mut layers[top]) && (it.clip == NONE || clip_mask(book, scene, it.clip, i.to_i64(), band, mut stack, w.shares, mut w.scratch)) {
                 let m = std.mem.replace(mut w.mask, rast.Mask.new())
                 if it.op is .Fill && it.source == NONE && it.shape != NONE && w.shares.is_empty() {
-                    box = rast.narrow(book.edges[it.shape.to_u64()], box)
+                    if book.edges[it.shape.to_u64()].cast == 0 { box = rast.narrow(book.edges[it.shape.to_u64()], box) }
                     if box.is_empty() { w.mask = move m; continue }
                 }
                 if it.op is .Dabs { dabs_mask(book, book.dabs[it.shape.to_u64()], box, mut w.bits, mut m) }
                 else if it.shape != NONE && !(it.op is .Chain | .Strips) {
-                    rast.fill(book.edges[it.shape.to_u64()], if it.even_odd { rast.Rule.EvenOdd } else { rast.Rule.NonZero }, box, it.smooth, mut w.scratch, mut m)
+                    let rule = if it.even_odd { rast.Rule.EvenOdd } else { rast.Rule.NonZero }
+                    if book.cast(it.shape, mut w.spare) { rast.fill(w.spare, rule, box, it.smooth, mut w.scratch, mut m) }
+                    else { rast.fill(book.edges[it.shape.to_u64()], rule, box, it.smooth, mut w.scratch, mut m) }
                     if w.shares.len() > 0 { own_shape(scene, w.shares, mut m) }
                 } else { solid_mask(box, mut m) }
                 let form = if careful(layers[top]) { shape_of(it, stack, m) } else { rast.Mask.new() }
@@ -520,16 +526,16 @@ fn bin(items: [Item], h: u32) -> Vec<Vec<u32>> {
 }
 
 /// Whole page over white, as RGB bytes.
-pub fn rasterize(book: Book, scene: u32, w: u32, h: u32) -> Vec<u8> needs { std.tasks.Tasks } { let crew: Vec<Worker> = []; rasterize_with(book, scene, w, h, mut crew) }
+pub fn rasterize(book: Book, scene: u32, w: u32, h: u32) -> Vec<u8> needs { std.tasks.Tasks, color.Jit } { let crew: Vec<Worker> = []; rasterize_with(book, scene, w, h, mut crew) }
 /// `crew`: workers from pages before, whose buffers are there already.
-fn rasterize_with(book: Book, scene: u32, w: u32, h: u32, mut crew: Vec<Worker>) -> Vec<u8> needs { std.tasks.Tasks } {
+fn rasterize_with(book: Book, scene: u32, w: u32, h: u32, mut crew: Vec<Worker>) -> Vec<u8> needs { std.tasks.Tasks, color.Jit } {
     let out: Vec<u8> = Vec.zeroed_u8(w.to_u64() * h.to_u64() * 3)
     let bins = bin(book.scenes[scene.to_u64()].items, h)
     let idle = std.sync.Mutex.new(std.mem.take(mut crew))
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), w.to_u64() * 3 * BAND) { k, mut rows =>
         let y0 = (k * BAND).to_i32()
         let box = geo.IRect { x0: 0, y0: y0, x1: w.to_i32(), y1: y0 + (rows.len() / (w.to_u64() * 3)).to_i32() }
-        if std.perf.now_ns() > book.deadline { std.slice.fill(mut rows, 255u8); return }
+        if book.deadline.late() { std.slice.fill(mut rows, 255u8); return }
         let wk = crew_take(idle)
         let px = std.mem.take(mut wk.band)
         if px.len() < area4(box) { px = Vec.filled(area4(box), 1.0f32) } else { px.truncate(area4(box)) }
@@ -552,7 +558,7 @@ fn rasterize_with(book: Book, scene: u32, w: u32, h: u32, mut crew: Vec<Worker>)
 }
 
 /// A scene on a transparent background, as premultiplied floats (pattern cells and form tiles).
-pub fn rasterize_rgba(book: Book, scene: u32, w: u32, h: u32) -> Vec<f32> needs { std.tasks.Tasks } {
+pub fn rasterize_rgba(book: Book, scene: u32, w: u32, h: u32) -> Vec<f32> needs { std.tasks.Tasks, color.Jit } {
     if w.to_u64() * h.to_u64() <= 16_384 {
         let layer = Layer.clear(geo.IRect { x0: 0, y0: 0, x1: w.to_i32(), y1: h.to_i32() })
         let wk = Worker.new()
@@ -572,7 +578,7 @@ pub fn rasterize_rgba(book: Book, scene: u32, w: u32, h: u32) -> Vec<f32> needs 
     out
 }
 /// Some rows of the same.
-fn rasterize_part(book: Book, scene: u32, box: geo.IRect) -> Vec<f32> {
+fn rasterize_part(book: Book, scene: u32, box: geo.IRect) -> Vec<f32> needs { color.Jit } {
     let layer = Layer.clear(box)
     let wk = Worker.new()
     replay(book, scene, [], mut layer, mut wk)

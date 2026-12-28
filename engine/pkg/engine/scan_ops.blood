@@ -46,8 +46,8 @@ fn Scan.other(mut m: Scan, op: u32, s: [u8], from: u64, a: u64, i: u64, num: [f6
                 return
             }
             let (x1, y1) = g.apply(p[0], p[1])
-            // A path that begins with something else begins at its first point.
-            if m.path == 0 { m.begin(from); m.move_to(x1, y1); if v is .Move | .Line { return } }
+            // Nothing goes on from no point.
+            if m.path == 0 { if !(v is .Move) { return }; m.begin(from) }
             if v is .Move { m.move_to(x1, y1); return }
             if v is .Line { m.line_to(x1, y1); return }
             let (x2, y2) = g.apply(p[2], p[3])
@@ -114,7 +114,7 @@ fn Scan.other(mut m: Scan, op: u32, s: [u8], from: u64, a: u64, i: u64, num: [f6
             if m.guessing { m.calm = m.saved.clone(); m.calm.push(k); m.calm_at = m.read + from }
         },
         .Concat => {
-            if have < 6 { return }
+            if have < 6 { m.bad = 14; return }
             if m.path != 0 { m.bad = 13; return }
             let q: [f64; 6] = [0.0; 6]
             for k in 0..6u64 { q[k] = num[(have - 6 + k) & 15] }
@@ -124,7 +124,7 @@ fn Scan.other(mut m: Scan, op: u32, s: [u8], from: u64, a: u64, i: u64, num: [f6
             put_op(mut m.soft, src)
         },
         .Width | .Dash | .Cap | .Join | .Miter => {
-            if v is .Width { if have >= 1 { m.s.width = std.f64.abs(num[(have - 1) & 15]); m.s.set |= S_WIDTH } }
+            if v is .Width { if have == 0 { m.bad = 14; return }; { m.s.width = std.f64.abs(num[(have - 1) & 15]); m.s.set |= S_WIDTH } }
             if v is .Cap { if m.dots_on && !m.dots.round.bits.is_empty() { m.end_run(false) }; if have >= 1 { m.s.round = num[(have - 1) & 15] == 1.0; m.s.cap_ok = true; m.s.set |= S_CAP } }
             if v is .Dash {
                 // `[] 0 d` has one number at most.

@@ -1,0 +1,58 @@
+/// Time limits that count only the time the machine really gave.
+namespace color
+
+/// Passes `ns` after `from`, or later by as much as other programs slow this one down: what fits in the limit on an idle
+/// machine has to fit on a busy one.
+@derive(Copy)
+pub struct Due { from: u64, ns: u64, cpu: u64 = 0, ready: u64 = 0 }
+
+/// Below this much waiting it is only threads of our own that cross.
+const CALM: f64 = 1.25
+/// Nobody waits longer than this many times the limit.
+const PATIENCE: f64 = 64.0
+
+/// Never.
+pub fn Due.never() -> Due { Due { from: 0, ns: std.u64.MAX } }
+/// Goes by how the program has been served since it started.
+pub fn Due.after(from: u64, ns: u64) -> Due { Due { from, ns } }
+/// The same limit with another length.
+pub fn Due.with(d: Due, ns: u64) -> Due { Due { from: d.from, ns, cpu: d.cpu, ready: d.ready } }
+/// Goes by how it is served from now on.
+pub fn Due.start(from: u64, ns: u64) -> Due needs { Jit } {
+    let (cpu, ready) = Jit.busy()
+    Due { from, ns, cpu, ready }
+}
+@inline pub fn Due.late(d: Due) -> bool needs { Jit } {
+    let gone = std.perf.now_ns().saturating_sub(d.from)
+    if gone <= d.ns { return false }
+    let (cpu, ready) = Jit.busy()
+    gone.to_f64() > d.ns.to_f64() * slowed(cpu.saturating_sub(d.cpu), ready.saturating_sub(d.ready))
+}
+/// How many times longer everything takes.
+fn slowed(cpu: u64, ready: u64) -> f64 {
+    if cpu == 0 { return 1.0 }
+    let r = ready.to_f64() / cpu.to_f64()
+    if r < CALM { 1.0 } else { std.f64.min(r, PATIENCE) }
+}
+
+/// A machine that gives a tenth of the time asked for.
+layer Crowded: Jit {
+    fn on() -> bool { false }
+    fn install(code: [u32]) -> u64 { 0 }
+    fn enter(code: u64, mut mem: [f64], stream: [u32]) {}
+    fn gpu_start(source: [u8], name: [u8]) -> u64 { 0 }
+    fn gpu_state(g: u64) -> u32 { 2 }
+    fn gpu_buffer(g: u64, bytes: u64) -> (u64, u64) { (0, 0) }
+    fn gpu_write(to: u64, from: [u32]) {}
+    fn gpu_read(from: u64, mut to: [u32]) {}
+    fn gpu_run(g: u64, buffers: [u64], words: [u32], threads: u64) -> u64 { 0 }
+    fn gpu_poll(g: u64, job: u64, wait: bool) -> u32 { 2 }
+    fn gpu_release(g: u64, o: u64) {}
+    fn busy() -> (u64, u64) { (1000, 10000) }
+}
+test "limits stretch with the load" {
+    let ago = std.perf.now_ns() - 5_000_000_000
+    provide { Jit.Off } { assert Due.after(ago, 1_000_000_000).late() && !Due.after(ago, 60_000_000_000).late() && !Due.never().late() }
+    provide { Crowded } { assert !Due.after(ago, 1_000_000_000).late() && Due.after(ago, 100_000_000).late() }
+    assert slowed(0, 9) == 1.0 && slowed(100, 106) == 1.0 && slowed(100, 600) == 6.0 && slowed(1, 100000) == PATIENCE
+}

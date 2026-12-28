@@ -92,52 +92,54 @@ fn sharp(paths: [geo.Path], rgb: [Step], even_odd: bool) -> Chain {
 }
 
 test "discs and stars cut like any other outline, and bands do not change a pixel" {
-    let box = geo.IRect { x1: 90, y1: 64 }
-    for kind in 0u64..6 {
-        let paths: Vec<geo.Path> = []
-        let steps: Vec<Step> = []
-        for i in 0..150u64 {
-            let t = i.to_f64()
-            let x = 45.0 + 5.0 * std.f64.cos(t * 0.21)
-            let y = 32.0 + 5.0 * std.f64.sin(t * 0.21)
-            let r = 44.0 - t * 0.2
-            let k = if kind == 5 { (i / 7) % 5 } else { kind }
-            paths.push(match k {
-                0 => arcs(x, y, r, 8, 1.0, t * 0.1), 1 => spikes(x, y, r * 1.2, 8, 0.8, t * 0.004, i % 2 == 0), 2 => spikes(x, y, r * 1.6, 5, 0.4, t * 0.01, false),
-                3 => arcs(x, y, r, 6, 1.3, 0.0), _ => spikes(x, y, r * 1.5, 2, 1.0, t * 0.003, false),
-            })
-            let h = (i % 11).to_f32() / 10.0f32
-            steps.push(Step { clip: NONE, rgb: [h, 1.0f32 - h, 0.5f32], a: if i == 0 { 0.0 } else { 1.0 } })
-        }
-        let a: Vec<f32> = []
-        let b: Vec<f32> = []
-        let fast = sharp(paths, steps, false)
-        chain_rows(fast, box, mut a)
-        chain_rows(blunt(paths, steps, false), box, mut b)
-        let worst = 0.0f32
-        let sum = 0.0f32
-        for i in 0..a.len() { let d = std.f32.abs(a[i] - b[i]); worst = std.f32.max(worst, d); sum += d }
-        assert worst < 0.06
-        assert sum / a.len().to_f32() < 0.004
-        // By bands and tiles of any size.
-        let c: Vec<f32> = []
-        for tile in [geo.IRect { y0: 0, x1: 90, y1: 7 }, geo.IRect { y0: 7, x1: 90, y1: 40 }, geo.IRect { x0: 33, y0: 20, x1: 61, y1: 45 }] {
-            chain_rows(fast, tile, mut c)
-            for y in tile.y0..tile.y1 {
-                for x in tile.x0..tile.x1 {
-                    let p = ((y * 90 + x) * 4).to_u64()
-                    let q = (((y - tile.y0) * tile.w() + x - tile.x0) * 4).to_u64()
-                    for z in 0..4u64 { assert std.f32.abs(a[p + z] - c[q + z]) < 0.002 }
+    provide { color.Jit.Off } {
+        let box = geo.IRect { x1: 90, y1: 64 }
+        for kind in 0u64..6 {
+            let paths: Vec<geo.Path> = []
+            let steps: Vec<Step> = []
+            for i in 0..150u64 {
+                let t = i.to_f64()
+                let x = 45.0 + 5.0 * std.f64.cos(t * 0.21)
+                let y = 32.0 + 5.0 * std.f64.sin(t * 0.21)
+                let r = 44.0 - t * 0.2
+                let k = if kind == 5 { (i / 7) % 5 } else { kind }
+                paths.push(match k {
+                    0 => arcs(x, y, r, 8, 1.0, t * 0.1), 1 => spikes(x, y, r * 1.2, 8, 0.8, t * 0.004, i % 2 == 0), 2 => spikes(x, y, r * 1.6, 5, 0.4, t * 0.01, false),
+                    3 => arcs(x, y, r, 6, 1.3, 0.0), _ => spikes(x, y, r * 1.5, 2, 1.0, t * 0.003, false),
+                })
+                let h = (i % 11).to_f32() / 10.0f32
+                steps.push(Step { clip: NONE, rgb: [h, 1.0f32 - h, 0.5f32], a: if i == 0 { 0.0 } else { 1.0 } })
+            }
+            let a: Vec<f32> = []
+            let b: Vec<f32> = []
+            let fast = sharp(paths, steps, false)
+            chain_rows(fast, box, mut a)
+            chain_rows(blunt(paths, steps, false), box, mut b)
+            let worst = 0.0f32
+            let sum = 0.0f32
+            for i in 0..a.len() { let d = std.f32.abs(a[i] - b[i]); worst = std.f32.max(worst, d); sum += d }
+            assert worst < 0.06
+            assert sum / a.len().to_f32() < 0.004
+            // By bands and tiles of any size.
+            let c: Vec<f32> = []
+            for tile in [geo.IRect { y0: 0, x1: 90, y1: 7 }, geo.IRect { y0: 7, x1: 90, y1: 40 }, geo.IRect { x0: 33, y0: 20, x1: 61, y1: 45 }] {
+                chain_rows(fast, tile, mut c)
+                for y in tile.y0..tile.y1 {
+                    for x in tile.x0..tile.x1 {
+                        let p = ((y * 90 + x) * 4).to_u64()
+                        let q = (((y - tile.y0) * tile.w() + x - tile.x0) * 4).to_u64()
+                        for z in 0..4u64 { assert std.f32.abs(a[p + z] - c[q + z]) < 0.002 }
+                    }
                 }
             }
+            // What is left at the end, as a mask.
+            let m = rast.Mask.new()
+            chain_mask(fast, 1, box, mut m)
+            assert m.data.len() == 90 * 64
+            let left = 0.0
+            for v in m.data { left += v.to_f64() / 255.0 }
+            assert left > 1.0 && left < 90.0 * 64.0
         }
-        // What is left at the end, as a mask.
-        let m = rast.Mask.new()
-        chain_mask(fast, 1, box, mut m)
-        assert m.data.len() == 90 * 64
-        let left = 0.0
-        for v in m.data { left += v.to_f64() / 255.0 }
-        assert left > 1.0 && left < 90.0 * 64.0
     }
 }
 
@@ -148,7 +150,7 @@ fn letters_of(t: Vec<Tape>) -> (u64, u64) {
     (runs, n)
 }
 test "a clip and a fill of everything under it fold whatever harmless operators are around, and nothing else does" {
-    provide { std.tasks.PoolTasks } {
+    provide { std.tasks.PoolTasks, color.Jit.Off } {
         let one = "5 5 m 90 5 l 90 90 l h W n 1 0 0 rg 0 0 100 100 re f "
         let two = "q Q /Span <</Lang (es)>> BDC EMC 5 5 m 90 5 90 60 v 90 90 l h W* n /DeviceRGB cs .5 .2 0 scn 0 0 m 100 0 l 100 100 l 0 100 l f* 1 0 0 1 0 0 cm "
         let s = std.bytes.Bytes.new()

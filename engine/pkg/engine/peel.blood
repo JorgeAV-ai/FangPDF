@@ -156,7 +156,7 @@ fn Ctx.peel_run(mut c: Ctx, mut f: Frame, t: Tape, r: PeelRun, tape: u32) -> boo
 }
 
 /// Its operators, one after the other.
-fn Ctx.peel_once(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut f: Frame, p: geo.Path, q: Peel, depth: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.peel_once(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut f: Frame, p: geo.Path, q: Peel, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     for o in p.ops { f.path.ops.push(o) }
     for v in p.pts { f.path.pts.push(v) }
     c.exec(mut d, res, [], mut f, if q.even_odd { .EoClip } else { .Clip }, 0, depth)

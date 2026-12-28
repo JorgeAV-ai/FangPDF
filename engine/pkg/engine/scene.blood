@@ -57,7 +57,8 @@ pub struct Clip {
 pub struct Texture {
     pub w: u32, pub h: u32,
     pub px: Vec<f32>,
-    /// Bytes instead of `px`, one a texel, or three without opacity: what an image has before it is averaged. See [[Texture.tone_at]].
+    /// Bytes instead of `px`, one a texel, or three without opacity: what an image has before it is averaged. Or four, already
+    /// premultiplied, for big images with a mask. See [[Texture.tone_at]].
     pub raw: Vec<u8> = [],
     /// The texel of each byte. With three a texel they share out its first number, and all are opaque.
     pub tone: Vec<f32> = [],
@@ -102,6 +103,8 @@ pub struct Scene { pub items: Vec<Item> }
 pub struct Book {
     pub scenes: Vec<Scene>,
     pub edges: Vec<rast.Edges>,
+    /// Outlines that many of `edges` have in common: see `Edges.cast`, one more than the place here.
+    pub molds: Vec<Option<rast.Mold>> = [],
     pub clips: Vec<Clip>,
     pub sources: Vec<Source>,
     pub smasks: Vec<SoftMask>,
@@ -117,11 +120,18 @@ pub struct Book {
     /// The page is a group of its own (ISO 32000-1, 11.4.7): objects blend with one another but not with the paper, which only
     /// shows at the end. Pages that never blend are painted straight on white, which gives the same.
     pub clear: bool = false,
-    /// Drawing ends here, finished or not (monotonic nanoseconds).
-    pub deadline: u64 = 18446744073709551615,
+    /// Drawing ends here, finished or not .
+    pub deadline: color.Due = color.Due.never(),
 }
 pub fn Book.new() -> Book { Book { scenes: [], edges: [], clips: [], sources: [], smasks: [], tapes: [], dabs: [], chains: [], strips: [], again: Set.new() } }
 
+/// Gives shape `k` its lines, in `out`, if they are those of a mold. False when it has its own.
+pub fn Book.cast(b: Book, k: u32, mut out: rast.Edges) -> bool {
+    let e: view rast.Edges = b.edges[k.to_u64()]
+    if e.cast == 0 { return false }
+    if b.molds[e.cast.to_u64() - 1] is .Some(q) { q.fill_in(e, mut out) }
+    true
+}
 /// Works out which clip masks can be updated in place: walking a chain of clips then costs one mask, not one per node.
 pub fn Book.plan_clips(mut b: Book, scene: u64) {
     let i: i64 = 0

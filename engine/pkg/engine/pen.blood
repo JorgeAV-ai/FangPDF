@@ -101,7 +101,7 @@ fn tame_dashes(mut todo: Vec<Pending>, zoom: f64) {
             if todo[i].pen is .Some(k) {
                 if k.dash.is_empty() { continue }
                 let pen = k.clone()
-                pen.fine = fine
+                pen.fine = std.f64.max(fine, unseen(k, todo[i].m))
                 if todo[i].font == NONE { sum += dash_count(todo[i].path, todo[i], pen) }
                 todo[i].pen = .Some(move pen)
             }
@@ -110,6 +110,23 @@ fn tame_dashes(mut todo: Vec<Pending>, zoom: f64) {
         fine *= 2.0
     }
 }
+
+/// The period in pixels of the dashes of a hairline whose gaps nobody can tell from a paler line, or 0: along the line a pixel gets
+/// at most one dash more or less than its share, less what that share of the dash is, times the width.
+fn unseen(k: rast.Stroke, m: geo.Mat) -> f64 {
+    let sum = m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d
+    let det = m.det()
+    // The longest a unit can be on the page.
+    let far = ((sum + std.f64.max(0.0, sum * sum - 4.0 * det * det).sqrt()) * 0.5).sqrt()
+    let period = 0.0
+    let ink = 0.0
+    for i in 0..k.dash.len() { period += k.dash[i]; if i % 2 == 0 { ink += k.dash[i] } }
+    if !(period > 0.0) || !(k.width > 0.0) || !(far * period <= LONGEST_UNSEEN) { return 0.0 }
+    // An odd pattern swaps dashes and gaps every other time.
+    let off = if k.dash.len() % 2 == 1 { period * 0.5 } else { ink * (1.0 - ink / period) }
+    if far * k.width * far * off <= 1.0 / 256.0 { sum.sqrt() * period * 1.000001 } else { 0.0 }
+}
+const LONGEST_UNSEEN: f64 = 0.5
 
 /// More dashes than this in one path come out as a solid line; with pens wider than the page, more than the second.
 const MOST_DASHES: f64 = 4.0e6

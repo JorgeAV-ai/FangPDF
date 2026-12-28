@@ -23,7 +23,7 @@ const PART: u64 = 512
 struct ChainPart { rings: Vec<Ring>, steps: Vec<Step>, edges: Vec<f32>, cores: Vec<Core>, drift: Vec<f32>, tables: Vec<f32>, cuts: Vec<geo.IRect> }
 /// `flow` is the run of the tape it comes from, until it is prepared.
 /// Past `deadline` rows in many pieces are left as they are: a comb cut by a hundred thousand more has no end in sight.
-struct Chain { flow: Option<Flow>, parts: Vec<ChainPart>, last: [f32; 3], deadline: u64 = std.u64.MAX }
+struct Chain { flow: Option<Flow>, parts: Vec<ChainPart>, last: [f32; 3], deadline: color.Due = color.Due.never() }
 const CHAIN_NS: u64 = 6_000_000_000
 @derive(Copy) struct Flow { tape: u32, from: u64, n: u64, m: geo.Mat }
 
@@ -58,7 +58,7 @@ fn Ctx.fills_clip(c: Ctx, it: Item) -> bool {
     if it.box != box { return false }
     if it.shape == NONE { return true }
     let k = waiting(c.pending, it.shape)
-    if k >= c.pending.len() { return relate(c.book.edges[it.shape.to_u64()], it.even_odd, box) is .Covers }
+    if k >= c.pending.len() { return c.book.edges[it.shape.to_u64()].cast == 0 && relate(c.book.edges[it.shape.to_u64()], it.even_odd, box) is .Covers }
     if c.pending[k].font != NONE || c.pending[k].pen is .Some(_) { return false }
     if covers_box(c.pending[k].path, c.pending[k].m, box) { return true }
     c.pending[k].path.ops.len() <= 64 && relate(flat(c.pending[k].path, c.pending[k]), it.even_odd, box) is .Covers
@@ -157,7 +157,7 @@ fn Ctx.join(mut c: Ctx, pieces: Vec<Piece>, last: [f32; 3]) needs { std.tasks.Ta
         let (k, at) = q
         if list[k].flow is .Some(w) { part_of_flow(book, w, at, list[k].before) } else { part_of(book, pending, list[k].steps.view_of()[at..std.num.min(list[k].steps.len(), at + PART)]) }
     }
-    c.book.chains.push(Chain { flow: .None, parts: move done, last: last, deadline: std.perf.now_ns() + CHAIN_NS })
+    c.book.chains.push(Chain { flow: .None, parts: move done, last: last, deadline: color.Due.after(std.perf.now_ns(), CHAIN_NS) })
     for k in 0..parts.len() { if pieces[k].node != NONE { c.book.clips[pieces[k].node.to_u64()].parts = parts[k] } }
 }
 /// The clip left by each run is what all the clips of the new chain up to its last one leave.

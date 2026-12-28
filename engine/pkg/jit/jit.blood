@@ -8,6 +8,8 @@ pub shareable extern service Native {
     @target(os: "macos") priv fn copy(to: u64, @ptr from: [u32], bytes: u64) -> u64 = "memcpy";
     @target(os: "macos") priv fn flush(at: u64, bytes: u64) = "sys_icache_invalidate";
     @target(os: "macos") priv fn enter(@ptr mut key: [f64], @ptr base: [u32], n: u64, width: u64, code: u64) -> u64 = "bsearch";
+    @target(os: "macos") priv fn me() -> i32 = "getpid";
+    @target(os: "macos") priv fn usage(pid: i32, flavor: i32, @ptr mut out: [u64]) -> i32 = "proc_pid_rusage";
 }
 
 /// Read, write and execute; private, anonymous, for generated code (MAP_JIT).
@@ -26,6 +28,14 @@ pub layer Arm: color.Jit needs { Native, Metal } {
     fn gpu_run(g: u64, buffers: [u64], words: [u32], threads: u64) -> u64 { metal_run(g, buffers, words, threads) }
     fn gpu_poll(g: u64, job: u64, wait: bool) -> u32 { metal_poll(g, job, wait) }
     fn gpu_release(g: u64, o: u64) { metal_release(g, o) }
+    fn busy() -> (u64, u64) { native_busy() }
+}
+/// `rusage_info_v4` of <sys/resource.h>, 296 bytes: user, system and runnable time are its words 2, 3 and 36.
+priv fn native_busy() -> (u64, u64) needs { Native } {
+    if !std.os.macos() { return (0, 0) }
+    let v: [u64; 64] = [0; 64]
+    if Native.usage(Native.me(), 4, mut v) != 0 { return (0, 0) }
+    (v[2] + v[3], v[36])
 }
 priv fn native_install(code: [u32]) -> u64 needs { Native } {
     if !std.os.macos() || code.is_empty() { return 0 }

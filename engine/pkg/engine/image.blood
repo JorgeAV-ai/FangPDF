@@ -329,8 +329,8 @@ fn replane(v: [u8], w: u64, h: u64, tw: u64, th: u64) -> Vec<u8> {
 }
 
 /// How many samples go into one texel, per axis, for `n` samples across `px` pixels: whole blocks, down to about four texels
-/// per pixel. The taps of the sampler do the exact rest.
-fn block(n: u64, px: f64) -> u64 { std.f64.max(1.0, std.f64.floor(n.to_f64() / std.f64.max(1.0, px) / 3.0)).to_u64() }
+/// per pixel. The taps of the sampler do the exact rest. Six samples per pixel are two blocks, however the division ends.
+fn block(n: u64, px: f64) -> u64 { std.f64.max(1.0, std.f64.floor(n.to_f64() / std.f64.max(1.0, px) / 3.0 + 1.0e-6)).to_u64() }
 
 /// Texels from which an image is held with fewer of them, one and a half per pixel at least: each one takes 16 bytes.
 const TEXELS_MANY: u64 = 33_554_432
@@ -386,6 +386,95 @@ fn combine(move px: Vec<f32>, w: u64, h: u64, a: [f32], aw: u64, ah: u64, mut si
     out
 }
 
+/// Texels from which an image is held in bytes, whatever is done to it.
+const PACK_MIN: u64 = 1 << 18
+/// Averages in blocks of a plane of `n` bytes a sample, in bytes too. As [[reduce_plane]].
+@overflow(wrap)
+fn thinned(move v: Vec<u8>, n: u64, w: u64, h: u64, fx: u64, fy: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    if fx == 1 && fy == 1 { return v }
+    let tw = std.num.max(1, w / fx)
+    let th = std.num.max(1, h / fy)
+    let src = v.view_of()
+    let out: Vec<u8> = Vec.filled(tw * th * n, 0u8)
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw * n) { ty, mut row =>
+        let y0 = ty * h / th
+        let y1 = (ty + 1) * h / th
+        for tx in 0..tw {
+            let x0 = tx * w / tw
+            let x1 = (tx + 1) * w / tw
+            let k = (y1 - y0) * (x1 - x0)
+            for c in 0..n {
+                let a: u64 = 0
+                for y in y0..y1 { for x in x0..x1 { a += src[(y * w + x) * n + c].to_u64() } }
+                row[tx * n + c] = ((a + k / 2) / k).to_u8()
+            }
+        }
+    }
+    out
+}
+fn byte_of(v: f64) -> u8 { std.f64.clamp(v * 255.0 + 0.5, 0.0, 255.0).to_u8() }
+/// [[thinned]] of samples of one bit, `row` bytes a line, without making a byte of each: `one` and `zero` are what they are worth.
+/// Lines that are missing are zeros.
+@overflow(wrap)
+fn thinned_bits(src: [u8], w: u64, h: u64, fx: u64, fy: u64, zero: u8, one: u8) -> Vec<u8> needs { std.tasks.Tasks } {
+    let tw = std.num.max(1, w / fx)
+    let th = std.num.max(1, h / fy)
+    let row = (w + 7) / 8
+    let out: Vec<u8> = Vec.filled(tw * th, 0u8)
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw) { ty, mut dst =>
+        let y0 = ty * h / th
+        let y1 = (ty + 1) * h / th
+        let sums: Vec<u32> = Vec.filled(tw, 0u32)
+        for y in y0..y1 {
+            if (y + 1) * row > src.len() { break }
+            let line = src[y * row..(y + 1) * row]
+            for tx in 0..tw {
+                let x0 = tx * w / tw
+                let x1 = (tx + 1) * w / tw
+                let i = x0 / 8
+                let j = (x1 - 1) / 8
+                let first = line[i] & (0xffu32 >> (x0 & 7).to_u32()).to_u8()
+                let last = (0xff00u32 >> ((x1 - 1) & 7).to_u32() >> 1).to_u8()
+                if i == j { sums[tx] += (first & last).popcount().to_u32(); continue }
+                let n = first.popcount().to_u32() + (line[j] & last).popcount().to_u32()
+                for k in i + 1..j { n += line[k].popcount().to_u32() }
+                sums[tx] += n
+            }
+        }
+        for tx in 0..tw {
+            let k = (y1 - y0) * ((tx + 1) * w / tw - tx * w / tw)
+            let a = sums[tx].to_u64()
+            dst[tx] = ((a * one.to_u64() + (k - a) * zero.to_u64() + k / 2) / k).to_u8()
+        }
+    }
+    out
+}
+/// [[combine]] in bytes: colors of `n` bytes under an opacity grid, premultiplied and with their opacity.
+@overflow(wrap)
+fn veiled(v: [u8], n: u64, w: u64, h: u64, a: [u8], aw: u64, ah: u64, mut size: (u64, u64)) -> Vec<u8> needs { std.tasks.Tasks } {
+    let tw = std.num.max(w, aw)
+    let th = std.num.max(h, ah)
+    let xs: Vec<u32> = [((x * 2 + 1) * w / (tw * 2) * n).to_u32() for x in 0..tw]
+    let us: Vec<u32> = [((x * 2 + 1) * aw / (tw * 2)).to_u32() for x in 0..tw]
+    let out: Vec<u8> = Vec.filled(tw * th * 4, 0u8)
+    let g: u64 = if n == 3 { 1 } else { 0 }
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw * 4) { y, mut row =>
+        let r = (y * 2 + 1) * h / (th * 2) * w * n
+        let q = (y * 2 + 1) * ah / (th * 2) * aw
+        for x in 0..tw {
+            let k = a[q + us[x].to_u64()].to_u32()
+            if k == 0 { continue }
+            let i = r + xs[x].to_u64()
+            row[x * 4] = ((v[i].to_u32() * k * 2 + 255) / 510).to_u8()
+            row[x * 4 + 1] = ((v[i + g].to_u32() * k * 2 + 255) / 510).to_u8()
+            row[x * 4 + 2] = ((v[i + g * 2].to_u32() * k * 2 + 255) / 510).to_u8()
+            row[x * 4 + 3] = k.to_u8()
+        }
+    }
+    size = (tw, th)
+    out
+}
+
 /// Texels of an image and where its corner texel sits. The matrix is worked out for each use.
 struct Raster { w: u64, h: u64, px: Vec<f32>, raw: Vec<u8> = [], tone: Vec<f32> = [], smooth: bool, ratio: f64, real: [f64; 2] = [0.0, 0.0] }
 
@@ -404,7 +493,28 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
     let tone: Vec<f32> = []
     let size: (u64, u64) = (0, 0)
     let (fx, fy) = blocks(w, h, dw, dh)
-    if stencil {
+    let bits = s.bpc == 1 && s.comps == 1 && s.alpha.is_empty() && fx * fy > 1 && (w / fx) * (h / fy) >= PACK_MIN
+    if bits && !stencil {
+        let sm = d.get(o, "SMask")
+        let mk = d.get(o, "Mask")
+        if !(s.space is .Some(.Gray)) || sm is .Stream(_) || mk is .Stream(_) || mk is .Arr(_) { bits = false }
+    }
+    if bits {
+        let dv = image_key(mut d, o, "Decode", "D")
+        let decode = d.nums(dv)
+        let flip = decode.len() >= 2 && decode[0] > decode[1]
+        size = (std.num.max(1, w / fx), std.num.max(1, h / fy))
+        if stencil {
+            let want = (w + 7) / 8 * h
+            if s.data.len() < want { s.data.resize_u8(want, if flip { 0 } else { 255 }) }
+            raw = thinned_bits(s.data, w, h, fx, fy, if flip { 0 } else { 255 }, if flip { 255 } else { 0 })
+            for i in 0..256u64 { let k = i.to_f32() / 255.0f32; tone.push(k * ink[0]); tone.push(k * ink[1]); tone.push(k * ink[2]); tone.push(k) }
+        } else {
+            raw = thinned_bits(s.data, w, h, fx, fy, if decode.len() >= 2 { byte_of(decode[0]) } else { 0 }, if decode.len() >= 2 { byte_of(decode[1]) } else { 255 })
+            let q = 1.0f32 / 255.0f32
+            for i in 0..256u64 { let k = (i * 255).to_f32() * q / 255.0f32; tone.push(k); tone.push(k); tone.push(k); tone.push(255.0f32 * q) }
+        }
+    } else if stencil {
         let v = to_plane(mut d, o, move s, true)
         if fx == 1 && fy == 1 && v.len() >= w * h {
             for i in 0..256u64 { let k = i.to_f32() / 255.0f32; tone.push(k * ink[0]); tone.push(k * ink[1]); tone.push(k * ink[2]); tone.push(k) }
@@ -423,6 +533,7 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
         let mask = if sm is .Stream(_) { sm } else if mk is .Stream(_) { mk } else { cos.Obj.Null }
         let a: Vec<f32> = []
         let grid: (u64, u64) = (0, 0)
+        let veil: Vec<u8> = []
         let mixed: Vec<f64> = []
         if mask is .Stream(_) {
             // A /Mask that does not say it is a stencil is an opacity plane, which is how it is meant.
@@ -448,15 +559,22 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
                     }
                 }
                 let (kx, ky) = blocks(mw, mh, dw, dh)
-                grid = reduce_plane(v, mw, mh, kx, ky, mut a)
+                let many = std.num.max(w / fx, mw / kx) * std.num.max(h / fy, mh / ky) >= PACK_MIN
+                if many && mixed.is_empty() && p.alpha.is_empty() && v.len() >= mw * mh { grid = (std.num.max(1, mw / kx), std.num.max(1, mh / ky)); veil = thinned(move v, 1, mw, mh, kx, ky) }
+                else { grid = reduce_plane(v, mw, mh, kx, ky, mut a) }
             }
         }
-        if fx == 1 && fy == 1 && a.is_empty() && p.alpha.is_empty() && p.rgb.len() >= w * h * (if p.gray { 1 } else { 3 }) {
+        if !veil.is_empty() {
+            let n: u64 = if p.gray { 1 } else { 3 }
+            let v = thinned(std.mem.take(mut p.rgb), n, w, h, fx, fy)
+            size = (std.num.max(1, w / fx), std.num.max(1, h / fy))
+            raw = veiled(v, n, size.0, size.1, veil, grid.0, grid.1, mut size)
+        } else if ((fx == 1 && fy == 1) || (w / fx) * (h / fy) >= PACK_MIN) && a.is_empty() && p.alpha.is_empty() && p.rgb.len() >= w * h * (if p.gray { 1 } else { 3 }) {
             // As [[reduce]] would have them.
             let q = 1.0f32 / 255.0f32
             for i in 0..256u64 { let k = (i * 255).to_f32() * q / 255.0f32; tone.push(k); tone.push(k); tone.push(k); tone.push(255.0f32 * q) }
-            size = (w, h)
-            raw = std.mem.take(mut p.rgb)
+            size = (std.num.max(1, w / fx), std.num.max(1, h / fy))
+            raw = thinned(std.mem.take(mut p.rgb), if p.gray { 1 } else { 3 }, w, h, fx, fy)
         } else { size = reduce(p, fx, fy, mut px) }
         if !mixed.is_empty() && grid == size && a.len() * 4 == px.len() { unmatte(mut px, a, mixed) }
         else if !a.is_empty() { px = combine(move px, size.0, size.1, a, grid.0, grid.1, mut size) }

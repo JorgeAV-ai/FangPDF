@@ -150,7 +150,7 @@ fn unpenned(t: Tape, s: [u8]) -> bool {
 
 /// Draws the page's content in parallel. False if some of it did not let itself: then `c` has to be thrown away and the page
 /// drawn the ordinary way.
-fn Ctx.flood(mut c: Ctx, mut d: cos.Doc, p: cos.Page, s: State) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.flood(mut c: Ctx, mut d: cos.Doc, p: cos.Page, s: State) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     if std.tasks.Tasks.width() < 2 { return false }
     let _ = c.take_defaults(mut d, p.resources)
     if c.device != [0u32, 1, 2] { return false }
@@ -222,7 +222,7 @@ fn Ctx.flood(mut c: Ctx, mut d: cos.Doc, p: cos.Page, s: State) -> bool needs { 
 }
 
 /// Runs the pieces in order: films become items, text goes through the interpreter.
-fn Ctx.follow(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, move parts: Vec<Part>, s: State) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.follow(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, move parts: Vec<Part>, s: State) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let f = Frame.new(s)
     let hidden = c.hidden
     let webs: Vec<Grid> = []

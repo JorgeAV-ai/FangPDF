@@ -7,6 +7,8 @@ struct Pending {
     path: geo.Path,
     font: u32 = NONE,
     glyph: u32 = 0,
+    /// Which of the outlines of [[molds_of]] it is.
+    mold: u32 = NONE,
     m: geo.Mat,
     view: geo.IRect,
     pen: Option<rast.Stroke> = .None,
@@ -36,10 +38,40 @@ fn flat_ink(p: geo.Path, q: Pending, wide: u64) -> Flat {
     Flat { edges: rast.flatten_in(p, q.m, TOL, q.view), alpha: 1.0 }
 }
 
+/// Slots to look for a letter of the same size seen before; one that finds its slot taken takes it over.
+const MOLD_SLOTS: u64 = 4096
+@derive(Copy) struct Matrix2 { font: u32, glyph: u32, a: f64, b: f64, c: f64, d: f64 }
+/// Flattens once the letters that are written several times at the same size, and tells each one which it is.
+@overflow(wrap)
+fn molds_of(fonts: [Font], mut todo: Vec<Pending>) -> Vec<Option<rast.Mold>> needs { std.tasks.Tasks } {
+    let kinds: Vec<Matrix2> = []
+    let times: Vec<u32> = []
+    let slots: Vec<u32> = Vec.filled(MOLD_SLOTS, NONE)
+    for i in 0..todo.len() {
+        let q: view Pending = todo[i]
+        if q.font == NONE || !(q.pen is .None) { continue }
+        let k = Matrix2 { font: q.font, glyph: q.glyph, a: q.m.a, b: q.m.b, c: q.m.c, d: q.m.d }
+        let h = (k.a.to_bits() ^ k.d.to_bits().rotate_left(17) ^ k.b.to_bits().rotate_left(31) ^ k.c.to_bits().rotate_left(47) ^ ((k.font.to_u64() << 32) | k.glyph.to_u64())) * 0x9E3779B97F4A7C15u64
+        let s = h >> 52
+        let at = slots[s]
+        if at != NONE {
+            let o = kinds[at.to_u64()]
+            if o.font != k.font || o.glyph != k.glyph || o.a != k.a || o.b != k.b || o.c != k.c || o.d != k.d { at = NONE }
+        }
+        if at == NONE { at = kinds.len().to_u32(); kinds.push(k); times.push(0); slots[s] = at }
+        times[at.to_u64()] += 1
+        todo[i].mold = at
+    }
+    let used: Vec<Matrix2> = []
+    for i in 0..kinds.len() { if times[i] > 1 { used.push(kinds[i]); times[i] = (used.len() - 1).to_u32() } else { times[i] = NONE } }
+    for i in 0..todo.len() { if todo[i].mold != NONE { todo[i].mold = times[todo[i].mold.to_u64()] } }
+    std.tasks.par_map_dynamic(used, 8) { k => rast.Mold.of(fonts[k.font.to_u64()].paths[k.glyph.to_u64()], geo.Mat { a: k.a, b: k.b, c: k.c, d: k.d }, TOL) }
+}
+
 /// Fewer shapes than this are not worth waking the workers for.
 const LAZY_MIN: u64 = 48
 
-fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks } {
+fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
     let todo = std.mem.take(mut c.pending)
     if todo.is_empty() { return }
     tame_dashes(mut todo, c.zoom)
@@ -63,11 +95,13 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks } {
     }
     // A curve takes a fifth of a microsecond or more; a few paths of many are worth sharing out too.
     if todo.len() < LAZY_MIN && work < 4096 && !(many >= 4 && work >= 512) {
-        for q in todo { if std.perf.now_ns() > c.settle_by || c.edge_bytes > c.most_edges { c.stopped = true; break }; let r = if q.font == NONE { flat_ink(q.path, q, wide) } else { flat_ink(c.fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }; c.edge_bytes += r.edges.lines.len() * 4; c.place(q.at, move r) }
+        for q in todo { if c.settle_by.late() || c.edge_bytes > c.most_edges { c.stopped = true; break }; let r = if q.font == NONE { flat_ink(q.path, q, wide) } else { flat_ink(c.fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }; c.edge_bytes += r.edges.lines.len() * 4; c.place(q.at, move r) }
         return
     }
     let fonts = c.fonts.view_of()
     let deadline = c.settle_by
+    let molds = molds_of(fonts, mut todo)
+    let base = c.book.molds.len().to_u32()
     let from: u64 = 0
     while from < todo.len() {
         // Usually everything goes in one step.
@@ -82,7 +116,13 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks } {
         let crowd = part.len() >= EARLY / 2
         let done = std.tasks.par_map_dynamic(part, std.num.clamp(part.len() / 256, 1, 64)) { q =>
             // Late: what is not ready stays empty.
-            if std.perf.now_ns() > deadline { return Flat { edges: rast.Edges { lines: [], box: geo.IRect {} }, alpha: 1.0 } }
+            if deadline.late() { return Flat { edges: rast.Edges { lines: [], box: geo.IRect {} }, alpha: 1.0 } }
+            if q.mold != NONE { if molds[q.mold.to_u64()] is .Some(k) { if k.at(base + q.mold + 1, q.m.e, q.m.f, q.view) is .Some(e) {
+                let o = move e
+                // Each has its own lines, unless there are so many that they take more room than the page.
+                if !crowd { let own = rast.Edges { lines: Vec.with_capacity(k.size()), box: o.box }; k.fill_in(o, mut own); o = move own }
+                return Flat { edges: move o, alpha: 1.0 }
+            } } }
             if q.font == NONE { flat_ink(q.path, q, wide) } else { let f = flat_ink(fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide); if crowd { f.edges.slim() }; f }
         }
         let i = from
@@ -90,6 +130,7 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks } {
         if c.edge_bytes > c.most_edges { c.stopped = true; break }
         from = to
     }
+    if todo.len() >= EARLY / 2 { for k in move molds { c.book.molds.push(move k) } }
 }
 fn Ctx.place(mut c: Ctx, at: u32, move f: Flat) {
     if f.alpha < 1.0 { c.faint.insert(at, f.alpha) }
@@ -100,7 +141,7 @@ fn Ctx.place(mut c: Ctx, at: u32, move f: Flat) {
 const EARLY: u64 = 1 << 16
 /// Flattens what waits when it is a lot. Not when looking at all of it together may say something: how fine the dashes can
 /// be, what the wide pens may cost, or which clips follow one another (chain.blood).
-fn Ctx.settle_early(mut c: Ctx) needs { std.tasks.Tasks } {
+fn Ctx.settle_early(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
     if c.pending.len() < EARLY || c.pending.len() % EARLY != 0 || c.book.clips.len() * 64 > c.pending.len() || wide_ops(c.pending) > 0 { return }
     // Those with dashes keep waiting.
     let later: Vec<Pending> = []
@@ -130,7 +171,7 @@ fn Ctx.later(mut c: Ctx, move q: Pending) -> u32 {
 @derive(Copy) struct Oven { source: u32, scene: u32, w: u32, h: u32, level: u32, x: i32 = 0, y: i32 = 0 }
 
 /// [[Ctx.seal]] for a scene that nobody draws until later: its shapes can wait for the rest. `side`: of its tile, if any.
-fn Ctx.seal_soon(mut c: Ctx, move saved: Vec<Item>, side: u32) -> u32 needs { std.tasks.Tasks, std.sys.Fs } {
+fn Ctx.seal_soon(mut c: Ctx, move saved: Vec<Item>, side: u32) -> u32 needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     if c.items.len() >= CHAIN_MIN || c.book.chains.len() > 0 {
         let size = c.size
         if side > 0 { c.size = [side, side] }
@@ -152,7 +193,7 @@ fn Ctx.fade(c: Ctx, mut items: Vec<Item>) {
 /// Rows of a tile drawn in one go.
 const OVEN_ROWS: u32 = 16
 /// Draws the tiles put off, all those of a level at once. Every shape has to be flat already.
-fn Ctx.bake(mut c: Ctx) needs { std.tasks.Tasks } {
+fn Ctx.bake(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
     for k in std.mem.take(mut c.raw) {
         let v = std.mem.take(mut c.book.scenes[k.to_u64()].items)
         c.fade(mut v)
