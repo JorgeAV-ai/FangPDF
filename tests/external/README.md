@@ -59,12 +59,15 @@ Los porcentajes de los dos motores no se comparan tal cual, porque cada uno tien
 En `crawl10k` y `verapdf` se anotan además las instrucciones, los ciclos y la memoria de FastPDF y PDFium. A PDFium lo arranca
 Python, y eso cuesta unos 0,31 G de ciclos por PDF que hay que descontar. Cada PDF tiene una línea en `results/*.jsonl.gz`.
 
-## Lo que queda de `crawl10k` y `verapdf`
+## Lo que queda de las colecciones grandes
 
-Los resultados son del 27 de diciembre de 2026, con el motor `6e1e12a48debb079`. Las 195 páginas marcadas se volvieron a
-dibujar ese día con el siguiente, `f29a461884284bc4`: 9 ya salen bien, 179 coinciden con algún otro motor, entre ellas las 5 de
-`verapdf`, y 7 de `crawl10k` con ninguno. Esas 7 no enseñan ningún fallo a la vista o llevan fuentes sin
-incrustar, para las que cada motor pone otra.
+Los resultados son del 28 de diciembre de 2026: `crawl10k` con el motor `a7867b4dad2fb42b`, y `verapdf` y `stressful1` a
+`stressful6` con el siguiente, `6d92b1fe053e1791`. En total hay 729 páginas marcadas: 181 en `crawl10k`, 5 en `verapdf` y 543 en los
+seis paquetes. Las 5 de `verapdf` no se han vuelto a mirar con este motor. Las otras 724 se redibujaron con el
+segundo: en 654 coincidimos con algún otro motor, una ya no se puede juzgar y 69 no coinciden con ninguno, 8 de ellas de `crawl10k`.
+
+`judged_for_both` deja fuera casi todas las marcadas: si PDFium es uno de los tres que coinciden contra nosotros, a él no se le
+puede juzgar. No sirve para decir quién dibuja mejor.
 
 ## JPEG 2000
 

@@ -1,12 +1,12 @@
 {
  "engine": [
-  "164069432397e08d"
+  "a7867b4dad2fb42b"
  ],
  "documents": 10000,
  "not_tried": 0,
  "copies": 0,
  "pages": 26014,
- "judged_for_both": 17633,
+ "judged_for_both": 17636,
  "fastpdf": {
   "ends": {
    "ok": 9961,
@@ -17,10 +17,10 @@
    "unjudged": 1723,
    "wrong": 181
   },
-  "good_of_judged_for_both": 17628,
-  "gcycles": 1980,
-  "median_gcycles": 0.145,
-  "most_mb": 761
+  "good_of_judged_for_both": 17631,
+  "gcycles": 1260,
+  "median_gcycles": 0.092,
+  "most_mb": 533
  },
  "pdfium": {
   "ends": {
@@ -28,14 +28,14 @@
    "error": 46
   },
   "pages": {
-   "good": 17598,
-   "unjudged": 8381,
+   "good": 17601,
+   "unjudged": 8378,
    "wrong": 35
   },
-  "good_of_judged_for_both": 17598,
-  "gcycles": 4730,
-  "median_gcycles": 0.439,
-  "most_mb": 590
+  "good_of_judged_for_both": 17601,
+  "gcycles": 4650,
+  "median_gcycles": 0.43,
+  "most_mb": 589
  },
  "maybe_incomplete": {},
  "failures": {
@@ -300,13 +300,13 @@
   "4288346": {
    "2": "wrong"
   },
+  "4311138": {
+   "18": "wrong"
+  },
   "4311389": {
    "1": "wrong",
    "5": "wrong",
    "9": "wrong"
-  },
-  "4311138": {
-   "18": "wrong"
   },
   "4314923": {
    "1": "wrong",
@@ -401,12 +401,12 @@
   "6281720": {
    "1": "wrong"
   },
+  "6284409": {
+   "18": "wrong"
+  },
   "6284197": {
    "2": "wrong",
    "28": "wrong"
-  },
-  "6284409": {
-   "18": "wrong"
   },
   "6444986": {
    "1": "wrong"

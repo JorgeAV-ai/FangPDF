@@ -1,6 +1,6 @@
 {
  "engine": [
-  "164069432397e08d"
+  "6d92b1fe053e1791"
  ],
  "documents": 6119,
  "not_tried": 2,
@@ -13,14 +13,14 @@
    "error": 77
   },
   "pages": {
-   "good": 10037,
+   "good": 10039,
    "unjudged": 983,
-   "wrong": 118
+   "wrong": 116
   },
-  "good_of_judged_for_both": 8266,
-  "gcycles": 684,
-  "median_gcycles": 0.061,
-  "most_mb": 765
+  "good_of_judged_for_both": 8267,
+  "gcycles": 495,
+  "median_gcycles": 0.041,
+  "most_mb": 754
  },
  "pdfium": {
   "ends": {
@@ -36,15 +36,12 @@
    "blank": 1
   },
   "good_of_judged_for_both": 8240,
-  "gcycles": 2461,
-  "median_gcycles": 0.385,
+  "gcycles": 2472,
+  "median_gcycles": 0.386,
   "most_mb": 3304
  },
  "maybe_incomplete": {},
  "failures": {
-  "cairo__cairo-85141-0.zip-0": {
-   "1": "wrong"
-  },
   "cairo__cairo-85141-0.zip-3": {
    "1": "wrong",
    "2": "wrong"
@@ -184,9 +181,6 @@
    "1": "wrong"
   },
   "PDFIUM__PDFIUM-1321-0": {
-   "1": "wrong"
-  },
-  "PDFIUM__PDFIUM-1188-1": {
    "1": "wrong"
   },
   "PDFIUM__PDFIUM-466-0": {

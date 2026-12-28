@@ -1,6 +1,6 @@
 {
  "engine": [
-  "164069432397e08d"
+  "6d92b1fe053e1791"
  ],
  "documents": 6835,
  "not_tried": 0,
@@ -18,9 +18,9 @@
    "wrong": 87
   },
   "good_of_judged_for_both": 13110,
-  "gcycles": 1064,
-  "median_gcycles": 0.125,
-  "most_mb": 846
+  "gcycles": 707,
+  "median_gcycles": 0.085,
+  "most_mb": 848
  },
  "pdfium": {
   "ends": {
@@ -34,9 +34,9 @@
    "missing": 1
   },
   "good_of_judged_for_both": 13112,
-  "gcycles": 2774,
-  "median_gcycles": 0.406,
-  "most_mb": 523
+  "gcycles": 2768,
+  "median_gcycles": 0.405,
+  "most_mb": 522
  },
  "maybe_incomplete": {},
  "failures": {
