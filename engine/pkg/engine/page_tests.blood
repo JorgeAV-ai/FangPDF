@@ -746,3 +746,43 @@ test "/Decode moves the numbers of an indexed image" {
         }
     }
 }
+
+/// A page with a font of one glyph, `g`, on the unit square.
+fn one_glyph(g: str, content: str) -> Vec<u8> needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    shot("", "/Font<</T 10 0 R>>", content, "10 0 obj<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/FirstChar 97/LastChar 97/Widths[1]/Encoding<</Differences[97/a]>>/CharProcs<</a 11 0 R>>>>endobj\n11 0 obj<</Length ${g.len()}>>stream\n$g\nendstream endobj\n")
+}
+
+test "a glyph of several paths apart is one shape, and one of paths that meet is still drawn" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+    let text = "0 0 1 rg BT /T 37 Tf 5 5 Td (a) Tj ET"
+    let apart = one_glyph("1 0 0 0 1 1 d1 .1 0 0 .1 0 0 cm 1 1 3 3 re f 6 5 3 4 re f", text)
+    let one = one_glyph("1 0 0 0 1 1 d1 .1 .1 .3 .3 re .6 .5 .3 .4 re f", text)
+    assert apart == one
+    // Filled together these would leave a hole.
+    let meet = one_glyph("1 0 0 0 1 1 d1 0 0 1 1 re f .2 .8 m .8 .8 l .8 .2 l .2 .2 l f", text)
+    let full = one_glyph("1 0 0 0 1 1 d1 0 0 1 1 re f", text)
+    assert meet == full
+    // The second one has its axes moved.
+    let moved = one_glyph("1 0 0 0 1 1 d1 q .1 0 0 .1 0 0 cm 1 1 3 3 re f Q .6 .5 .3 .4 re f", text)
+    assert moved == one && at(one, 10, 87) == [0, 0, 255]
+    }
+}
+
+test "letters written many times in the same place are as dark as one by one" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+    for ink in ["0 0 1 rg", ".2 .7 .1 rg"] {
+        let joined = "$ink BT /T 37.3 Tf 5.3 5.4 Td "
+        let single = "$ink BT /T 37.3 Tf 5.3 5.4 Td "
+        for _ in 0..40 {
+            joined.push("(a) Tj 1.7 0 Td (a) Tj -1.7 0 Td ")
+            // Another color in between.
+            single.push("(a) Tj 1.7 0 Td (a) Tj -1.7 0 Td ET 1 0 0 rg 0 0 1 1 re f $ink BT /T 37.3 Tf 5.3 5.4 Td ")
+        }
+        let g = "1 0 0 0 1 1 d1 0 0 m 1 .1 l .5 1 l f"
+        let a = one_glyph(g, "${joined}ET 1 0 0 rg 0 0 1 1 re f")
+        let b = one_glyph(g, "${single}ET")
+        assert a.len() == b.len() && at(a, 24, 80)[0] < 60
+        for i in 0..a.len() { assert a[i].to_i32() - b[i].to_i32() < 2 && b[i].to_i32() - a[i].to_i32() < 2 }
+    }
+    }
+}

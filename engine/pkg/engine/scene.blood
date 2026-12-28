@@ -119,6 +119,8 @@ pub struct Book {
     pub molds: Vec<Option<rast.Mold>> = [],
     /// Lines of small shapes, one after another.
     pub pools: Vec<Vec<f32>> = [],
+    /// Shapes that are the same letter in the same place as one before.
+    pub twins: u64 = 0,
     pub clips: Vec<Clip>,
     pub sources: Vec<Source>,
     pub smasks: Vec<SoftMask>,

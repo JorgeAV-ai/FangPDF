@@ -1,4 +1,4 @@
-/// Type 3 fonts: glyphs that are one shape in the color of the text become outlines, read once for the whole page.
+/// Type 3 fonts: glyphs that are one shape, or several apart, in the color of the text become outlines, read once for the whole page.
 namespace engine
 
 /// Longer descriptions are read every time, like any other content.
@@ -6,11 +6,13 @@ const DRAWN_MOST: u64 = 65_536
 /// Bitmaps with more pixels, or outlines with more rectangles, are left as images: scanned letters take less that way.
 const BITMAP_MOST: u64 = 1024
 const BITMAP_RECTS: u64 = 24
+/// Paths filled one after another in a glyph.
+const PIECES_MOST: u64 = 64
 /// In `Font.drawn`: looked at, and it is not. Zero is not looked at yet.
 const NOT_DRAWN: u32 = 1
 
 /// What the glyph with this code is among the outlines of the font: twice its index, plus one if the even-odd rule fills it.
-/// MISSING when it is more than one shape.
+/// MISSING when it is anything else.
 fn Ctx.drawn_glyph(mut c: Ctx, mut d: cos.Doc, fi: u64, code: u32, proc: cos.Obj) -> u32 needs { std.tasks.Tasks, std.sys.Fs } {
     let k = code.to_u64()
     if c.fonts[fi].drawn.is_empty() { c.fonts[fi].drawn = Vec.filled(256, 0u32) }
@@ -28,7 +30,8 @@ fn Ctx.drawn_glyph(mut c: Ctx, mut d: cos.Doc, fi: u64, code: u32, proc: cos.Obj
 }
 
 /// The shape that a glyph description fills, in glyph space, and whether by the even-odd rule. Nothing if it does not begin
-/// with `d1`, or does anything besides moving the axes and filling one path or one small bitmap.
+/// with `d1`, or does anything besides moving the axes and filling one small bitmap or paths that stay clear of one another: those
+/// are the same filled together.
 fn outline_of(mut d: cos.Doc, s: [u8]) -> Option<(geo.Path, bool)> needs { std.tasks.Tasks } {
     let path = geo.Path.new()
     let m = geo.Mat.identity()
@@ -37,7 +40,12 @@ fn outline_of(mut d: cos.Doc, s: [u8]) -> Option<(geo.Path, bool)> needs { std.t
     let cur = [0.0f64, 0.0]
     let start = [0.0f64, 0.0]
     let begun = false
+    // Something is filled, and what comes after `mark` is not yet.
     let done = false
+    let bitmap = false
+    let mark: u64 = 0
+    let ops: u64 = 0
+    let kept: Vec<geo.Rect> = []
     let eo = false
     let at: u64 = 0
     while at < s.len() {
@@ -55,16 +63,17 @@ fn outline_of(mut d: cos.Doc, s: [u8]) -> Option<(geo.Path, bool)> needs { std.t
         let w = s[from..at]
         if w.is_empty() { return .None }
         let n = v.len()
-        let was = done
+        let fills = false
+        let open = path.ops.len() > ops
         if std.bytes.eq(w, b"d1") {
             if begun || n != 6 { return .None }
             begun = true
         } else if !begun { return .None }
-        else if std.bytes.eq(w, b"q") { if saved.len() > 16 || !path.is_empty() && !done { return .None }; saved.push(m) }
-        else if std.bytes.eq(w, b"Q") { if !path.is_empty() && !done { return .None }; if saved.try_pop() is .Some(o) { m = o } }
-        else if done { return .None }
+        else if std.bytes.eq(w, b"q") { if saved.len() > 16 || open { return .None }; saved.push(m) }
+        else if std.bytes.eq(w, b"Q") { if open { return .None }; if saved.try_pop() is .Some(o) { m = o } }
+        else if bitmap { return .None }
         else if std.bytes.eq(w, b"cm") {
-            if n != 6 || !path.is_empty() { return .None }
+            if n != 6 || open { return .None }
             m = geo.Mat { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }.then(m)
         }
         else if std.bytes.eq(w, b"m") { if n != 2 { return .None }; cur = [v[0], v[1]]; start = cur; path.move_to(v[0], v[1]) }
@@ -72,25 +81,42 @@ fn outline_of(mut d: cos.Doc, s: [u8]) -> Option<(geo.Path, bool)> needs { std.t
         else if std.bytes.eq(w, b"BI") {
             if n != 0 || !path.is_empty() { return .None }
             if !bitmap_path(mut d, s, mut at, mut path) { return .None }
-            done = true
+            fills = true
+            bitmap = true
         }
-        else if path.is_empty() { return .None }
+        else if !open { return .None }
         else if std.bytes.eq(w, b"l") { if n != 2 { return .None }; cur = [v[0], v[1]]; path.line_to(v[0], v[1]) }
         else if std.bytes.eq(w, b"c") { if n != 6 { return .None }; path.cubic_to(v[0], v[1], v[2], v[3], v[4], v[5]); cur = [v[4], v[5]] }
         else if std.bytes.eq(w, b"v") { if n != 4 { return .None }; path.cubic_to(cur[0], cur[1], v[0], v[1], v[2], v[3]); cur = [v[2], v[3]] }
         else if std.bytes.eq(w, b"y") { if n != 4 { return .None }; path.cubic_to(v[0], v[1], v[2], v[3], v[2], v[3]); cur = [v[2], v[3]] }
         else if std.bytes.eq(w, b"h") { path.close(); cur = start }
-        else if std.bytes.eq(w, b"f") || std.bytes.eq(w, b"F") { done = true }
-        else if std.bytes.eq(w, b"f*") { done = true; eo = true }
+        else if std.bytes.eq(w, b"f") || std.bytes.eq(w, b"F") || std.bytes.eq(w, b"f*") {
+            let odd = w.len() == 2
+            if done && odd != eo { return .None }
+            fills = true
+            eo = odd
+        }
         else { return .None }
-        // Only once: a `Q` moves the axes back later.
-        if done && !was && !(m == geo.Mat.identity()) {
-            let i: u64 = 0
-            while i + 1 < path.pts.len() { let (x, y) = m.apply(path.pts[i], path.pts[i + 1]); path.pts[i] = x; path.pts[i + 1] = y; i += 2 }
+        if fills {
+            let i = mark
+            let box = geo.Rect { x0: std.f64.INFINITY, y0: std.f64.INFINITY, x1: -std.f64.INFINITY, y1: -std.f64.INFINITY }
+            while i + 1 < path.pts.len() {
+                let (x, y) = m.apply(path.pts[i], path.pts[i + 1])
+                path.pts[i] = x
+                path.pts[i + 1] = y
+                box = geo.Rect { x0: std.f64.min(box.x0, x), y0: std.f64.min(box.y0, y), x1: std.f64.max(box.x1, x), y1: std.f64.max(box.y1, y) }
+                i += 2
+            }
+            if kept.len() >= PIECES_MOST { return .None }
+            for o in kept { if !(box.x0 > o.x1 || box.x1 < o.x0 || box.y0 > o.y1 || box.y1 < o.y0) { return .None } }
+            kept.push(box)
+            mark = path.pts.len()
+            ops = path.ops.len()
+            done = true
         }
         v.clear()
     }
-    if !begun || (!done && !path.is_empty()) { return .None }
+    if !begun || path.ops.len() > ops { return .None }
     .Some((move path, eo))
 }
 

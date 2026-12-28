@@ -9,6 +9,8 @@ struct Pending {
     glyph: u32 = 0,
     /// Which of the outlines of [[molds_of]] it is.
     mold: u32 = NONE,
+    /// A shape noted before that is the same letter in the same place, or NONE.
+    twin: u32 = NONE,
     m: geo.Mat,
     view: geo.IRect,
     pen: Option<rast.Stroke> = .None,
@@ -71,6 +73,29 @@ fn molds_of(fonts: [Font], mut todo: Vec<Pending>) -> Vec<Option<rast.Mold>> nee
     std.tasks.par_map_dynamic(used, 8) { k => rast.Mold.of(fonts[k.font.to_u64()].paths[k.glyph.to_u64()], geo.Mat { a: k.a, b: k.b, c: k.c, d: k.d }, TOL) }
 }
 
+/// Places nearer than a pixel over this are the same one: adding up advances does not always give the same last digits.
+const TWIN_STEPS: f64 = 1024.0
+/// Finds the letters written again where they were: there is no need of the same lines twice.
+@overflow(wrap)
+fn twins_of(mut todo: Vec<Pending>) {
+    let slots: Vec<u32> = Vec.filled(MOLD_SLOTS, NONE)
+    for i in 0..todo.len() {
+        let q: view Pending = todo[i]
+        if q.mold == NONE || q.clip { continue }
+        let x = std.f64.round(q.m.e * TWIN_STEPS)
+        let y = std.f64.round(q.m.f * TWIN_STEPS)
+        let h = (x.to_bits() ^ y.to_bits().rotate_left(29) ^ q.mold.to_u64()) * 0x9E3779B97F4A7C15u64
+        let s = h >> 52
+        let k = slots[s]
+        let same = NONE
+        if k != NONE {
+            let o: view Pending = todo[k.to_u64()]
+            if o.mold == q.mold && std.f64.round(o.m.e * TWIN_STEPS) == x && std.f64.round(o.m.f * TWIN_STEPS) == y && o.view == q.view { same = o.at }
+        }
+        if same == NONE { slots[s] = i.to_u32() } else { todo[i].twin = same }
+    }
+}
+
 /// Shapes of a crowd flattened at a time: until they are packed together each one takes room of its own.
 const CROWD_STEP: u64 = 1 << 15
 /// Fewer shapes than this are not worth waking the workers for.
@@ -106,6 +131,7 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
     let fonts = c.fonts.view_of()
     let deadline = c.settle_by
     let molds = molds_of(fonts, mut todo)
+    twins_of(mut todo)
     let base = c.book.molds.len().to_u32()
     // A page with letters like these does not have thousands: they are the dots of a picture.
     let crowd = todo.len() >= EARLY / 2
@@ -116,13 +142,14 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
         let to = from
         let bytes: u64 = 0
         while to < todo.len() && to - from < most && (bytes < EDGE_STEP || to == from) {
-            bytes += if todo[to].font == NONE { weight(todo[to].path, todo[to]) } else { 4096 }
+            bytes += if todo[to].twin != NONE { 0 } else if todo[to].font == NONE { weight(todo[to].path, todo[to]) } else { 4096 }
             to += 1
         }
         let part = todo.view_of()[from..to]
         let done = std.tasks.par_map_dynamic(part, std.num.clamp(part.len() / 256, 1, 64)) { q =>
             // Late: what is not ready stays empty.
             if deadline.late() { return Flat { edges: rast.Edges { lines: [], box: geo.IRect {} }, alpha: 1.0 } }
+            if q.twin != NONE { return Flat { edges: rast.Edges { lines: [], box: geo.IRect {} }, alpha: 1.0 } }
             if q.mold != NONE { if molds[q.mold.to_u64()] is .Some(k) { if k.at(q.m.e, q.m.f, q.view) is .Some(box) {
                 if box.is_empty() { return Flat { edges: rast.Edges { lines: [], box: box }, alpha: 1.0 } }
                 // Each has its own lines, unless there are so many that they take more room than the page.
@@ -142,7 +169,8 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
         for e in move done {
             c.edge_bytes += e.edges.lines.len() * 4
             let q = todo[i].at
-            if e.letter { c.book.place_letter(q, base + todo[i].mold, todo[i].m.e.to_f32(), todo[i].m.f.to_f32(), e.edges.box) }
+            if todo[i].twin != NONE { c.book.twins += 1; c.book.spots[q.to_u64()] = c.book.spots[todo[i].twin.to_u64()] }
+            else if e.letter { c.book.place_letter(q, base + todo[i].mold, todo[i].m.e.to_f32(), todo[i].m.f.to_f32(), e.edges.box) }
             else {
                 if e.alpha < 1.0 { c.faint.insert(q, e.alpha) }
                 c.book.place(q, std.mem.replace(mut e.edges, rast.Edges.new()), crowd && !todo[i].clip)

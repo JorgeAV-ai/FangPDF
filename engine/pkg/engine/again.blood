@@ -1,0 +1,94 @@
+/// The same shape painted over itself with the same color, as when a line of text is written thousands of times.
+namespace engine
+
+const AGAIN_SLOTS: u64 = 1024
+
+/// Puts together the fills that repeat one before, when everything between them has the same color too: over one color the order
+/// does not matter. The first one is painted `mate` more times and the others are skipped.
+@overflow(wrap)
+fn Book.fold_repeats(mut b: Book, scene: u32) {
+    let n = b.scenes[scene.to_u64()].items.len()
+    // Looking for them takes longer than painting a few.
+    if b.twins * 16 < n || b.twins == 0 { return }
+    // Which run each slot belongs to, and the item.
+    let runs = [0u32; 1024]
+    let at = [0u32; 1024]
+    let run: u32 = 0
+    let last = Item { op: .Skip, box: geo.IRect {} }
+    for i in 0..n {
+        let it = b.scenes[scene.to_u64()].items[i]
+        if it.op is .Skip { continue }
+        let plain = it.op is .Fill && it.source == NONE && it.shape != NONE && it.smask == NONE && it.blend is .Normal
+        if !plain || !(last.op is .Fill) || it.rgb != last.rgb || it.alpha != last.alpha || it.clip != last.clip || it.smooth != last.smooth { run += 1 }
+        last = it
+        if !plain { last.op = .Skip; continue }
+        let s = b.spots[it.shape.to_u64()]
+        let h = (((s.at ^ s.kind.rotate_left(9) ^ s.p.rotate_left(17) ^ s.q.rotate_left(5)) * 0x9E3779B1u32) >> 22).to_u64() & (AGAIN_SLOTS - 1)
+        if runs[h] == run {
+            let k = at[h].to_u64()
+            let o = b.scenes[scene.to_u64()].items[k]
+            let t = b.spots[o.shape.to_u64()]
+            if t.kind == s.kind && t.at == s.at && t.p == s.p && t.q == s.q && t.box == s.box && o.box == it.box && o.even_odd == it.even_odd {
+                b.scenes[scene.to_u64()].items[k].mate += 1
+                b.scenes[scene.to_u64()].items[i].op = .Skip
+                continue
+            }
+        }
+        runs[h] = run
+        at[h] = i.to_u32()
+    }
+}
+
+/// Up to this many times a row is painted again; more are worked out at once.
+const AGAIN_FEW: u32 = 4
+
+/// The opacity that each coverage leaves after `times`.
+fn worn(alpha: f32, times: u32) -> [f32; 256] {
+    // What each lets through, to the power of `times` by squares.
+    let base = [0.0f64; 256]
+    let left = [1.0f64; 256]
+    for i in 0..256u64 { base[i] = 1.0 - alpha.to_f64() * i.to_f64() / 255.0 }
+    let n = times
+    while n > 0 {
+        if n & 1 != 0 { for i in 0..256u64 { left[i] *= base[i] } }
+        for i in 0..256u64 { base[i] *= base[i] }
+        n = n >> 1
+    }
+    let t = [0.0f32; 256]
+    for i in 0..256u64 { t[i] = (1.0 - left[i]).to_f32() }
+    t
+}
+/// `paint` for a color laid `times` times.
+@inline(never)
+fn paint_worn(it: Item, m: rast.Mask, times: u32, mut layer: Layer) {
+    let t = worn(it.alpha, times)
+    let b = m.box
+    let w = b.w().to_u64()
+    for y in b.y0..b.y1 {
+        let r = (y - b.y0).to_u64() * w
+        let cov = m.data.view_of()[r..r + w]
+        let at = row_at(layer.box, b.x0, y) * 4
+        row_worn(mut layer.px.items.slice_mut(at, at + w * 4), cov, it.rgb, t)
+        if !layer.alone.is_empty() { row_worn(mut layer.alone.items.slice_mut(at, at + w * 4), cov, it.rgb, t) }
+    }
+}
+fn row_worn(mut dst: [f32], cov: [u8], rgb: [f32; 3], t: [f32; 256]) {
+    if dst.len() < cov.len() * 4 { return }
+    let src = std.simd.f32x4.from_array([rgb[0], rgb[1], rgb[2], 1.0])
+    for i in 0..cov.len() {
+        if cov[i] == 0 { continue }
+        let d = std.simd.f32x4.load_slice(dst, i * 4)
+        std.simd.f32x4.store_slice(d + (src - d) * std.simd.f32x4.splat(t[cov[i].to_u64()]), mut dst, i * 4)
+    }
+}
+
+test "many times the same is what painting them one by one leaves" {
+    let cov: Vec<u8> = [0, 1, 40, 128, 254, 255]
+    for alpha in [1.0f32, 0.3] {
+        let a: Vec<f32> = Vec.filled(24, 0.8f32)
+        let b = a.clone()
+        for _ in 0..50 { row_solid(mut a.view_of_mut(), cov, [0.1, 0.5, 1.0], alpha, .Normal) }
+        row_worn(mut b.view_of_mut(), cov, [0.1, 0.5, 1.0], worn(alpha, 50))
+        for i in 0..24 { assert std.f32.abs(a[i] - b[i]) < 1.0e-4 }
+    }
+}

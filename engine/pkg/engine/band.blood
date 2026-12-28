@@ -232,6 +232,9 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
         rows.clear()
         for _ in 0..area4(b) / 4 { rows.push(it.rgb[0]); rows.push(it.rgb[1]); rows.push(it.rgb[2]); rows.push(1.0) }
     }
+    // Where each time counts on its own, `replay` calls again.
+    let more = if it.op is .Fill && it.source == NONE && !slow && !layer.joint { it.mate } else { 0u32 }
+    if more >= AGAIN_FEW { paint_worn(it, m, more + 1, mut layer); return }
     for y in b.y0..b.y1 {
         let r = (y - b.y0).to_u64() * w
         let cov = m.data.view_of()[r..r + w]
@@ -243,7 +246,12 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
             if !layer.form.is_empty() { add_form(mut layer.form.items.slice_mut(at / 4, at / 4 + w), wk.fs) }
             if layer.knockout { row_knock(mut layer, at, src, wk.fs, wk.op, it.blend); continue }
         }
-        if it.source == NONE {
+        if more > 0 {
+            for _ in 0..more + 1 {
+                row_solid(mut layer.px.items.slice_mut(at, at + w * 4), cov, it.rgb, it.alpha, it.blend)
+                if !layer.alone.is_empty() { row_solid(mut layer.alone.items.slice_mut(at, at + w * 4), cov, it.rgb, it.alpha, .Normal) }
+            }
+        } else if it.source == NONE {
             row_solid(mut layer.px.items.slice_mut(at, at + w * 4), cov, it.rgb, it.alpha, it.blend)
             if !layer.alone.is_empty() { row_solid(mut layer.alone.items.slice_mut(at, at + w * 4), cov, it.rgb, it.alpha, .Normal) }
         } else {
@@ -431,12 +439,13 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
                 let form = if careful(layers[top]) { shape_of(it, stack, m) } else { rast.Mask.new() }
                 limit(book, it, stack, band, mut m, mut w)
                 // Worth it with one before or one coming.
-                let washes = box.h() == 1 && it.op is .Fill && it.source == NONE && it.blend is .Normal && m.box == box
+                let washes = box.h() == 1 && it.op is .Fill && it.mate == 0 && it.source == NONE && it.blend is .Normal && m.box == box
                     && (wash.n > 0 || (at < n && same_spot(book, scene, if some { order[at].to_u64() } else { at }, layers[top].box, box))) && !careful(layers[top]) && !layers[top].joint && layers[top].alone.is_empty() && uniform(m.data)
                 if washes { wash.box = box; wash.add(it.rgb, it.alpha, m.data[0]); w.mask = move m; continue }
                 if wash.n > 0 { wash.lay(mut layers[top]) }
                 let rows = std.mem.take(mut w.rows)
                 paint(book, it, m, form, mut layers[top], mut rows, mut w)
+                if it.op is .Fill && it.mate != 0 && (careful(layers[top]) || layers[top].joint) { for _ in 0..it.mate { paint(book, it, m, form, mut layers[top], mut rows, mut w) } }
                 w.rows = move rows
                 w.mask = move m
             },
