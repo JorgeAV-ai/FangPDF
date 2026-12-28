@@ -232,6 +232,7 @@ fn system_face(list: Vec<font.SystemFont>) -> Option<font.Face> needs { std.sys.
     out
 }
 fn file_face(s: font.SystemFont) -> Option<font.Face> needs { std.sys.Fs } {
+    if !s.name.is_empty() { if far_face(s) is .Some(f) { return .Some(move f) } }
     let one = if s.name.is_empty() { Option<Vec<u8>>.None } else { file_member(s) }
     if one is .None { let r = try std.sys.Fs.read(s.path); one = r.ok() }
     let .Some(b) = move one else { return .None }
@@ -239,19 +240,105 @@ fn file_face(s: font.SystemFont) -> Option<font.Face> needs { std.sys.Fs } {
     q.ok()
 }
 
+/// Outlines from which they are left in the file: a font of tens of thousands of letters lends a few to a page.
+const FAR_MIN: u64 = 4 << 20
+/// One font of a collection with room for its outlines and nothing in it: [[fetch]] brings them. The room takes no memory
+/// until then. None when there are few, or they are not TrueType ones.
+fn far_face(s: font.SystemFont) -> Option<font.Face> needs { std.sys.Fs } {
+    let r = try std.sys.Fs.open(s.path, .Read)
+    let .Ok(fd) = move r else { return .None }
+    let out: Option<font.Face> = .None
+    let dir = member_dir(fd, s.name)
+    let (from, long) = font.outlines_in(dir)
+    if long >= FAR_MIN && long < 0x1000_0000 {
+        let (all, parts) = font.lone_font(dir)
+        let size = all.len()
+        for p in parts { size += p.1 }
+        let b = Vec.zeroed_u8(size)
+        let _ = std.slice.copy_bytes(mut b.slice_mut(0, all.len()), all)
+        let at = all.len()
+        let good = true
+        for p in parts {
+            if p.0 != from {
+                let v = file_part(fd, p.0, p.1)
+                if v.len() != p.1 { good = false; break }
+                let _ = std.slice.copy_bytes(mut b.slice_mut(at, at + p.1), v)
+            }
+            at += p.1
+        }
+        if good {
+            let q = try font.Face.parse(move b)
+            if q.ok() is .Some(f) {
+                let g = move f
+                if g.outlines_place().1 == long {
+                    g.far = .Some(font.Far { path: s.path.clone(), at: from, have: Vec.filled((long + font.FAR_PIECE - 1) / font.FAR_PIECE, false) })
+                    out = .Some(move g)
+                }
+            }
+        }
+    }
+    let _ = try std.sys.Fs.close(move fd)
+    out
+}
+/// Brings the outline of a glyph, and those of the glyphs it is made of, from the file of the font.
+fn fetch(mut face: Option<font.Face>, gid: u32) needs { std.sys.Fs } {
+    if face is .Some(f) { if f.far is .None { return } } else { return }
+    let .Some(one) = std.mem.replace(mut face, .None) else { return }
+    let f = move one
+    let todo: Vec<u32> = [gid]
+    let done: u64 = 0
+    while done < todo.len() && todo.len() < 256 {
+        let g = todo[done]
+        done += 1
+        let (from, end) = f.glyph_place(g)
+        if end > from { fetch_bytes(mut f, from, end) }
+        for k in f.glyph_parts(g) { let seen = false; for q in todo { if q == k { seen = true } }; if !seen { todo.push(k) } }
+    }
+    face = .Some(move f)
+}
+fn fetch_bytes(mut f: font.Face, from: u64, end: u64) needs { std.sys.Fs } {
+    let (base, long) = f.outlines_place()
+    let first = (from - base) / font.FAR_PIECE
+    let last = (end - 1 - base) / font.FAR_PIECE
+    let .Some(far) = std.mem.replace(mut f.far, .None) else { return }
+    let mine = move far
+    let need = false
+    for i in first..last + 1 { if !mine.have[i] { need = true } }
+    if need {
+        let r = try std.sys.Fs.open(mine.path, .Read)
+        if r.ok() is .Some(q) {
+            let fd = move q
+            for i in first..last + 1 {
+                if mine.have[i] { continue }
+                mine.have[i] = true
+                let at = i * font.FAR_PIECE
+                let v = file_part(fd, mine.at + at, std.num.min(font.FAR_PIECE, long - at))
+                let _ = std.slice.copy_bytes(mut f.data.slice_mut(base + at, base + at + v.len()), v)
+            }
+            let _ = try std.sys.Fs.close(move fd)
+        }
+    }
+    f.far = .Some(move mine)
+}
+
+/// The directory of the font of a collection called `name`, or of the first one. Empty when the file is not a collection.
+fn member_dir(fd: std.os.Fd, name: str) -> Vec<u8> needs { std.sys.Fs } {
+    let dirs = font.collection(file_part(fd, 0, 12 + 256 * 4))
+    if dirs.is_empty() { return [] }
+    for i in 0..dirs.len() {
+        let own = file_part(fd, dirs[i], 12 + 64 * 16)
+        let (at, len) = font.names_place(own)
+        if font.names_match(file_part(fd, at, std.num.min(len, 1_048_576)), name) { return own }
+    }
+    file_part(fd, dirs[0], 12 + 64 * 16)
+}
 /// The bytes of one font of a collection, which has many in tens of megabytes. None when the file is not one.
 fn file_member(s: font.SystemFont) -> Option<Vec<u8>> needs { std.sys.Fs } {
     let r = try std.sys.Fs.open(s.path, .Read)
     let .Ok(fd) = move r else { return .None }
     let out: Option<Vec<u8>> = .None
-    let dirs = font.collection(file_part(fd, 0, 12 + 256 * 4))
-    if !dirs.is_empty() {
-        let dir = file_part(fd, dirs[0], 12 + 64 * 16)
-        for i in 0..dirs.len() {
-            let own = file_part(fd, dirs[i], 12 + 64 * 16)
-            let (at, len) = font.names_place(own)
-            if font.names_match(file_part(fd, at, std.num.min(len, 1_048_576)), s.name) { dir = move own; break }
-        }
+    let dir = member_dir(fd, s.name)
+    if !dir.is_empty() {
         let (all, parts) = font.lone_font(dir)
         let size = all.len()
         for p in parts { size += p.1 }
@@ -418,9 +505,10 @@ fn Font.bounds(f: Font, k: u64, m: geo.Mat) -> geo.Rect {
     f.boxes[k].transform(m)
 }
 /// Index of the outline of `gid` in `paths`.
-fn Font.glyph(mut f: Font, gid: u32) -> u32 {
+fn Font.glyph(mut f: Font, gid: u32) -> u32 needs { std.sys.Fs } {
     if f.outlines.get_cloned(gid) is .Some(i) { return i }
     let p = geo.Path.new()
+    if (gid & SPARE) != 0 { fetch(mut f.spare, gid ^ SPARE) } else { fetch(mut f.face, gid) }
     if (gid & SPARE) != 0 { if f.spare is .Some(face) { face.outline(gid ^ SPARE, mut p) } } else if f.face is .Some(face) { face.outline(gid, mut p) }
     f.boxes.push(p.bounds(geo.Mat.identity()) ?? geo.Rect {})
     f.paths.push(move p)

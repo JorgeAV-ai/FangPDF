@@ -1,6 +1,6 @@
 {
  "engine": [
-  "f2d5d43e8e696e69"
+  "164069432397e08d"
  ],
  "documents": 6119,
  "not_tried": 2,
@@ -13,13 +13,13 @@
    "error": 77
   },
   "pages": {
-   "good": 10033,
-   "unjudged": 985,
-   "wrong": 120
+   "good": 10037,
+   "unjudged": 983,
+   "wrong": 118
   },
   "good_of_judged_for_both": 8266,
-  "gcycles": 841,
-  "median_gcycles": 0.07,
+  "gcycles": 684,
+  "median_gcycles": 0.061,
   "most_mb": 765
  },
  "pdfium": {
@@ -36,9 +36,9 @@
    "blank": 1
   },
   "good_of_judged_for_both": 8240,
-  "gcycles": 3856,
-  "median_gcycles": 0.614,
-  "most_mb": 3303
+  "gcycles": 2461,
+  "median_gcycles": 0.385,
+  "most_mb": 3304
  },
  "maybe_incomplete": {},
  "failures": {
@@ -139,9 +139,6 @@
   "poppler__poppler-56293-0": {
    "2": "wrong"
   },
-  "poppler__poppler-106840-0": {
-   "1": "wrong"
-  },
   "poppler__poppler-47333-3": {
    "1": "wrong"
   },
@@ -201,11 +198,11 @@
   "ocrmypdf__ocrmypdf-612-1": {
    "25": "wrong"
   },
-  "ocrmypdf__ocrmypdf-LINK-150-0": {
-   "341": "wrong"
-  },
   "ocrmypdf__ocrmypdf-LINK-325-27": {
    "343": "wrong"
+  },
+  "ocrmypdf__ocrmypdf-LINK-150-0": {
+   "341": "wrong"
   },
   "ocrmypdf__ocrmypdf-LINK-253-1": {
    "247": "wrong"
@@ -273,19 +270,16 @@
   "REDHAT__REDHAT-743599-6.zip-2": {
    "1": "wrong"
   },
-  "REDHAT__REDHAT-668117-0": {
-   "2": "wrong"
-  },
   "REDHAT__REDHAT-606851-0.bz2-4": {
    "1": "wrong"
+  },
+  "REDHAT__REDHAT-668117-0": {
+   "2": "wrong"
   },
   "REDHAT__REDHAT-772132-0": {
    "18": "wrong"
   },
   "REDHAT__REDHAT-1027534-0": {
-   "2": "wrong"
-  },
-  "REDHAT__REDHAT-1302365-1": {
    "2": "wrong"
   },
   "REDHAT__REDHAT-639593-1": {

@@ -48,7 +48,7 @@ fn first_bytes(data: [u8], list: Vec<(u64, u64)>, n: u64) -> Vec<u8> {
 const LETTERS: u64 = 4096
 
 /// Font `k` as tables, or nothing when it needs more than outlines and widths.
-fn Ctx.letters(mut c: Ctx, k: u64) -> Letters {
+fn Ctx.letters(mut c: Ctx, k: u64) -> Letters needs { std.sys.Fs } {
     let out = Letters {}
     if c.fonts[k].type3 || c.fonts[k].bold || c.fonts[k].slant || c.fonts[k].vertical { return out }
     out.wide = c.fonts[k].composite

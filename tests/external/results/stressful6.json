@@ -1,6 +1,6 @@
 {
  "engine": [
-  "d59e1561210d9e07"
+  "164069432397e08d"
  ],
  "documents": 733,
  "not_tried": 0,
@@ -13,14 +13,14 @@
    "error": 12
   },
   "pages": {
-   "good": 1175,
+   "good": 1176,
    "unjudged": 212,
-   "wrong": 4
+   "wrong": 3
   },
   "good_of_judged_for_both": 928,
-  "gcycles": 166,
-  "median_gcycles": 0.082,
-  "most_mb": 963
+  "gcycles": 165,
+  "median_gcycles": 0.083,
+  "most_mb": 772
  },
  "pdfium": {
   "ends": {
@@ -34,9 +34,9 @@
    "wrong": 4
   },
   "good_of_judged_for_both": 924,
-  "gcycles": 384,
-  "median_gcycles": 0.402,
-  "most_mb": 1107
+  "gcycles": 406,
+  "median_gcycles": 0.431,
+  "most_mb": 1109
  },
  "maybe_incomplete": {},
  "failures": {
@@ -44,9 +44,6 @@
    "2": "wrong"
   },
   "poppler-gitlab__poppler-303-0": {},
-  "poppler-gitlab__poppler-144-0": {
-   "1": "wrong"
-  },
   "evince__evince-987-1": {
    "1": "wrong"
   },

@@ -21,6 +21,29 @@ pub struct Face {
     priv cff: Cff
     priv t1: Type1
     priv hints: Hints = Hints {}
+    /// The file that has the outlines, and where, when `data` only has room for them: see [[Face.glyph_place]].
+    pub far: Option<Far> = .None
+}
+/// `have` says which pieces of `FAR_PIECE` bytes of the table of outlines are in `Face.data` by now.
+pub struct Far { pub path: str, pub at: u64, pub have: Vec<bool> }
+pub const FAR_PIECE: u64 = 16384
+/// Where the table of outlines of a TrueType font is in `data`, and its length.
+pub fn Face.outlines_place(f: Face) -> (u64, u64) { if f.kind is .TrueType { (f.sfnt.glyf, f.sfnt.glyf_len) } else { (0, 0) } }
+/// Where the outline of a glyph is in `data`, first and end.
+pub fn Face.glyph_place(f: Face, gid: u32) -> (u64, u64) { if f.kind is .TrueType { glyf_range(f.data, f.sfnt, gid) } else { (0, 0) } }
+/// The glyphs that a glyph is made of, once its own bytes are there.
+pub fn Face.glyph_parts(f: Face, gid: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let (at, end) = f.glyph_place(gid)
+    if end < at + 10 || rs16(f.data, at) >= 0 { return out }
+    let p = at + 10
+    while p + 4 <= end && out.len() < 64 {
+        let c = glyf_component(f.data, p)
+        out.push(c.gid)
+        if !c.more || c.next <= p { break }
+        p = c.next
+    }
+    out
 }
 
 /// Sniffs the format itself; the PDF key it came from (FontFile/2/3) is not trusted.

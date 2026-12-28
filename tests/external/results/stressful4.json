@@ -1,6 +1,6 @@
 {
  "engine": [
-  "199ac751686c648a"
+  "164069432397e08d"
  ],
  "documents": 9499,
  "not_tried": 0,
@@ -13,20 +13,19 @@
    "error": 24
   },
   "pages": {
-   "good": 15741,
+   "good": 15742,
    "unjudged": 936,
-   "wrong": 163
+   "wrong": 162
   },
   "good_of_judged_for_both": 13380,
-  "gcycles": 992,
-  "median_gcycles": 0.057,
-  "most_mb": 719
+  "gcycles": 965,
+  "median_gcycles": 0.056,
+  "most_mb": 689
  },
  "pdfium": {
   "ends": {
-   "ok": 8799,
-   "error": 34,
-   "hang": 1
+   "ok": 8800,
+   "error": 34
   },
   "pages": {
    "good": 13355,
@@ -34,9 +33,9 @@
    "wrong": 34
   },
   "good_of_judged_for_both": 13355,
-  "gcycles": 3831,
-  "median_gcycles": 0.397,
-  "most_mb": 441
+  "gcycles": 3621,
+  "median_gcycles": 0.366,
+  "most_mb": 2567
  },
  "maybe_incomplete": {},
  "failures": {
@@ -95,10 +94,10 @@
   "pdf.js__pdf.js-LINK-4099-0": {
    "1": "wrong"
   },
-  "pdf.js__pdf.js-LINK-2504-0": {
+  "pdf.js__pdf.js-LINK-5678-0": {
    "1": "wrong"
   },
-  "pdf.js__pdf.js-LINK-5678-0": {
+  "pdf.js__pdf.js-LINK-2504-0": {
    "1": "wrong"
   },
   "pdf.js__pdf.js-LINK-3222-0": {
@@ -133,9 +132,6 @@
   },
   "pdf.js__pdf.js-LINK-12435-0": {
    "1": "wrong"
-  },
-  "pdf.js__pdf.js-LINK-6117-0": {
-   "2": "wrong"
   },
   "pdf.js__pdf.js-8511-0": {
    "1": "wrong"

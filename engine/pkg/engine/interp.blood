@@ -300,11 +300,15 @@ fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Ite
         let .Some(g) = load_shading(mut d, res, sh, 0.1 / std.f64.max(1.0e-12, m.mean_scale())) else { return }
         let gs = d.get(p, "ExtGState")
         let k = if is_dict(gs) { number_of(mut d, gs, "ca", 1.0).to_f32() } else { 1.0f32 }
-        ready_shade(mut g, inv, m)
+        let whose = d.get_raw(p, "Shading")
+        c.share_ramp(mut d, res, whose, mut g, m)
+        if g.ready is .None { ready_shade(mut g, inv, m) }
         // Those that depend on the area painted stay apart.
         if key.0 != 0 && !(g.geometry is .Plane { .. }) { c.filled.insert(key, (c.book.sources.len().to_u32(), k)) }
         c.book.sources.push(.Shade(Box.new(ShadeUse { shading: move g, inv: inv, fwd: m })))
-        c.push(Item { source: (c.book.sources.len() - 1).to_u32(), alpha: alpha * k, ..it })
+        let at = (c.book.sources.len() - 1).to_u32()
+        let seen = c.reached(at, m, it.box)
+        c.push(Item { source: at, alpha: alpha * k, box: seen, ..it })
         return
     }
     if !(p is .Stream(_)) { return }
@@ -1465,7 +1469,7 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
                     }
                 }
             }
-            if at != NONE { c.push(Item { op: .Shade, blend: f.s.blend, clip: f.s.clip, smask: f.s.smask, alpha: f.s.fill_alpha, source: at, box: f.s.clip_box }) }
+            if at != NONE { c.push(Item { op: .Shade, blend: f.s.blend, clip: f.s.clip, smask: f.s.smask, alpha: f.s.fill_alpha, source: at, box: c.reached(at, f.s.ctm, f.s.clip_box) }) }
         },
         .FillGray => if n >= 1 && !c.locked { f.s.fill = device_ink(c, 0, f.num[n - 1..n]) },
         .StrokeGray => if n >= 1 && !c.locked { f.s.line = device_ink(c, 0, f.num[n - 1..n]) },

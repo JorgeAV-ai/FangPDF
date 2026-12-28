@@ -566,3 +566,55 @@ test "a soft mask that lets through what it does not paint covers the whole page
         assert at(v, 5, 5) == [0u8, 0, 255] && at(v, 95, 95) == [0u8, 0, 255] && at(v, 50, 50) == [255u8, 255, 255]
     }
 }
+
+test "a small mesh as the ink of a whole page paints only where it is" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // One triangle from (20, 20) to (40, 20) and (20, 40), all red.
+        let tri = "10 0 obj<</PatternType 2/Shading 11 0 R>>endobj\n11 0 obj<</ShadingType 4/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1 0 1 0 1]/Filter/ASCIIHexDecode/Length 37>>stream\n001414FF0000002814FF0000001428FF0000>\nendstream endobj\n"
+        let v = shot("", "/Pattern<</P 10 0 R>>", "0 0 1 rg 0 0 100 100 re f /Pattern cs /P scn 0 0 100 100 re f", tri)
+        assert at(v, 24, 75) == [255u8, 0, 0]
+        for p in [(5u64, 5u64), (50, 50), (38, 62), (24, 85), (90, 90), (15, 75)] { assert at(v, p.0, p.1) == [0u8, 0, 255] }
+    }
+}
+
+test "the same shading at several places keeps its colors" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let f = "/Function<</FunctionType 3/Domain[0 1]/Bounds[0.5]/Encode[0 1 0 1]/Functions[<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>><</FunctionType 2/Domain[0 1]/C0[0 0 1]/C1[0 0 1]/N 1>>]>>"
+        let sh = "10 0 obj<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 20 0]/Extend[false false]$f>>endobj\n"
+        let v = shot("", "/Shading<</S 10 0 R>>", "q 0 0 20 100 re W n /S sh Q q 1 0 0 1 40 0 cm 0 0 20 100 re W n /S sh Q q 1 0 0 1 80 0 cm 0 0 20 100 re W n /S sh Q", sh)
+        for x in [0u64, 40, 80] { assert at(v, x + 5, 50) == [255u8, 0, 0] && at(v, x + 15, 50) == [0u8, 0, 255] }
+        assert at(v, 30, 50) == [255u8, 255, 255]
+    }
+}
+
+test "a big font of this machine brings only the letters asked for, and they are the same" {
+    provide { std.sys.Host } {
+        let s = font.SystemFont { path: "/System/Library/Fonts/STHeiti Medium.ttc", name: "STHeitiTC-Medium" }
+        let far = far_face(s)
+        if far is .None { return }
+        let .Some(b) = file_member(s) else { return }
+        let whole = font.Face.parse(move b)?
+        for u in [0x41u32, 0xE9, 0x4F60, 0x9F98, 0x3001] {
+            let .Some(g) = whole.gid_by_unicode(u) else { continue }
+            fetch(mut far, g)
+            let p = geo.Path.new()
+            let q = geo.Path.new()
+            whole.outline(g, mut p)
+            if far is .Some(f) { f.outline(g, mut q) }
+            assert !p.ops.is_empty() && p.ops == q.ops && p.pts == q.pts
+        }
+    }
+}
+
+test "an image enlarged under a finer mask" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // Red all of it, seen through the left half of a mask of 256 by 2 samples on 100 pixels.
+        let row = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000000000000000000000000000"
+        let mask = "11 0 obj<</Type/XObject/Subtype/Image/Width 256/Height 256/BitsPerComponent 1/ColorSpace/DeviceGray/Filter/ASCIIHexDecode/Length 16385>>stream\n"
+        for _ in 0..256 { mask.push(row) }
+        mask.push(">\nendstream endobj\n")
+        let im = "10 0 obj<</Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Interpolate true/SMask 11 0 R/Filter/ASCIIHexDecode/Length 13>>stream\nFF0000FF0000>\nendstream endobj\n$mask"
+        let v = shot("", "/XObject<</X 10 0 R>>", "100 0 0 100 0 0 cm /X Do", im)
+        assert at(v, 10, 50) == [255u8, 0, 0] && at(v, 48, 50) == [255u8, 0, 0] && at(v, 52, 50) == [255u8, 255, 255] && at(v, 90, 10) == [255u8, 255, 255]
+    }
+}

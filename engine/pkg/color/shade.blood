@@ -65,6 +65,8 @@ pub fn Shading.prepare_with(mut s: Shading, move ramp: Option<Ramp>, inv: geo.Ma
 /// Is there nothing left for [[Shading.prepare]] to do with this matrix and these pixels?
 pub fn Shading.is_ready(s: Shading, fwd: geo.Mat, box: geo.IRect) -> bool {
     if s.only { return true }
+    // What those along a line or between circles keep are their colors, good for any matrix.
+    if s.ready is .Some(_) { if s.geometry is .Axial { .. } | .Radial { .. } { return true } }
     if s.ready is .Some(r) { r.fwd == fwd && (!(s.geometry is .Plane { .. }) || !s.func.is_long() || r.box.meet(box) == box) } else { false }
 }
 /// The pixels of `box` that a type 1 shading can paint, or all of them for the others.

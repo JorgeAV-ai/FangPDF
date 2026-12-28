@@ -656,7 +656,8 @@ fn area_plane(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Dec
     if src is .None { if area_stream(mut d, res, o, g, kind) is .Some(v) { return .Some(move v) } }
     let q = match move src { .Some(x) => move x, .None => image_data(mut d, o) }
     if q.codec is .Fax(p) && keep.id == 0 { if area_fax(mut d, res, o, q.data, p, g, kind) is .Some(v) { return .Some(move v) } }
-    let spare = std.num.min(block(w, dw), block(h, dh))
+    // Wavelets leave detail out well: two samples per pixel are enough for the average. Blocks of cosines need more.
+    let spare = if q.codec is .Jpx { std.f64.max(1.0, std.f64.min(w.to_f64() / std.f64.max(1.0, dw), h.to_f64() / std.f64.max(1.0, dh)) / 2.0).to_u64() } else { std.num.min(block(w, dw), block(h, dh)) }
     let .Some(s) = samples(mut d, if kind == 1 { .Null } else { res }, o, move q, kind == 2, spare) else { return .None }
     if keep.id != 0 { keep.spare = spare; keep.s = .Some(s.clone()) }
     area_memory(mut d, o, mut s, at, kind)
@@ -698,6 +699,13 @@ fn image_data(mut d: cos.Doc, o: cos.Obj) -> cos.Decoded needs { std.tasks.Tasks
 const EXACT_MAX: u64 = 1 << 24
 /// Times a big image is worked out for its place on the page: decoding it again takes less than texels for every place.
 const EXACT_TIMES: u32 = 2
+/// Has the image a mask with more samples than the pixels it goes to? Then its colors would only be repeated to that size.
+fn fine_mask(mut d: cos.Doc, o: cos.Obj, dw: f64, dh: f64) -> bool {
+    let sm = d.get(o, "SMask")
+    let mk = if sm is .Stream(_) { sm } else { d.get(o, "Mask") }
+    if !(mk is .Stream(_)) { return false }
+    image_int(mut d, mk, "Width", "W", 0).to_f64() >= dw * 2.0 && image_int(mut d, mk, "Height", "H", 0).to_f64() >= dh * 2.0
+}
 /// The exact picture of an image drawn by `m` under `box`, as a source. NONE for the ordinary way: turned images, and those
 /// drawn again, which are better off with texels that serve every place.
 fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: Option<cos.Decoded>, m: geo.Mat, box: geo.IRect, ink: [f32; 3], id: u64) -> u32 needs { std.tasks.Tasks } {
@@ -711,7 +719,7 @@ fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: O
     if used >= (if w * h < STREAM_MIN.to_f64() { 1 } else { EXACT_TIMES }) { return NONE }
     // Smooth enlargement is for the sampler.
     let iv = image_key(mut d, o, "Interpolate", "I")
-    if iv is .Bool(true) && w < dw && h < dh { return NONE }
+    if iv is .Bool(true) && w < dw && h < dh && !fine_mask(mut d, o, dw, dh) { return NONE }
     let src: Option<cos.Decoded> = if data is .Some(x) { .Some(x.clone()) } else { .None }
     if grid_of(Place { m: m, box: box }, w.to_u64(), h.to_u64(), w, h) is .None { return NONE }
     if id != 0 { c.exact.insert(id, used + 1) }
