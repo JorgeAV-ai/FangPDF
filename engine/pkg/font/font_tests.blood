@@ -107,6 +107,14 @@ test "TrueType outlines: simple, off-curve, scaled, joined by points and endless
     assert f.gid_by_code(3) == .Some(3)
 }
 
+test "a glyph that needs more bytes than it has draws nothing" {
+    let (g, _) = glyphs_of()
+    assert simple_walk(g[0..34], 1) is .Some(_)
+    // the last coordinate is short of a byte, then the flags end too soon
+    assert simple_walk(g[0..33], 1) is .None
+    assert simple_walk(g[0..16], 1) is .None
+}
+
 /// A `cmap` with one subtable.
 priv fn cmap_of(platform: i64, encoding: i64, sub: Vec<i64>) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
