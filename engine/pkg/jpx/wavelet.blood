@@ -9,9 +9,22 @@ namespace jpx
 /// One row of code-blocks of a band, dequantized. Only one of the three is in use, `s` when 16 bits
 /// are enough for the 5/3 path; all are empty when every block was.
 pub struct Strip { pub s: Vec<i16>, pub i: Vec<i32>, pub f: Vec<f32> }
+@inline
+priv fn Strip.is_empty(p: Strip) -> bool { p.s.is_empty() && p.i.is_empty() && p.f.is_empty() }
 
-/// A rectangle of samples in resolution coordinates.
-pub struct Plane { pub x0: u64, pub y0: u64, pub w: u64, pub h: u64, pub i: Vec<i32>, pub f: Vec<f32> }
+/// A rectangle of samples in resolution coordinates. If they are all `flat`, that is all there is.
+pub struct Plane { pub x0: u64, pub y0: u64, pub w: u64, pub h: u64, pub i: Vec<i32>, pub f: Vec<f32>, pub flat: Option<i32> = .None }
+
+/// Lets go of the samples of the 5/3 path if they are all the same.
+pub fn Plane.settle(mut p: Plane) {
+    if p.i.is_empty() { return }
+    let v = p.i[0]
+    if is_even(p.i, v) { p.flat = .Some(v); p.i = [] }
+}
+priv fn is_even(d: [i32], v: i32) -> bool {
+    for x in d { if x != v { return false } }
+    true
+}
 
 /// Where a band's rows are: strip `first + j` holds block row `j`.
 @derive(Copy)
@@ -27,6 +40,15 @@ priv fn Rows.find(r: Rows, y: u64) -> (u64, u64) {
     let j = (v >> r.cbh) - r.cy
     let top = std.num.max((r.cy + j) << r.cbh, r.y0)
     (r.first + j, (v - top) * r.w)
+}
+
+/// Has none of the first `h` rows of the band anything?
+priv fn Rows.is_quiet(r: Rows, st: Vec<Strip>, h: u64) -> bool {
+    if r.w == 0 || h == 0 { return true }
+    let (a, _) = r.find(0)
+    let (b, _) = r.find(h - 1)
+    for k in a..b + 1 { if !st[k].is_empty() { return false } }
+    true
 }
 
 /// Samples kept free on each side of the horizontal filter's arrays.
@@ -91,6 +113,9 @@ pub fn Level.flat(p: Plane) -> Level {
 /// Whether two levels cover the same samples.
 pub fn Level.matches(a: Level, b: Level) -> bool { a.x0 == b.x0 && a.y0 == b.y0 && a.w == b.w && a.h == b.h }
 
+/// Does the level add nothing to its low band? With the 5/3 filter, one that is flat comes out just as flat.
+pub fn Level.is_quiet(l: Level, low: Plane, st: Vec<Strip>) -> bool { l.hl.is_quiet(st, low.h) && l.lh.is_quiet(st, l.h - low.h) && l.hh.is_quiet(st, l.h - low.h) }
+
 /// A component before its last level: `low` goes through `out`'s filters unless `filtered` is false.
 pub struct Final { pub out: Level, pub low: Plane, pub filtered: bool, pub reversible: bool }
 
@@ -104,6 +129,7 @@ pub fn synthesize(low: Plane, set: Level, reversible: bool, st: Vec<Strip>, spre
     let h = set.h
     let out = Plane { x0: set.x0, y0: set.y0, w, h, i: [], f: [] }
     if w == 0 || h == 0 { return out }
+    if low.flat is .Some(_) { if set.is_quiet(low, st) { out.flat = low.flat; return out } }
     // Groups of about 512 KB, big enough that the few extra rows each one filters don't matter.
     let rows = std.num.max(16, (131072 / w + 1) & ~1u64)
     if reversible {
@@ -165,10 +191,19 @@ priv fn row53(l: Level, low: Plane, st: Vec<Strip>, v: i64, mut even: [i32], mut
     let hv = halves(l.x0, l.x0 + l.w)
     if (y & 1) == 0 {
         let k = y / 2 - ceil_div(l.y0, 2)
-        copy_i(mut even[EDGE + hv.shift..EDGE + hv.shift + low.w], low.i.view_of()[k * low.w..(k + 1) * low.w])
+        let empty = l.w > 1 && low.w > 0 && (l.hl.w == 0 || st[l.hl.find(k).0].is_empty())
+        if low.flat is .Some(v) {
+            if empty { dst.fill(v); return }
+            std.slice.fill(mut even[EDGE + hv.shift..EDGE + hv.shift + low.w], v)
+        } else {
+            let src = low.i.view_of()[k * low.w..(k + 1) * low.w]
+            if empty { if is_even(src, src[0]) { dst.fill(src[0]); return } }
+            copy_i(mut even[EDGE + hv.shift..EDGE + hv.shift + low.w], src)
+        }
         fetch_i(st, l.hl, k, mut odd, EDGE)
     } else {
         let k = y / 2 - l.y0 / 2
+        if (l.lh.w == 0 || st[l.lh.find(k).0].is_empty()) && (l.hh.w == 0 || st[l.hh.find(k).0].is_empty()) { dst.fill(0); return }
         fetch_i(st, l.lh, k, mut even, EDGE + hv.shift)
         fetch_i(st, l.hh, k, mut odd, EDGE)
     }
@@ -345,6 +380,7 @@ priv fn row97(l: Level, low: Plane, st: Vec<Strip>, v: i64, mut even: [f32], mut
         fetch_f(st, l.hl, k, mut odd, EDGE)
     } else {
         let k = y / 2 - l.y0 / 2
+        if (l.lh.w == 0 || st[l.lh.find(k).0].is_empty()) && (l.hh.w == 0 || st[l.hh.find(k).0].is_empty()) { dst.fill(0.0); return }
         fetch_f(st, l.lh, k, mut even, EDGE + hv.shift)
         fetch_f(st, l.hh, k, mut odd, EDGE)
     }

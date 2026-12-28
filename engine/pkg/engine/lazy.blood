@@ -338,11 +338,19 @@ fn is_whole(mut d: cos.Doc, cs: cos.Obj, depth: u32) -> bool {
 /// Tables of colors to share, 13 KB each.
 const RAMPS: u64 = 1024
 
+/// What tells a shading from the others, 0 if nothing does. The names of color spaces are those of `res`; without them it is
+/// the same in all the forms that use it.
+fn shading_key(mut d: cos.Doc, res: cos.Obj, o: cos.Obj) -> u64 {
+    let id = ref_key(o)
+    if id == 0 { return 0 }
+    let dict = d.resolve(o)
+    let cs = d.get(dict, "ColorSpace")
+    let names = if is_whole(mut d, cs, 0) { 0u64 } else { ref_key(res) }
+    id ^ (names << 20) ^ (names >> 44)
+}
 /// A shading ready to paint under `fwd`. Those that are not meshes serve any matrix, so they are kept.
 fn Ctx.shading(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, inv: geo.Mat, fwd: geo.Mat) -> Option<color.Shading> needs { std.tasks.Tasks } {
-    let id = ref_key(o)
-    // The names of color spaces are those of `res`.
-    let key = if id == 0 { 0u64 } else { id ^ (ref_key(res) << 20) ^ (ref_key(res) >> 44) }
+    let key = shading_key(mut d, res, o)
     if key != 0 {
         if c.shadings.get_cloned(key) is .Some(s) {
             // Used again: from now on its colors come with it.

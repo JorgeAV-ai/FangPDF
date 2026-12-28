@@ -1508,7 +1508,7 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
         .Shade => if c.hidden == 0 && !f.s.clip_box.is_empty() && !c.late() {
             let sh = d.get(res, "Shading")
             let o = d.get(sh, cos.name_text(src[f.name.0..f.name.1]))
-            let id = ref_key(o)
+            let id = shading_key(mut d, res, o)
             let at = NONE
             // The same one at the same place, as in a page and in the soft mask made of it, is read only once.
             if id != 0 { if c.shades.get_cloned(id) is .Some((k, m)) { if m == f.s.ctm { at = k; let _ = c.book.again.insert(k) } } }

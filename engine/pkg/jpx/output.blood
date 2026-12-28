@@ -210,6 +210,7 @@ priv fn prepare(a: Active, c: u64, strips: Vec<Strip>, wide: bool) -> Final need
         }
     }
     let top = first.len() / 3 - 1
+    if top > 0 { cur.settle() }
     for r in 1..top {
         let next = synthesize(cur, level_of(tc, first, r), tc.coding.reversible, strips, if wide { .Shared } else { .Alone })
         cur = next
@@ -230,6 +231,7 @@ priv fn last_rows(parts: Vec<Final>, strips: Vec<Strip>, depths: [Depth; 3], wid
     let l = parts[0].out.clone()
     let n = parts.len()
     let line = l.w * n
+    if l.w > 0 && l.h > 0 { if one_color(parts, strips, depths) is .Some(c) { return if n == 1 { Vec.filled<u8>(line * l.h, c[0]) } else { [c[(k / l.w) % 3] for k in 0..line * l.h] } } }
     let data = Vec.filled<u8>(line * l.h, 0)
     if l.w == 0 || l.h == 0 { return data }
     let rows = std.num.max(16, (131072 / line + 1) & ~1u64)
@@ -237,6 +239,19 @@ priv fn last_rows(parts: Vec<Final>, strips: Vec<Strip>, depths: [Depth; 3], wid
     if wide && l.w * l.h > 32768 { std.tasks.par_for_chunks_mut(mut all, rows * line) { g, mut part => last_group(parts, strips, depths, g * rows, mut part) } }
     else { all.chunks_mut_each(rows * line) { g, mut part => last_group(parts, strips, depths, g * rows, mut part) } }
     data
+}
+
+/// The only color of a tile whose components are flat, as empty ones are. Rows hold one component after another.
+priv fn one_color(parts: Vec<Final>, strips: Vec<Strip>, depths: [Depth; 3]) -> Option<[u8; 3]> {
+    let v = [0i32, 0, 0]
+    for k in 0..parts.len() {
+        let .Some(x) = parts[k].low.flat else { return .None }
+        if !parts[k].out.is_quiet(parts[k].low, strips) { return .None }
+        v[k] = x
+    }
+    let out = [0u8, 0, 0]
+    if parts.len() == 1 { plain_i(v[0..1], depths[0], mut out[0..1]) } else { mix_i(v[0..1], v[1..2], v[2..3], 1, depths, mut out[0..3]) }
+    .Some(out)
 }
 
 priv fn last_group(parts: Vec<Final>, strips: Vec<Strip>, depths: [Depth; 3], first: u64, mut out: [u8]) {
@@ -506,7 +521,7 @@ priv fn join_rows(file: File, s: Stream, outs: Vec<TileOut>, grid: Vec<u32>, cha
 
 @overflow(wrap)
 priv fn put_channel(src: [u8], w: u64, count: u64, k: u64, mut dst: [u8]) {
-    if count == 1 { let _ = dst.copy_from(src[0..w]); return }
+    if count == 1 { copy_u8(mut dst[0..w], src[0..w]); return }
     for x in 0..w { dst[x * count + k] = src[x] }
 }
 
@@ -600,7 +615,7 @@ priv fn gather(s: Stream, outs: Vec<TileOut>, grid: Vec<u32>, c: u64, ux: u64, u
 @inline
 priv fn clear_u8(mut d: [u8]) { d.fill(0) }
 @inline
-priv fn copy_u8(mut d: [u8], s: [u8]) { let _ = d.copy_from(s) }
+priv fn copy_u8(mut d: [u8], s: [u8]) { let _ = std.slice.copy_bytes(mut d, s) }
 
 /// sYCC to RGB in place (IEC 61966-2-1 amendment 1).
 @overflow(wrap)

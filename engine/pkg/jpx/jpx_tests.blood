@@ -144,3 +144,35 @@ test "samples of a halved picture stand where every other one did, not between t
         assert on < between
     }
 }
+
+priv fn rows_at(first: u64, y: u64, n: u64) -> Rows { Rows { first, y0: y, w: n, cy: 0, cbh: 6 } }
+test "what is flat or empty comes out as the whole filter leaves it" {
+    provide { std.tasks.PoolTasks } {
+        for (x0, y0, w, h) in [(0u64, 0u64, 40u64, 30u64), (3, 5, 21, 17), (1, 2, 2, 9), (0, 1, 33, 1)] {
+            let lw = ceil_div(x0 + w, 2) - ceil_div(x0, 2)
+            let lh = ceil_div(y0 + h, 2) - ceil_div(y0, 2)
+            let (hw, hh) = (w - lw, h - lh)
+            for v in [0i32, 77, -5] { for some in [false, true] {
+                // The same bands twice: with nothing in them, and with zeros written down.
+                let level = Level { x0, y0, w, h, hl: rows_at(0, ceil_div(y0, 2), hw), lh: rows_at(1, y0 / 2, lw), hh: rows_at(2, y0 / 2, hw) }
+                let none: Vec<Strip> = []
+                let full: Vec<Strip> = []
+                for n in [hw * lh, lw * hh, hw * hh] {
+                    none.push(Strip { s: [], i: [], f: [] })
+                    full.push(Strip { s: [], i: Vec.filled<i32>(n + 1, 0), f: [] })
+                }
+                let low = Plane { x0: ceil_div(x0, 2), y0: ceil_div(y0, 2), w: lw, h: lh, i: Vec.filled<i32>(lw * lh, v), f: [] }
+                if some && lw * lh > 3 { low.i[lw * lh / 2] = v + 9 }
+                let want = synthesize(low, level, true, full, .Alone)
+                let got = synthesize(low, level, true, none, .Alone)
+                assert got.i == want.i
+                let flat = low.clone()
+                flat.settle()
+                let quick = synthesize(flat, level, true, none, .Alone)
+                if quick.flat is .Some(c) { assert c == v && want.i == Vec.filled<i32>(w * h, v) } else { assert quick.i == want.i }
+                let half = synthesize(flat, level, true, full, .Alone)
+                assert half.i == want.i
+            } }
+        }
+    }
+}

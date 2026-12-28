@@ -816,3 +816,25 @@ test "letters written many times in the same place are as dark as one by one" {
     }
     }
 }
+
+fn tint_to(s: str) -> str { "[/Separation/T/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[$s]/N 1>>]" }
+test "a shading drawn from many forms takes the names of each, and is the same without names" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let more = ""
+        for (n, cs) in [(10u64, "/X"), (11, tint_to("0 1 0"))] { more.push("$n 0 obj<</ShadingType 2/ColorSpace $cs/Coords[0 0 100 0]/Function<</FunctionType 2/Domain[0 1]/C0[1]/C1[1]/N 1>>>>endobj\n") }
+        for (n, s) in [(20u64, "1 0 0"), (21, "0 0 1")] { more.push("$n 0 obj<</ColorSpace<</X ${tint_to(s)}>>/Shading<</N 10 0 R/W 11 0 R>>>>endobj\n") }
+        let c = ""
+        for k in 0..6u64 {
+            more.push(form(30 + k, "/Resources ${20 + k % 2} 0 R", "${k * 10} 0 10 50 re W n /N sh"))
+            more.push(form(40 + k, "/Resources ${20 + k % 2} 0 R", "${k * 10} 50 10 50 re W n /W sh"))
+            c.push("q /A$k Do Q q /B$k Do Q ")
+        }
+        let names = ""
+        for k in 0..6u64 { names.push("/A$k ${30 + k} 0 R/B$k ${40 + k} 0 R") }
+        let v = shot("", "/XObject<<$names>>", c, more)
+        for k in 0..6u64 {
+            assert at(v, k * 10 + 5, 75) == (if k % 2 == 0 { [255u8, 0, 0] } else { [0u8, 0, 255] })
+            assert at(v, k * 10 + 5, 25) == [0u8, 255, 0]
+        }
+    }
+}
