@@ -8,10 +8,21 @@
 /// for each page that could not be drawn or written; or, if there is nothing to draw, `error REASON`.
 namespace render
 
-/// Every page in the works holds its bitmap and its own copy of the document's structure.
-const MAX_WORKERS: u64 = 10
+/// Every page in the works holds its images and its own copy of the document's structure. Ten end a long document a sixth sooner
+/// than six, with a fifth more cycles and memory.
+const MAX_WORKERS: u64 = 6
 
 struct Job { dpi: f64, jpeg: bool, prefix: str }
+
+/// Threads that draw one page. More of them end it hardly any sooner, because it always has parts that wait for others, and they
+/// cost a third more cycles: they take turns for the memory they ask for, and some end up in the slow cores.
+const MAX_THREADS: u64 = 4
+/// The tasks there are, with fewer threads.
+layer Few(most: u64): std.tasks.Tasks needs { std.tasks.Tasks } {
+    fn width() -> u64 { std.num.min(std.tasks.Tasks.width(), most) }
+    fn carrier_limit() -> u64 { std.num.min(std.tasks.Tasks.carrier_limit(), most) }
+    ..
+}
 
 /// On a Mac, where long functions run as native code or on the GPU; elsewhere, `portable.main`.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
@@ -109,7 +120,7 @@ fn work(mut d: cos.Doc, job: Job, pages: [u32], next: std.sync.Atomic<u64>, fail
         let n = pages[i]
         // While others wait for a worker, splitting the page only makes them trip over each other.
         let alone = pages.len() - i > MAX_WORKERS
-        let good = if alone { provide { std.tasks.Tasks.Deterministic } { page(mut d, mut keep, job, n) } } else { page(mut d, mut keep, job, n) }
+        let good = if alone { provide { std.tasks.Tasks.Deterministic } { page(mut d, mut keep, job, n) } } else { provide { Few(MAX_THREADS) } { page(mut d, mut keep, job, n) } }
         if !good { failed.with { mut v => v.push(n) } }
     }
 }
@@ -121,7 +132,7 @@ fn page(mut d: cos.Doc, mut keep: engine.Keep, job: Job, n: u32) -> bool needs {
     // A page of kilometres by its /UserUnit is drawn as if it had none, as PDFium does, rather than not at all.
     let real = points * p.user_unit + 0.5
     let side = std.f64.clamp(if p.user_unit > 1.0 && real > engine.LONGEST_SIDE.to_f64() + 1.0 { points + 0.5 } else { real }, 1.0, 1.0e9).to_u32()
-    let drawn = try engine.render_with(mut d, mut keep, n, side)
+    let drawn = if job.jpeg { try engine.render_with(mut d, mut keep, n, side) } else { try engine.render_packed(mut d, mut keep, n, side) }
     let .Ok(b) = move drawn else { return false }
     let number = "$n"
     while number.len() < 4 { number = "0$number" }
@@ -130,7 +141,7 @@ fn page(mut d: cos.Doc, mut keep: engine.Keep, job: Job, n: u32) -> bool needs {
         let .Ok(out) = move bytes else { return false }
         (try std.sys.Fs.write_atomic("${job.prefix}-$number.jpg", out)) is .Ok(_)
     } else {
-        (try std.sys.Fs.write_atomic("${job.prefix}-$number.png", png(b))) is .Ok(_)
+        (try std.sys.Fs.write_atomic("${job.prefix}-$number.png", png.file(b.w, b.h, b.strips))) is .Ok(_)
     }
 }
 

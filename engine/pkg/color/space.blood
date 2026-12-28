@@ -182,11 +182,19 @@ priv fn rgb_lut(s: Space, entries: u64, scale: f64) -> Vec<u8> {
 }
 @overflow(wrap) priv fn map_bytes(lut: [u8], src: [u8], mut dst: [u8]) {
     if lut.len() < 768 || dst.len() < src.len() * 3 { return }
-    for i in 0..src.len() {
+    let i: u64 = 0
+    if src.len() >= 512 {
+        // Four bytes at a time, the last of which the next one covers.
+        let wide: [u32; 256] = [0; 256]
+        for k in 0..256u64 { wide[k] = lut[k * 3].to_u32() | (lut[k * 3 + 1].to_u32() << 8) | (lut[k * 3 + 2].to_u32() << 16) }
+        while i + 1 < src.len() { std.bytes.store_u32_le_slice(mut dst, 3 * i, wide[src[i].to_u64()]); i += 1 }
+    }
+    while i < src.len() {
         let k = src[i].to_u64() * 3
         dst[3 * i] = lut[k]
         dst[3 * i + 1] = lut[k + 1]
         dst[3 * i + 2] = lut[k + 2]
+        i += 1
     }
 }
 @overflow(wrap) priv fn cmyk_bytes(src: [u8], n: u64, mut dst: [u8]) {

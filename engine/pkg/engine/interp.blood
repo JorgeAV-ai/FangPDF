@@ -87,7 +87,7 @@ pub struct Ctx {
     /// Images with an exact picture, and the page pixels in all of those.
     exact: Map<u64, u32>,
     kept: Again,
-    exact_cells: u64 = 0,
+    exact_bytes: u64 = 0,
     joining: Joining = Joining {},
     /// Form tiles still to be drawn, how many of them are inside one another, and the most so far in what is being read.
     ovens: Vec<Oven>,

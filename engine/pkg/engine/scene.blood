@@ -84,7 +84,7 @@ pub struct TileUse { pub texture: u32, pub inv: geo.Mat, pub taps: u32, pub bili
 pub struct SameUse { pub texture: u32, pub x: i32, pub y: i32 }
 
 /// `Film` is content drawn already (true: without its color), `Web` the lengths of a thin path, `Stamps` samples to be joined.
-pub enum Source { Texture(Texture), Shade(Box<ShadeUse>), Tile(TileUse), Cell(TileUse), Still(TileUse), Quad(TileUse), Same(SameUse), Fine(FineUse), Film(Grid, bool), Web(Web), Stamps(Vec<Stamp>), Frieze(Frieze) }
+pub enum Source { Texture(Texture), Shade(Box<ShadeUse>), Tile(TileUse), Cell(TileUse), Still(TileUse), Quad(TileUse), Same(SameUse), Fine(FineUse), Film(Grid, bool), Web(Web), Stamps(Vec<Stamp>), Frieze(Frieze), Picture(Picture) }
 
 pub struct SoftMask {
     pub scene: u32,

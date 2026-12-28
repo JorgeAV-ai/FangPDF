@@ -44,6 +44,16 @@ fn sample_near(t: Texture, m: geo.Mat, n: u64, clear: bool, box: geo.IRect, mut 
     let vmax = (t.h - 1).to_f32()
     let k = std.simd.f32x4.splat(1.0f32 / count.to_f32())
     let dst = out.slice_mut(0, total)
+    // With its sides along those of the page, the samples of a column fall in the same column of the texture all the way down.
+    let square = m.b == 0.0 && m.c == 0.0
+    let cols: Vec<u32> = []
+    let rows: Vec<u64> = Vec.filled(n, 0u64)
+    let was: Vec<u64> = []
+    if square {
+        let u0 = m.apply(box.x0.to_f64(), box.y0.to_f64()).0
+        cols.reserve(w * n)
+        for x in 0..w { let u = (u0 + m.a * x.to_f64()).to_f32(); for i in 0..n { cols.push(std.f32.clamp(u + us[i], 0.0, umax).to_u32()) } }
+    }
     for y in 0..box.h().to_u64() {
         let (u0, v0) = m.apply(box.x0.to_f64(), box.y0.to_f64() + y.to_f64())
         let from: i32 = 0
@@ -55,6 +65,23 @@ fn sample_near(t: Texture, m: geo.Mat, n: u64, clear: bool, box: geo.IRect, mut 
             to = b.1
             for i in y * w * 4..(y * w + from.to_u64()) * 4 { dst[i] = 0.0 }
             for i in (y * w + to.to_u64()) * 4..(y + 1) * w * 4 { dst[i] = 0.0 }
+        }
+        if square {
+            let v = v0.to_f32()
+            for j in 0..n { rows[j] = std.f32.clamp(v + vs[j * n], 0.0, vmax).to_u64() * tw }
+            // In enlargements many rows of the page see the same ones, and many columns too.
+            if !clear && was == rows { dst.copy_within(y * w * 4, (y - 1) * w * 4, w * 4); continue }
+            was = rows.clone()
+            for x in from.to_u64()..to.to_u64() {
+                let here = cols.view_of()[x * n..(x + 1) * n]
+                if x > from.to_u64() && here == cols.view_of()[(x - 1) * n..x * n] { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(dst, (y * w + x - 1) * 4), mut dst, (y * w + x) * 4); continue }
+                let acc = std.simd.f32x4.splat(0.0)
+                if bytes == 0 { for r in rows { for c in here { acc = acc + std.simd.f32x4.load_slice(px, (r + c.to_u64()) * 4) } } }
+                else if bytes == 1 { for r in rows { for c in here { acc = acc + std.simd.f32x4.load_slice(tone, raw[r + c.to_u64()].to_u64() * 4) } } }
+                else { for r in rows { for c in here { acc = acc + t.tone_at(r + c.to_u64(), bytes) } } }
+                std.simd.f32x4.store_slice(acc * k, mut dst, (y * w + x) * 4)
+            }
+            continue
         }
         for x in from.to_u64()..to.to_u64() {
             let u = std.simd.f32x4.splat((u0 + m.a * x.to_f64()).to_f32())
@@ -80,6 +107,60 @@ fn sample_near(t: Texture, m: geo.Mat, n: u64, clear: bool, box: geo.IRect, mut 
             }
             std.simd.f32x4.store_slice(acc * k, mut dst, (y * w + x) * 4)
         }
+    }
+}
+
+/// [[sample]] with smooth enlargement and its sides along those of the page: each row of texels is stretched once and serves all
+/// the rows of the page that fall by it.
+@overflow(wrap)
+fn sample_smooth(t: Texture, m: geo.Mat, n: u64, box: geo.IRect, mut out: Vec<f32>) {
+    let w = box.w().to_u64()
+    let tw = t.w.to_i64()
+    let th = t.h.to_i64()
+    let step = 1.0 / n.to_f64()
+    let cols: Vec<(i64, f32)> = Vec.with_capacity(w * n)
+    for x in box.x0..box.x1 { for i in 0..n {
+        let u = m.apply(x.to_f64() + (i.to_f64() + 0.5) * step, 0.0).0
+        let f = std.f64.floor(u - 0.5)
+        cols.push((f.to_i64(), (u - 0.5 - f).to_f32()))
+    } }
+    let total = area4(box)
+    if out.len() < total { out = Vec.filled(total, 0.0f32) } else { out.truncate(total) }
+    let k = std.simd.f32x4.splat((1.0 / (n * n).to_f64()).to_f32())
+    let sums: Vec<f32> = Vec.filled(w * 4, 0.0f32)
+    // The last two rows of texels, stretched, and which they are.
+    let one: Vec<f32> = Vec.filled(w * n * 4, 0.0f32)
+    let two: Vec<f32> = Vec.filled(w * n * 4, 0.0f32)
+    let held = [std.i64.MIN, std.i64.MIN]
+    for y in 0..box.h().to_u64() {
+        std.slice.fill(mut sums.view_of_mut(), 0.0f32)
+        for j in 0..n {
+            let v = m.apply(0.0, (box.y0.to_i64() + y.to_i64()).to_f64() + (j.to_f64() + 0.5) * step).1
+            let f = std.f64.floor(v - 0.5)
+            let at = f.to_i64()
+            let av = std.simd.f32x4.splat((v - 0.5 - f).to_f32())
+            if held[0] != at {
+                if held[1] == at { std.mem.swap(mut one, mut two); held = [held[1], held[0]] } else { stretch(t, cols, at, tw, th, mut one.view_of_mut()); held[0] = at }
+            }
+            if held[1] != at + 1 { stretch(t, cols, at + 1, tw, th, mut two.view_of_mut()); held[1] = at + 1 }
+            for x in 0..w {
+                let acc = std.simd.f32x4.load_slice(sums, x * 4)
+                for i in x * n..(x + 1) * n {
+                    let top = std.simd.f32x4.load_slice(one, i * 4)
+                    acc = acc + top + (std.simd.f32x4.load_slice(two, i * 4) - top) * av
+                }
+                std.simd.f32x4.store_slice(acc, mut sums, x * 4)
+            }
+        }
+        for x in 0..w { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(sums, x * 4) * k, mut out, (y * w + x) * 4) }
+    }
+}
+/// Row `y` of the texture at each of `cols`: between which texels, and how far along.
+@overflow(wrap)
+fn stretch(t: Texture, cols: [(i64, f32)], y: i64, w: i64, h: i64, mut out: [f32]) {
+    for i in 0..cols.len() {
+        let a = texel(t, cols[i].0, y, w, h)
+        std.simd.f32x4.store_slice(a + (texel(t, cols[i].0 + 1, y, w, h) - a) * std.simd.f32x4.splat(cols[i].1), mut out, i * 4)
     }
 }
 

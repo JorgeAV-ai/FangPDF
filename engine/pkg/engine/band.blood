@@ -27,8 +27,10 @@ pub struct Worker {
     smasks: Vec<ClipEntry>,
     bits: Vec<u8>,
     kept: Kept,
-    /// The band it drew last, to use the memory again.
+    /// The band it drew last, to use the memory again, and the same in bytes.
     band: Vec<f32> = [],
+    rgb: Vec<u8> = [],
+    packer: png.Packer = png.Packer {},
     /// Scene and item that is in the band already, as its background.
     begun: [u32; 2] = [4294967295, 4294967295],
     ticks: u64 = 0,
@@ -85,9 +87,10 @@ fn clip_mask(book: Book, scene: u32, c: u32, now: i64, box: geo.IRect, mut stack
 @overflow(wrap)
 fn sample(t: Texture, inv_: geo.Mat, taps: u32, bilinear: bool, box: geo.IRect, mut out: Vec<f32>) {
     if taps > 1 && !bilinear && !t.wrap { sample_near(t, inv_, std.num.clamp(taps, 1, 8).to_u64(), false, box, mut out); return }
+    let n = std.num.clamp(taps, 1, 8).to_u64()
+    if bilinear && !t.wrap && inv_.b == 0.0 && inv_.c == 0.0 { sample_smooth(t, inv_, n, box, mut out); return }
     out.clear()
     out.reserve(area4(box))
-    let n = std.num.clamp(taps, 1, 8).to_u64()
     let inv = 1.0 / (n * n).to_f64()
     let step = 1.0 / n.to_f64()
     let w = t.w.to_i64()
@@ -189,6 +192,18 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
             return
         }
     }
+    if it.source != NONE && !slow && !layer.joint && layer.alone.is_empty() && (it.op is .Image) && (it.blend is .Normal) {
+        if book.sources[it.source.to_u64()] is .Picture(p) {
+            if p.box.meet(b) == b {
+                for y in b.y0..b.y1 {
+                    let r = (y - b.y0).to_u64() * w
+                    let at = row_at(layer.box, b.x0, y) * 4
+                    p.over(mut layer.px.items.slice_mut(at, at + w * 4), m.data.view_of()[r..r + w], b.x0, y, it.alpha)
+                }
+                return
+            }
+        }
+    }
     if it.op is .Chain { chain_rows(book.chains[it.shape.to_u64()], b, mut rows) } else if it.op is .Strips { strips_rows(book.strips[it.shape.to_u64()], b, mut rows) } else if it.source != NONE {
         match book.sources[it.source.to_u64()] {
             .Texture(t) => sample(t, t.inv, t.taps, t.bilinear, b, mut rows),
@@ -201,6 +216,7 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
             .Film(g, tint) => film_rows(g, if tint { .Some(it.rgb) } else { .None }, b, mut rows),
             .Web(v) => web_rows(v, it.rgb, b, mut rows),
             .Frieze(g) => frieze_rows(g, b, mut rows),
+            .Picture(p) => p.rows(b, mut rows),
             .Stamps(v) => stamp_rows(v, it.rgb, b, mut rows),
             .Shade(q) => {
                 let s = q.view()
@@ -533,28 +549,79 @@ fn rasterize_with(book: Book, scene: u32, w: u32, h: u32, mut crew: Vec<Worker>)
     let bins = bin(book.scenes[scene.to_u64()].items, h)
     let idle = std.sync.Mutex.new(std.mem.take(mut crew))
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), w.to_u64() * 3 * BAND) { k, mut rows =>
-        let y0 = (k * BAND).to_i32()
-        let box = geo.IRect { x0: 0, y0: y0, x1: w.to_i32(), y1: y0 + (rows.len() / (w.to_u64() * 3)).to_i32() }
-        if book.deadline.late() { std.slice.fill(mut rows, 255u8); return }
+        std.slice.fill(mut rows, 255u8)
+        let box = touched(book, scene, bins, k, w, h)
+        if box.is_empty() { return }
         let wk = crew_take(idle)
-        let px = std.mem.take(mut wk.band)
-        if px.len() < area4(box) { px = Vec.filled(area4(box), 1.0f32) } else { px.truncate(area4(box)) }
-        let first = if bins.is_empty() { 0u32 } else if bins[k].is_empty() { NONE } else { bins[k][0] }
-        wk.begun = [scene, NONE]
-        let paper = if book.clear { 0.0f32 } else { 1.0f32 }
-        if backdrop_of(book, scene, first, box) is .Some(b) { wk.begun = [scene, first]; backdrop_fill(mut px.view_of_mut(), b, box, paper) }
-        else { std.slice.fill(mut px.view_of_mut(), paper) }
-        let layer = Layer { box: box, px: move px, base: [], alone: [], knockout: false }
-        // An empty list would mean every item.
-        if bins.is_empty() { replay(book, scene, [], mut layer, mut wk) } else if !bins[k].is_empty() { replay(book, scene, bins[k], mut layer, mut wk) }
-        if book.clear { on_white(mut layer.px) }
-        row_rgb8(layer.px, mut rows)
-        wk.band = std.mem.take(mut layer.px)
-        wk.smasks.clear()
+        one_band(book, scene, bins, k, w, box, mut rows, mut wk)
         crew_put(idle, move wk)
     }
     crew = std.sync.Mutex.into_inner(move idle)
     out
+}
+/// The same, already packed for a PNG: each band as soon as it is drawn, so that the page is never in memory.
+fn rasterize_packed(book: Book, scene: u32, w: u32, h: u32, mut crew: Vec<Worker>) -> Vec<png.Strip> needs { std.tasks.Tasks, color.Jit } {
+    let line = w.to_u64() * 3
+    let bins = bin(book.scenes[scene.to_u64()].items, h)
+    let out: Vec<png.Strip> = []
+    for _ in 0..(h.to_u64() + BAND - 1) / BAND { out.push(png.Strip {}) }
+    let idle = std.sync.Mutex.new(std.mem.take(mut crew))
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 1) { k, mut one =>
+        let rows = std.num.min(BAND, h.to_u64() - k * BAND)
+        let wk = crew_take(idle)
+        let box = touched(book, scene, bins, k, w, h)
+        if box.is_empty() { one[0] = wk.packer.white(w.to_u64(), rows) } else {
+            let rgb = std.mem.take(mut wk.rgb)
+            rgb.clear()
+            rgb.resize_u8(line * rows, 255)
+            one_band(book, scene, bins, k, w, box, mut rgb.view_of_mut(), mut wk)
+            one[0] = wk.packer.strip(rgb, w.to_u64())
+            wk.rgb = move rgb
+        }
+        crew_put(idle, move wk)
+    }
+    crew = std.sync.Mutex.into_inner(move idle)
+    out
+}
+/// The part of band `k` where something may be drawn.
+fn touched(book: Book, scene: u32, bins: [Vec<u32>], k: u64, w: u32, h: u32) -> geo.IRect {
+    let y0 = (k * BAND).to_i32()
+    let band = geo.IRect { x0: 0, y0: y0, x1: w.to_i32(), y1: std.num.min(h.to_i32(), y0 + BAND.to_i32()) }
+    let all = book.scenes[scene.to_u64()].items.view_of()
+    let out = geo.IRect {}
+    let n = if bins.is_empty() { all.len() } else { bins[k].len() }
+    for i in 0..n {
+        let it: view Item = all[if bins.is_empty() { i } else { bins[k][i].to_u64() }]
+        if it.op is .Skip { continue }
+        let b = it.box.meet(band)
+        if b.is_empty() { continue }
+        out = if out.is_empty() { b } else { join_box(out, b) }
+        if out == band { break }
+    }
+    out
+}
+/// Draws what falls in `box` of band `k`, whose `rows` are white.
+fn one_band(book: Book, scene: u32, bins: [Vec<u32>], k: u64, w: u32, box: geo.IRect, mut rows: [u8], mut wk: Worker) needs { color.Jit } {
+    if book.deadline.late() { return }
+    let px = std.mem.take(mut wk.band)
+    let n = area4(box)
+    if px.len() < n { px = Vec.filled(w.to_u64() * BAND * 4, 1.0f32) }
+    let first = if bins.is_empty() { 0u32 } else if bins[k].is_empty() { NONE } else { bins[k][0] }
+    wk.begun = [scene, NONE]
+    let paper = if book.clear { 0.0f32 } else { 1.0f32 }
+    if backdrop_of(book, scene, first, box) is .Some(b) { wk.begun = [scene, first]; backdrop_fill(mut px.items.slice_mut(0, n), b, box, paper) }
+    else { std.slice.fill(mut px.items.slice_mut(0, n), paper) }
+    let layer = Layer { box: box, px: move px, base: [], alone: [], knockout: false }
+    // An empty list would mean every item.
+    if bins.is_empty() { replay(book, scene, [], mut layer, mut wk) } else if !bins[k].is_empty() { replay(book, scene, bins[k], mut layer, mut wk) }
+    if book.clear { on_white(mut layer.px) }
+    let wide = box.w().to_u64()
+    for y in 0..box.h().to_u64() {
+        let at = (((box.y0.to_u64() + y) % BAND) * w.to_u64() + box.x0.to_u64()) * 3
+        row_rgb8(layer.px.view_of()[y * wide * 4..(y + 1) * wide * 4], mut rows[at..at + wide * 3])
+    }
+    wk.band = std.mem.take(mut layer.px)
+    wk.smasks.clear()
 }
 
 /// A scene on a transparent background, as premultiplied floats (pattern cells and form tiles).

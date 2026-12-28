@@ -28,3 +28,6 @@ Changes made here:
 - `pkg/engine/lazy.blood`: the color table of a shading used once is filled with the others, in parallel.
 - `pkg/codec/flate.blood`, `flate_par.blood`: buffers that grow take zeroed pages from the system instead of filling them.
 - `arena/`, the original's registration in pdf-arena, is left out.
+- `pkg/png`: packs pages by bands while they are drawn; `render` used Blood's PNG before.
+- `pkg/engine/area.blood`, `band.blood`, `taps.blood`: reduced images keep averages instead of sums and are never copied, only the
+  part of a band with something on it is drawn, and upright images reuse the rows and columns already looked up.

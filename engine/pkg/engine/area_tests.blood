@@ -33,11 +33,11 @@ test "area averages are exact however the rows are shared" {
         let d = area_noise(w * h * n)
         let .Some(g) = grid_of(Place { m: m, box: box }, w, h, w.to_f64(), h.to_f64()) else { assert false; return }
         provide { std.tasks.PoolTasks } {
-            let all = Area.of(g, .Bytes, n)
+            let to = [0.0f64, 1.0, 0.0, 1.0, 0.0, 1.0]
+            let all = Area.of(g, .Bytes, n, to)
             for y in 0..h { all.add(y, y + 1, d[y * w * n..(y + 1) * w * n]) }
-            all.settle()
-            let a = all.means(g, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0])
-            let b = area_rows(Area.of(g, .Bytes, n), g, d, w * n, 0).means(g, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0])
+            let a = Area.means(move all, g).flat()
+            let b = area_means(Area.of(g, .Bytes, n, to), g, d, w * n, 0).flat()
             assert a.len() == 21 * 11 * n
             for i in 0..a.len() { assert a[i] == b[i] }
             for y in 0..11u64 { for x in 0..21u64 { for c in 0..n {
@@ -60,8 +60,8 @@ test "bits are counted like bytes" {
     let m = geo.Mat { a: 0.0, b: -29.1, c: 8.2, d: 0.0, e: 0.3, f: 29.6 }
     let .Some(g) = grid_of(Place { m: m, box: box }, w, h, w.to_f64(), h.to_f64()) else { assert false; return }
     provide { std.tasks.PoolTasks } {
-        let a = area_rows(Area.of(g, .Bits, 1), g, packed, 26, 0).means(g, [0.0, 1.0])
-        let b = area_rows(Area.of(g, .Bytes, 1), g, bytes, w, 0).means(g, [0.0, 1.0])
+        let a = area_means(Area.of(g, .Bits, 1, [0.0, 1.0]), g, packed, 26, 0).flat()
+        let b = area_means(Area.of(g, .Bytes, 1, [0.0, 1.0]), g, bytes, w, 0).flat()
         assert a.len() == 270
         for i in 0..a.len() { assert std.f32.abs(a[i] - b[i]) < 1.0e-5 }
     }
@@ -125,8 +125,8 @@ test "rows turned into RGB add up like the RGB they become" {
         let .Some(g) = even_grid(w, h, 13, th) else { assert false; return }
         provide { std.tasks.PoolTasks } {
             let form: Form = .Other(Paints { space: space.clone(), comps: 1, bpc: 8, decode: [], invert: false, lut: space.lut8() })
-            let a = area_rows(Area.of(g, move form, 3), g, raw, w, 0).means(g, to)
-            let b = area_rows(Area.of(g, .Bytes, 3), g, rgb, w * 3, 0).means(g, to)
+            let a = area_means(Area.of(g, move form, 3, to), g, raw, w, 0).flat()
+            let b = area_means(Area.of(g, .Bytes, 3, to), g, rgb, w * 3, 0).flat()
             assert a.len() == 13 * th * 3
             assert a == b
         }
@@ -185,11 +185,41 @@ test "a big fax read row by row gives the averages of the whole image" {
         let b = std.bytes.of_str("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>\nendobj\ntrailer<</Root 1 0 R>>\n")
         let opened = try cos.Doc.open(b)
         let .Ok(d) = move opened else { assert false; return }
-        let .Some(a) = area_fax(mut d, .Null, .Null, z, p, g, 2) else { assert false; return }
-        let t = area_rows(Area.of(g, .Bits, 1), g, whole, 500, 255).means(g, [1.0, 0.0])
+        let .Some(got) = area_fax(mut d, .Null, .Null, z, p, g, 2) else { assert false; return }
+        let a = got.flat()
+        let t = area_means(Area.of(g, .Bits, 1, [1.0, 0.0]), g, whole, 500, 255).flat()
         assert a == t
         let black: f32 = 0.0
         for x in a { black += x }
         assert black > 40.0
     }
+}
+
+test "upright pictures are sampled as pixel by pixel" {
+    let px: Vec<f32> = []
+    for i in 0..13u64 * 9 { for c in 0..4u64 { px.push(((i * 37 + c * 11) % 101).to_f32() / 101.0f32) } }
+    let t = Texture { w: 13, h: 9, px: move px, inv: geo.Mat.identity() }
+    let box = geo.IRect { x0: -3, y0: -2, x1: 38, y1: 31 }
+    // No sample falls right between two texels, where rounding would choose.
+    for m in [geo.Mat { a: 0.3719, d: 0.2923, e: 0.21037, f: 0.13051 }, geo.Mat { a: -0.4013, d: 1.7029, e: 12.91033, f: 0.50717 }] { for n in [1u64, 2, 4] { for smooth in [false, true] {
+        let got: Vec<f32> = []
+        sample(t, m, n.to_u32(), smooth, box, mut got)
+        assert got.len() == area4(box)
+        for y in 0..33u64 { for x in 0..41u64 {
+            let acc = std.simd.f32x4.splat(0.0)
+            for j in 0..n { for i in 0..n {
+                let (u, v) = m.apply((box.x0.to_i64() + x.to_i64()).to_f64() + (i.to_f64() + 0.5) / n.to_f64(), (box.y0.to_i64() + y.to_i64()).to_f64() + (j.to_f64() + 0.5) / n.to_f64())
+                if smooth {
+                    let (fu, fv) = (std.f64.floor(u - 0.5), std.f64.floor(v - 0.5))
+                    let (iu, iv) = (fu.to_i64(), fv.to_i64())
+                    let k = std.simd.f32x4.splat((u - 0.5 - fu).to_f32())
+                    let top = texel(t, iu, iv, 13, 9) + (texel(t, iu + 1, iv, 13, 9) - texel(t, iu, iv, 13, 9)) * k
+                    let low = texel(t, iu, iv + 1, 13, 9) + (texel(t, iu + 1, iv + 1, 13, 9) - texel(t, iu, iv + 1, 13, 9)) * k
+                    acc = acc + top + (low - top) * std.simd.f32x4.splat((v - 0.5 - fv).to_f32())
+                } else { acc = acc + texel(t, std.f64.floor(u).to_i64(), std.f64.floor(v).to_i64(), 13, 9) }
+            } }
+            let want = std.simd.f32x4.to_array(acc * std.simd.f32x4.splat(1.0f32 / (n * n).to_f32()))
+            for c in 0..4u64 { assert std.f32.abs(got[(y * 41 + x) * 4 + c] - want[c]) < 1.0e-5 }
+        } }
+    } } }
 }

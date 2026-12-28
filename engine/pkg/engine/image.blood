@@ -42,6 +42,27 @@ fn unpack(src: [u8], w: u64, h: u64, comps: u64, bpc: u64, decode: [f64], raw: b
         return
     }
     out.resize_u8(n * h, 0)
+    // The samples of each byte, all at once.
+    if comps == 1 && bpc < 8 && n >= 256 {
+        let per = 8 / bpc
+        let sets: Vec<u64> = Vec.with_capacity(256)
+        for b in 0..256u64 {
+            let q: u64 = 0
+            for k in 0..per { q |= lut[(b >> (8 - bpc * (k + 1)).to_u32()) & ((1u64 << bpc.to_u32()) - 1)].to_u64() << (8 * k).to_u32() }
+            sets.push(q)
+        }
+        for y in 0..h {
+            let base = y * row
+            if base >= src.len() { break }
+            let line = src[base..std.num.min(src.len(), base + row)]
+            let dst = out.slice_mut(y * n, (y + 1) * n)
+            let i: u64 = 0
+            while i < line.len() && i * per + 8 <= n { std.bytes.store_u64_le_slice(mut dst, i * per, sets[line[i].to_u64()]); i += 1 }
+            let at = i * per
+            while at < n && at / per < line.len() { dst[at] = (sets[line[at / per].to_u64()] >> (at % per * 8).to_u32() & 255).to_u8(); at += 1 }
+        }
+        return
+    }
     for y in 0..h {
         let base = y * row
         if base >= src.len() { break }

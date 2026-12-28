@@ -2,7 +2,8 @@
 namespace engine
 
 @derive(Copy, Eq) pub enum Error { NoPage, TooBig }
-pub struct Bitmap { pub w: u32, pub h: u32, pub rgb: Vec<u8>, pub wpt: f64, pub hpt: f64 }
+/// `strips` instead of `rgb` when it was asked for packed.
+pub struct Bitmap { pub w: u32, pub h: u32, pub rgb: Vec<u8>, pub wpt: f64, pub hpt: f64, pub strips: Vec<png.Strip> = [] }
 
 /// Pixels of the longest side of a bitmap.
 pub const LONGEST_SIDE: u32 = 32768
@@ -10,17 +11,20 @@ pub const LONGEST_SIDE: u32 = 32768
 /// Draws page `page` (from 1) with its longest side `side` pixels long, on white.
 pub fn render(mut d: cos.Doc, page: u32, side: u32) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } { render_as(mut d, page, side, false)? }
 /// One page of several, with what they share in `keep`.
-pub fn render_with(mut d: cos.Doc, mut keep: Keep, page: u32, side: u32) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } {
+pub fn render_with(mut d: cos.Doc, mut keep: Keep, page: u32, side: u32) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } { render_kept(mut d, mut keep, page, side, false)? }
+/// The same, ready for [[png.file]], which takes much less memory.
+pub fn render_packed(mut d: cos.Doc, mut keep: Keep, page: u32, side: u32) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } { render_kept(mut d, mut keep, page, side, true)? }
+fn render_kept(mut d: cos.Doc, mut keep: Keep, page: u32, side: u32, packed: bool) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } {
     if d.mended() != keep.mended { keep = Keep.new(); keep.mended = d.mended() }
     let k: Vec<Keep> = [std.mem.replace(mut keep, Keep.new())]
-    let r = try render_page(mut d, page, side, false, mut k)
+    let r = try render_page(mut d, page, side, false, packed, mut k)
     if k.try_pop() is .Some(b) { keep = move b }
     match move r { .Ok(b) => move b, .Err(e) => fail e }
 }
 /// The same; `plain` draws even a huge content by the general path, to compare with it.
-pub fn render_as(mut d: cos.Doc, page: u32, side: u32, plain: bool) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } { let none: Vec<Keep> = []; render_page(mut d, page, side, plain, mut none)? }
+pub fn render_as(mut d: cos.Doc, page: u32, side: u32, plain: bool) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } { let none: Vec<Keep> = []; render_page(mut d, page, side, plain, false, mut none)? }
 /// `keep` has one, or none for a page on its own.
-fn render_page(mut d: cos.Doc, page: u32, side: u32, plain: bool, mut keep: Vec<Keep>) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } {
+fn render_page(mut d: cos.Doc, page: u32, side: u32, plain: bool, packed: bool, mut keep: Vec<Keep>) -> Bitmap needs { std.tasks.Tasks, std.sys.Fs, color.Jit } fails { Error } {
     let r = try d.page(page)
     let .Ok(p) = move r else { fail .NoPage }
     if side == 0 || side > LONGEST_SIDE { fail .TooBig }
@@ -34,23 +38,24 @@ fn render_page(mut d: cos.Doc, page: u32, side: u32, plain: bool, mut keep: Vec<
     let wpx = if pw >= ph { side } else { std.num.max(1, std.f64.floor(side.to_f64() * pw / ph + 0.5).to_u32()) }
     let hpx = if pw >= ph { std.num.max(1, std.f64.floor(side.to_f64() * ph / pw + 0.5).to_u32()) } else { side }
     let due = color.Due.start(std.perf.now_ns(), MAX_NS)
-    let out = draw(mut d, p, wpx, hpx, 1, due, plain, mut keep)
+    let out = draw(mut d, p, wpx, hpx, 1, due, plain, packed, mut keep)
     // Strokes of partial coverage lie edge to edge, and mixing two neighbours in one pixel one after the other lets the paper
     // through twice. With several samples per pixel each sample belongs to one of them.
-    if out.faint && out.rgb.is_empty() {
+    if out.faint && out.rgb.is_empty() && out.strips.is_empty() {
         let s = if out.items < 4096 { FINE } else { FINE / 2 }
-        let big = draw(mut d, p, wpx * s, hpx * s, s, due, plain, mut keep)
+        let big = draw(mut d, p, wpx * s, hpx * s, s, due, plain, false, mut keep)
         out.rgb = shrink(big.rgb, wpx, hpx, s)
+        if packed { out.strips = pack(out.rgb, wpx); out.rgb = [] }
     }
-    Bitmap { w: wpx, h: hpx, rgb: std.mem.take(mut out.rgb), wpt: pw * p.user_unit, hpt: ph * p.user_unit }
+    Bitmap { w: wpx, h: hpx, rgb: std.mem.take(mut out.rgb), wpt: pw * p.user_unit, hpt: ph * p.user_unit, strips: std.mem.take(mut out.strips) }
 }
 
 /// Samples per pixel side where neighbours of partial coverage must not mix.
 const FINE: u32 = 8
 
-struct Drawn { rgb: Vec<u8>, faint: bool, items: u64 }
+struct Drawn { rgb: Vec<u8>, strips: Vec<png.Strip> = [], faint: bool, items: u64 }
 
-fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, due: color.Due, plain: bool, mut keep: Vec<Keep>) -> Drawn needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, due: color.Due, plain: bool, packed: bool, mut keep: Vec<Keep>) -> Drawn needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let b = p.crop
     let w = b[2] - b[0]
     let h = b[3] - b[1]
@@ -106,13 +111,14 @@ fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, due: color.D
     ready_shadings(mut c.book)
     ready_strips(mut c.book, wpx, hpx)
     let crew = std.mem.take(mut c.keep.crew)
-    let rgb = rasterize_with(c.book, sc, wpx, hpx, mut crew)
+    let strips: Vec<png.Strip> = if packed { rasterize_packed(c.book, sc, wpx, hpx, mut crew) } else { [] }
+    let rgb: Vec<u8> = if packed { [] } else { rasterize_with(c.book, sc, wpx, hpx, mut crew) }
     if c.keeping {
         crew_rest(mut crew)
         c.keep.crew = move crew
         keep.push(c.give_back(true))
     }
-    Drawn { rgb: move rgb, faint: faint, items: 0 }
+    Drawn { rgb: move rgb, strips: move strips, faint: faint, items: 0 }
 }
 
 /// Pixels of shadings by long functions worked out ahead on one page, 16 bytes each; the rest are painted band by band.
@@ -145,6 +151,18 @@ fn ready_shadings(mut b: Book) needs { std.tasks.Tasks, color.Jit } {
             b.sources[k] = match move s { .Shade(q) => { let h = move q; let u = h.take(); u.shading.prepare_with(move ramp, u.inv, u.fwd, boxes[k]); .Shade(Box.new(move u)) }, x => x }
         }
     }
+}
+
+/// A page in memory, packed by bands.
+fn pack(rgb: [u8], w: u32) -> Vec<png.Strip> needs { std.tasks.Tasks } {
+    let part = w.to_u64() * 3 * BAND
+    let out: Vec<png.Strip> = []
+    for _ in 0..(rgb.len() + part - 1) / part { out.push(png.Strip {}) }
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 1) { k, mut one =>
+        let p = png.Packer {}
+        one[0] = p.strip(rgb[k * part..std.num.min(rgb.len(), (k + 1) * part)], w.to_u64())
+    }
+    out
 }
 
 /// Averages `s` x `s` blocks.

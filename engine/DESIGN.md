@@ -3,7 +3,7 @@
 Written for https://pdf-arena.com. A correct general renderer comes first; speed comes second; both have to be excellent.
 
 ## Layout (one package each under pkg/)
-geo -> codec, jbig2, jpx, dct, font, cos, rast, color -> engine (interpreter, display list, band renderer) -> app (adapter).
+geo -> codec, jbig2, jpx, dct, font, cos, rast, color, png -> engine (interpreter, display list, band renderer) -> app (adapter).
 
 ## Rendering model
 The interpreter runs once and builds a display list. Workers then replay it per horizontal band into small f32 RGBA
@@ -145,5 +145,13 @@ pkg/color/calc_*.blood, with pkg/jit for what needs the system. Everything gives
   flate_packed: a big cross-reference stream becomes one word per object, written by whoever unpacks it (`Sec` of kind 3).
 - strips_table: the mean color over strips is a function of the position along the normal, so it is tabulated.
 - rast/dense_order: the edges of a crowded tile row are sorted from left to right, to walk through the grid of points in order.
+- png: whoever draws a band packs it at once (`render_packed`), so a page is never whole in memory. Its deflate looks for repetitions
+  from pixel to pixel only, and rows like the one above cost nothing; files are 4 % bigger than with the std's. Bands with nothing
+  on them come ready made, and the others only have floats for the box where something is drawn (`touched`).
+- area.blood: only the page rows at both ends of a piece are sums, the rest are finished averages (`Plane`), which `Picture` lays
+  straight on the band: 12 bytes a pixel, or 4 in gray, and never copied. `EXACT_MAX` counts those bytes.
+- taps.blood: upright pictures work out their columns once, and rows of texels are stretched once for all the page rows by them.
+- render/main: a page has 4 threads at most and a document 6. With 14 and 10 they end up to a
+  fifth sooner, for 20 to 40 % more cycles.
 - The adapter writes pages with `write_atomic`: `Fs.write` waits for the disk, and the next page finds every worker asleep.
 - The machine is never quiet: compare CPU seconds (getrusage) and percentiles of many alternated runs, not single times.

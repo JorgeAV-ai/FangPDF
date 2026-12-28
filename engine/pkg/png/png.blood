@@ -1,0 +1,453 @@
+/// PNG files of RGB pages, a strip of rows at a time. Strips know nothing of each other, so whoever draws one can pack it while
+/// it is still in the cache, and the page never has to be in memory.
+namespace png
+
+/// Some rows ready to be written: a whole IDAT chunk, and what the sum of all of them needs.
+pub struct Strip { bytes: Vec<u8> = [], sum: u32 = 1, raw: u64 = 0 }
+
+/// What packing takes, to use again from one strip to the next.
+pub struct Packer {
+    lines: Vec<u8> = []
+    tokens: Vec<u32> = []
+    heads: Vec<u32> = []
+    out: Vec<u8> = []
+    /// The last strip without any drawing, for the next one as tall.
+    blank: Strip = Strip {}
+    blank_rows: u64 = 0
+}
+
+const HEADS: u64 = 1 << 12
+/// How far back a match may be.
+const WINDOW: u64 = 32768
+/// Marks a match: 8 bits of length less 3 from bit 16, and the distance less 1 below.
+const MATCH: u32 = 1 << 31
+/// Marks three bytes that go as they are, the first one lowest.
+const PIXEL: u32 = 1 << 30
+
+/// Rows of `w` pixels without drawing.
+pub fn Packer.white(mut p: Packer, w: u64, rows: u64) -> Strip {
+    if p.blank_rows != rows || p.blank.raw != (w * 3 + 1) * rows {
+        let rgb = Vec.filled(w * 3 * rows, 255u8)
+        p.blank = p.strip(rgb, w)
+        p.blank_rows = rows
+    }
+    Strip { bytes: p.blank.bytes.clone(), sum: p.blank.sum, raw: p.blank.raw }
+}
+
+/// Packs rows of `w` RGB pixels.
+pub fn Packer.strip(mut p: Packer, rgb: [u8], w: u64) -> Strip {
+    let stride = w * 3
+    let n = if stride == 0 { 0 } else { rgb.len() / stride }
+    p.lines.resize_u8((stride + 1) * n, 0)
+    p.tokens.clear()
+    if p.heads.is_empty() { p.heads = Vec.filled(HEADS, 0u32) } else { std.slice.fill(mut p.heads.slice_mut(0, HEADS), 0u32) }
+    let sums = Counts { lits: [0; 286], dists: [0; 30] }
+    for y in 0..n {
+        let at = y * (stride + 1)
+        let row = rgb[y * stride..(y + 1) * stride]
+        // The first one cannot look at the row above, which is somebody else's.
+        if y == 0 { p.lines[at] = 1; beside(mut p.lines.slice_mut(at + 1, at + 1 + stride), row) }
+        else {
+            p.lines[at] = 2
+            let same = less(mut p.lines.slice_mut(at + 1, at + 1 + stride), row, rgb[(y - 1) * stride..y * stride])
+            if same && stride > 8 { still(stride, mut p.tokens, mut sums); continue }
+        }
+        literal(p.lines[at], mut p.tokens, mut sums)
+        seek(p.lines, at + 1, at + stride + 1, mut p.heads, mut p.tokens, mut sums)
+    }
+    write(mut p, mut sums)
+}
+
+struct Counts { lits: [u32; 286], dists: [u32; 30] }
+
+/// Each pixel less the one before.
+@overflow(wrap)
+fn beside(mut to: [u8], a: [u8]) {
+    let n = std.num.min(to.len(), a.len())
+    for i in 0..std.num.min(3u64, n) { to[i] = a[i] }
+    let i: u64 = 3
+    while i + 16 <= n { std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(a, i).wrapping_sub(std.simd.u8x16.load_slice(a, i - 3)), mut to, i); i += 16 }
+    while i < n { to[i] = a[i].wrapping_sub(a[i - 3]); i += 1 }
+}
+
+/// Each pixel less the one above. Are they all the same?
+@overflow(wrap)
+fn less(mut to: [u8], a: [u8], b: [u8]) -> bool {
+    let n = std.num.min(to.len(), std.num.min(a.len(), b.len()))
+    let some = std.simd.u8x16.splat(0)
+    let i: u64 = 0
+    while i + 16 <= n {
+        let d = std.simd.u8x16.load_slice(a, i).wrapping_sub(std.simd.u8x16.load_slice(b, i))
+        std.simd.u8x16.store_slice(d, mut to, i)
+        some = some | d
+        i += 16
+    }
+    let rest: u8 = 0
+    while i < n { let d = a[i].wrapping_sub(b[i]); to[i] = d; rest |= d; i += 1 }
+    rest == 0 && std.simd.boolx16.all(some == std.simd.u8x16.splat(0))
+}
+
+@inline(always)
+@overflow(wrap)
+fn literal(b: u8, mut tokens: Vec<u32>, mut c: Counts) {
+    tokens.push(b.to_u32())
+    c.lits[b.to_u64()] += 1
+}
+
+@inline(always)
+@overflow(wrap)
+fn repeat(len: u64, back: u64, mut tokens: Vec<u32>, mut c: Counts) {
+    tokens.push(MATCH | ((len - 3) << 16).to_u32() | (back - 1).to_u32())
+    c.lits[len_code(len).0] += 1
+    c.dists[dist_code(back).0] += 1
+}
+
+/// A row like the one above: the filter and zeros.
+@overflow(wrap)
+fn still(stride: u64, mut tokens: Vec<u32>, mut c: Counts) {
+    literal(2, mut tokens, mut c)
+    zeros(stride, false, mut tokens, mut c)
+}
+
+/// `n` zeros; `after` another one.
+@overflow(wrap)
+fn zeros(n: u64, after: bool, mut tokens: Vec<u32>, mut c: Counts) {
+    let left = n
+    if !after { literal(0, mut tokens, mut c); left -= 1 }
+    while left >= 258 + 3 { repeat(258, 1, mut tokens, mut c); left -= 258 }
+    // Never leaves one or two for the end.
+    if left > 258 { repeat(left - 3, 1, mut tokens, mut c); left = 3 }
+    if left < 3 { for _ in 0..left { literal(0, mut tokens, mut c) } } else { repeat(left, 1, mut tokens, mut c) }
+}
+
+/// Three bytes that go as they are.
+@inline(always)
+@overflow(wrap)
+fn pixel(v: u64, mut tokens: Vec<u32>, mut c: Counts) {
+    tokens.push(PIXEL | (v & 0xff_ffff).to_u32())
+    c.lits[v & 255] += 1
+    c.lits[(v >> 8) & 255] += 1
+    c.lits[(v >> 16) & 255] += 1
+}
+
+/// Splits the pixels `d[from..to]` into themselves and repetitions of some before. Looking for them only from pixel to pixel
+/// loses next to nothing, and takes a third of the steps.
+@overflow(wrap)
+fn seek(d: [u8], from: u64, to: u64, mut heads: Vec<u32>, mut tokens: Vec<u32>, mut c: Counts) {
+    let none = std.simd.u8x16.splat(0)
+    let i = from
+    let missed: u64 = 0
+    while i + 8 <= to {
+        let v = std.bytes.load_u64_le(d, i)
+        if v == 0 {
+            // Most of a page: pixels like those above.
+            let n: u64 = 8
+            while i + n + 16 <= to && std.simd.boolx16.all(std.simd.u8x16.load_slice(d, i + n) == none) { n += 16 }
+            while i + n < to && d[i + n] == 0 { n += 1 }
+            n -= n % 3
+            zeros(n, d[i - 1] == 0, mut tokens, mut c)
+            i += n
+            missed = 0
+            continue
+        }
+        let h = ((v << 16) * 0x9e3779b185ebca87) >> 52
+        let was = heads[h].to_u64()
+        heads[h] = i.to_u32()
+        if was != 0 && i - was <= WINDOW {
+            let back = i - was
+            let x = v ^ std.bytes.load_u64_le(d, was)
+            if x << 16 == 0 {
+                let len: u64 = 6
+                let most = std.num.min(258, to - i)
+                if x == 0 {
+                    len = 8
+                    while len + 8 <= most {
+                        let y = std.bytes.load_u64_le(d, i + len) ^ std.bytes.load_u64_le(d, was + len)
+                        if y != 0 { len += y.trailing_zeros() >> 3; break }
+                        len += 8
+                    }
+                    if len + 8 > most { while len < most && d[i + len] == d[was + len] { len += 1 } }
+                    len -= len % 3
+                }
+                repeat(len, back, mut tokens, mut c)
+                i += len
+                missed = 0
+                continue
+            }
+        }
+        pixel(v, mut tokens, mut c)
+        i += 3
+        missed += 1
+        // Where nothing repeats, as in photographs, it is not looked for at every pixel.
+        let skip = std.num.min(missed >> 3, 8)
+        while skip > 0 && i + 4 <= to { pixel(std.bytes.load_u32_le(d, i).to_u64(), mut tokens, mut c); i += 3; skip -= 1 }
+    }
+    while i < to { literal(d[i], mut tokens, mut c); i += 1 }
+}
+
+/// Symbol, extra bits and their value for a length of 3 to 258 (RFC 1951, 3.2.5).
+@inline(always)
+@overflow(wrap)
+fn len_code(len: u64) -> (u64, u64, u64) {
+    let n = len - 3
+    if n < 8 { return (257 + n, 0, 0) }
+    if len == 258 { return (285, 0, 0) }
+    let bits = 61 - n.leading_zeros()
+    (257 + bits * 4 + (n >> bits), bits, n & ((1u64 << bits) - 1))
+}
+/// The same for a distance.
+@inline(always)
+@overflow(wrap)
+fn dist_code(back: u64) -> (u64, u64, u64) {
+    let n = back - 1
+    if n < 4 { return (n, 0, 0) }
+    let bits = 62 - n.leading_zeros()
+    (bits * 2 + (n >> bits), bits, n & ((1u64 << bits) - 1))
+}
+
+/// Lengths of a Huffman code of `most` bits at most for `freq`, in `out`.
+@overflow(wrap)
+fn code_lengths(freq: [u32], most: u64, mut out: [u8]) {
+    out.fill(0)
+    let used: Vec<u64> = []
+    for i in 0..freq.len() { if freq[i] != 0 { used.push((freq[i].to_u64() << 16) | i) } }
+    if used.is_empty() { return }
+    if used.len() == 1 { out[used[0] & 65535] = 1; return }
+    used.sort()
+    let n = used.len()
+    // Two queues: the leaves, in order, and the nodes, which come out in order.
+    let sums: Vec<u64> = [x >> 16 for x in used]
+    let up: Vec<u32> = Vec.filled(n * 2, 0u32)
+    let leaf: u64 = 0
+    let node = n
+    for next in n..n * 2 - 1 {
+        let sum: u64 = 0
+        for _ in 0..2u64 {
+            let k = if leaf < n && (node >= next || sums[leaf] <= sums[node]) { leaf += 1; leaf - 1 } else { node += 1; node - 1 }
+            sum += sums[k]
+            up[k] = next.to_u32()
+        }
+        sums.push(sum)
+    }
+    let deep: Vec<u8> = Vec.filled(n * 2, 0u8)
+    let count: [u64; 64] = [0; 64]
+    let k = n * 2 - 2
+    while k > 0 {
+        k -= 1
+        deep[k] = std.num.min(deep[up[k].to_u64()] + 1, 63)
+        if k < n { count[std.num.min(deep[k].to_u64(), most)] += 1 }
+    }
+    // Codes cut to `most` bits take more room than there is until some shorter ones are made longer.
+    let full: u64 = 0
+    for b in 1..most + 1 { full += count[b] << (most - b) }
+    while full > 1u64 << most {
+        count[most] -= 1
+        let b = most - 1
+        while count[b] == 0 { b -= 1 }
+        count[b] -= 1
+        count[b + 1] += 2
+        full -= 1
+    }
+    let i: u64 = 0
+    let b = most
+    while b > 0 {
+        for _ in 0..count[b] { out[used[i] & 65535] = b.to_u8(); i += 1 }
+        b -= 1
+    }
+}
+
+/// Codes for those lengths, first bit lowest, with the length in the top half.
+@overflow(wrap)
+fn codes(lengths: [u8], mut out: [u32]) {
+    let count: [u32; 16] = [0; 16]
+    for l in lengths { count[l.to_u64()] += 1 }
+    count[0] = 0
+    let next: [u32; 16] = [0; 16]
+    for b in 1..16u64 { next[b] = (next[b - 1] + count[b - 1]) << 1 }
+    for i in 0..lengths.len() {
+        let l = lengths[i].to_u32()
+        if l == 0 { out[i] = 0; continue }
+        out[i] = (next[l.to_u64()].reverse_bits() >> (32 - l)) | (l << 16)
+        next[l.to_u64()] += 1
+    }
+}
+
+struct Bits { at: u64, hold: u64, n: u64 }
+/// Room for eight bytes has to be left at `at`.
+@inline(always)
+@overflow(wrap)
+fn Bits.put(mut b: Bits, v: u64, n: u64) { b.hold |= v << b.n; b.n += n }
+@inline(always)
+@overflow(wrap)
+fn Bits.flush(mut b: Bits, mut out: [u8]) {
+    std.bytes.store_u64_le_slice(mut out, b.at, b.hold)
+    b.at += b.n >> 3
+    b.hold = b.hold >> (b.n & 56)
+    b.n &= 7
+}
+
+const ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+/// Lengths of codes in the short form of RFC 1951, 3.2.7: symbol, and extra bits above.
+@overflow(wrap)
+fn run_lengths(all: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let v = all[i]
+        let n: u64 = 1
+        while i + n < all.len() && all[i + n] == v { n += 1 }
+        i += n
+        if v == 0 {
+            while n >= 11 { let k = std.num.min(n, 138); out.push(18 | ((k - 11) << 8).to_u32()); n -= k }
+            if n >= 3 { out.push(17 | ((n - 3) << 8).to_u32()); n = 0 }
+        } else {
+            out.push(v.to_u32())
+            n -= 1
+            while n >= 3 { let k = std.num.min(n, 6); out.push(16 | ((k - 3) << 8).to_u32()); n -= k }
+        }
+        for _ in 0..n { out.push(v.to_u32()) }
+    }
+    out
+}
+
+/// The tokens as one block that ends in a whole byte, inside its chunk.
+@overflow(wrap)
+fn write(mut p: Packer, mut c: Counts) -> Strip {
+    let raw = p.lines.len()
+    let sum = std.compress.deflate.adler32(p.lines)
+    c.lits[256] = 1
+    let lens: [u8; 316] = [0; 316]
+    code_lengths(c.lits, 15, mut lens[0..286])
+    code_lengths(c.dists, 15, mut lens[286..316])
+    let nl: u64 = 286
+    while nl > 257 && lens[nl - 1] == 0 { nl -= 1 }
+    let nd: u64 = 30
+    while nd > 1 && lens[286 + nd - 1] == 0 { nd -= 1 }
+    let all: Vec<u8> = []
+    all.push_bytes(lens[0..nl])
+    all.push_bytes(lens[286..286 + nd])
+    let runs = run_lengths(all)
+    let freq: [u32; 19] = [0; 19]
+    for r in runs { freq[(r & 255).to_u64()] += 1 }
+    let short: [u8; 19] = [0; 19]
+    code_lengths(freq, 7, mut short)
+    let bits: u64 = 0
+    for i in 0..286u64 { bits += c.lits[i].to_u64() * (lens[i].to_u64() + if i >= 265 && i < 285 { (i - 261) / 4 } else { 0 }) }
+    for i in 0..30u64 { bits += c.dists[i].to_u64() * (lens[286 + i].to_u64() + if i >= 4 { (i - 2) / 2 } else { 0 }) }
+    // The rest of the head takes 300 bytes at most.
+    let need = bits / 8 + 400
+    let stored = raw + (raw / 65535 + 1) * 5
+    p.out.resize_u8(std.num.max(p.out.len(), std.num.min(need, stored) + 64), 0)
+    std.slice.copy_bytes(mut p.out.slice_mut(4, 8), b"IDAT")
+    let end = if stored < need { plain(p.lines, mut p.out) } else {
+        let lit: [u32; 286] = [0; 286]
+        let dist: [u32; 30] = [0; 30]
+        let tiny: [u32; 19] = [0; 19]
+        codes(lens[0..286], mut lit)
+        codes(lens[286..316], mut dist)
+        codes(short, mut tiny)
+        let nc: u64 = 19
+        while nc > 4 && short[ORDER[nc - 1].to_u64()] == 0 { nc -= 1 }
+        let out = p.out.view_of_mut()
+        let b = Bits { at: 8, hold: 0, n: 0 }
+        b.put(4, 3); b.put(nl - 257, 5); b.put(nd - 1, 5); b.put(nc - 4, 4)
+        b.flush(mut out)
+        for i in 0..nc { b.put(short[ORDER[i].to_u64()].to_u64(), 3); b.flush(mut out) }
+        for r in runs {
+            let s = (r & 255).to_u64()
+            b.put((tiny[s] & 65535).to_u64(), (tiny[s] >> 16).to_u64())
+            if s >= 16 { b.put((r >> 8).to_u64(), if s == 16 { 2 } else if s == 17 { 3 } else { 7 }) }
+            b.flush(mut out)
+        }
+        for t in p.tokens {
+            if t & PIXEL != 0 {
+                for k in 0..3u32 { let e = lit[((t >> (k * 8)) & 255).to_u64()]; b.put((e & 65535).to_u64(), (e >> 16).to_u64()) }
+            } else if t & MATCH == 0 { let e = lit[(t & 255).to_u64()]; b.put((e & 65535).to_u64(), (e >> 16).to_u64()) }
+            else {
+                let (s, n, x) = len_code(((t >> 16) & 255).to_u64() + 3)
+                b.put((lit[s] & 65535).to_u64(), (lit[s] >> 16).to_u64()); b.put(x, n)
+                let (s2, n2, x2) = dist_code((t & 65535).to_u64() + 1)
+                b.put((dist[s2] & 65535).to_u64(), (dist[s2] >> 16).to_u64()); b.put(x2, n2)
+            }
+            b.flush(mut out)
+        }
+        b.put((lit[256] & 65535).to_u64(), (lit[256] >> 16).to_u64())
+        b.flush(mut out)
+        // An empty stored block takes it to the next byte.
+        b.put(0, 3); b.flush(mut out)
+        if b.n > 0 { b.at += 1 }
+        std.bytes.store_u32_le_slice(mut out, b.at, 0xffff0000)
+        b.at + 4
+    }
+    seal(mut p.out.slice_mut(0, end + 4))
+    Strip { bytes: p.out.view_of()[0..end + 4].to_vec(), sum: sum, raw: raw }
+}
+
+/// Length and check of a chunk whose name and data are in place.
+fn seal(mut chunk: [u8]) {
+    let end = chunk.len() - 4
+    std.bytes.store_u32_be_slice(mut chunk, 0, (end - 8).to_u32())
+    let sum = std.hash.crc32(chunk[4..end])
+    std.bytes.store_u32_be_slice(mut chunk, end, sum)
+}
+
+/// Data that does not get any smaller, as it is.
+fn plain(d: [u8], mut out: Vec<u8>) -> u64 {
+    let at: u64 = 8
+    let from: u64 = 0
+    while from < d.len() {
+        let k = std.num.min(65535, d.len() - from)
+        out[at] = 0
+        out[at + 1] = (k & 255).to_u8()
+        out[at + 2] = (k >> 8).to_u8()
+        out[at + 3] = 255 - out[at + 1]
+        out[at + 4] = 255 - out[at + 2]
+        std.slice.copy_bytes(mut out.slice_mut(at + 5, at + 5 + k), d[from..from + k])
+        at += 5 + k
+        from += k
+    }
+    at
+}
+
+/// The sum of two pieces of data, one after another, the second of `n` bytes.
+fn join_sums(a: u32, b: u32, n: u64) -> u32 {
+    let m: u64 = 65521
+    let (a1, a2) = ((a & 65535).to_u64(), (a >> 16).to_u64())
+    let (b1, b2) = ((b & 65535).to_u64(), (b >> 16).to_u64())
+    let low = (a1 + b1 + m - 1) % m
+    let high = (a2 + b2 + (n % m) * ((a1 + m - 1) % m)) % m
+    (low | (high << 16)).to_u32()
+}
+
+/// The file with those strips, from the top.
+pub fn file(w: u32, h: u32, strips: [Strip]) -> Vec<u8> {
+    let size: u64 = 100
+    for s in strips { size += s.bytes.len() }
+    let out: Vec<u8> = Vec.with_capacity_u8(size)
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    let head: Vec<u8> = []
+    head.push_u32_be(w)
+    head.push_u32_be(h)
+    // 8 bits per sample, RGB, and the only compression, filtering and order without interlacing.
+    for v in [8u8, 2, 0, 0, 0] { head.push(v) }
+    chunk(mut out, b"IHDR", head)
+    // The two bytes that begin the stream, which none of the strips has, and what ends it.
+    chunk(mut out, b"IDAT", b"\x78\x01")
+    let sum: u32 = 1
+    for s in strips { out.push_bytes(s.bytes); sum = join_sums(sum, s.sum, s.raw) }
+    let tail: Vec<u8> = [1, 0, 0, 255, 255]
+    tail.push_u32_be(sum)
+    chunk(mut out, b"IDAT", tail)
+    chunk(mut out, b"IEND", [])
+    out
+}
+
+fn chunk(mut out: Vec<u8>, kind: [u8], body: [u8]) {
+    let at = out.len()
+    out.push_u32_be(0)
+    out.push_bytes(kind)
+    out.push_bytes(body)
+    out.push_u32_be(0)
+    seal(mut out.slice_mut(at, out.len()))
+}
