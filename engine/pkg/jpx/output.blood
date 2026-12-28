@@ -50,32 +50,56 @@ priv fn tile_samples(s: Stream, index: u64) -> u64 {
 
 /// Decodes tiles `from..to` and appends their samples.
 priv fn run_batch(s: Stream, from: u64, to: u64, raw: bool, used: Vec<bool>, mut outs: Vec<TileOut>) needs { std.tasks.Tasks } fails { Error } {
+    if to - from >= std.num.max(16, std.tasks.Tasks.width() * 2) {
+        // Enough for everybody: each one from beginning to end, so that there are only coefficients of those at work.
+        let whole: Vec<Whole> = []
+        for t in from..to { whole.push(Whole { tile: t, comps: [], wrong: .None }) }
+        let open = whole.view_of_mut()
+        std.tasks.par_for_chunks_mut(mut open, 1) { _, mut one =>
+            let r = try whole_tile(s, one[0].tile, raw, used, false)
+            match move r { .Ok(v) => { one[0].comps = move v }, .Err(e) => { one[0].wrong = .Some(e) } }
+        }
+        for one in mut whole {
+            if one.wrong is .Some(e) { fail e }
+            outs.push(TileOut { index: s.tiles[one.tile].index, comps: std.mem.take(mut one.comps) })
+        }
+        return
+    }
+    if to - from < 4 {
+        for t in from..to { let v = whole_tile(s, t, raw, used, true)?; outs.push(TileOut { index: s.tiles[t].index, comps: move v }) }
+        return
+    }
     let active: Vec<Active> = []
     for t in from..to { active.push(Active { tile: t, lay: lay_out(s, s.tiles[t])?, first: [] }) }
     let open = active.view_of_mut()
-    if to - from >= 4 { std.tasks.par_for_chunks_mut(mut open, 1) { _, mut one => read_packets(s, s.tiles[one[0].tile], mut one[0].lay) } }
-    else { for i in 0..to - from { read_packets(s, s.tiles[open[i].tile], mut open[i].lay) } }
+    std.tasks.par_for_chunks_mut(mut open, 1) { _, mut one => read_packets(s, s.tiles[one[0].tile], mut one[0].lay) }
     let base = outs.len()
     for a in active { outs.push(TileOut { index: s.tiles[a.tile].index, comps: [] }) }
     let n = s.comps.len()
-    if active.len() >= 4 {
-        let strips = decode_blocks(s, mut active, 0, to - from, 0, n, used)
-        let fresh = outs.items.slice_mut(base, base + active.len())
-        std.tasks.par_for_chunks_mut(mut fresh, 1) { i, mut one => one[0].comps = rebuild(s, active[i], 0, n, strips, raw, used, false) }
-        return
+    let strips = decode_blocks(s, mut active, 0, to - from, 0, n, used, true)
+    let fresh = outs.items.slice_mut(base, base + active.len())
+    std.tasks.par_for_chunks_mut(mut fresh, 1) { i, mut one => one[0].comps = rebuild(s, active[i], 0, n, strips, raw, used, false) }
+}
+
+/// A tile that goes from its packets to its samples in one go.
+priv struct Whole { tile: u64, comps: Vec<Piece>, wrong: Option<Error> }
+
+/// The samples of a tile. It finishes one component (or the three that are mixed) before starting the next, so that
+/// coefficients never pile up for all of them. `wide`: it has the pool for itself.
+priv fn whole_tile(s: Stream, t: u64, raw: bool, used: Vec<bool>, wide: bool) -> Vec<Piece> needs { std.tasks.Tasks } fails { Error } {
+    let active: Vec<Active> = [Active { tile: t, lay: lay_out(s, s.tiles[t])?, first: [] }]
+    read_packets(s, s.tiles[t], mut active[0].lay)
+    let n = s.comps.len()
+    let out: Vec<Piece> = []
+    let c: u64 = 0
+    while c < n {
+        let end = if c == 0 && n >= 3 && s.tiles[t].params.mct { 3 } else { c + 1 }
+        let strips = decode_blocks(s, mut active, 0, 1, c, end, used, wide)
+        let pieces = rebuild(s, active[0], c, end, strips, raw, used, wide)
+        for p in move pieces { out.push(p) }
+        c = end
     }
-    // Big tiles: finish one component (or the three that are mixed) before starting the next, so
-    // that coefficients never pile up for all of them.
-    for i in 0..active.len() {
-        let c: u64 = 0
-        while c < n {
-            let end = if c == 0 && n >= 3 && s.tiles[active[i].tile].params.mct { 3 } else { c + 1 }
-            let strips = decode_blocks(s, mut active, i, i + 1, c, end, used)
-            let pieces = rebuild(s, active[i], c, end, strips, raw, used, true)
-            for p in move pieces { outs[base + i].comps.push(p) }
-            c = end
-        }
-    }
+    out
 }
 
 /// Whether component `c` of a tile shows in the result, by itself or mixed with others.
@@ -85,7 +109,7 @@ priv fn needed(s: Stream, a: Active, c: u64, used: Vec<bool>) -> bool {
 
 /// Decodes the code-blocks of components `c0..c1` in tiles `t0..t1` of `active`, noting in `first`
 /// where each band's strips are.
-priv fn decode_blocks(s: Stream, mut active: Vec<Active>, t0: u64, t1: u64, c0: u64, c1: u64, used: Vec<bool>) -> Vec<Strip> needs { std.tasks.Tasks } {
+priv fn decode_blocks(s: Stream, mut active: Vec<Active>, t0: u64, t1: u64, c0: u64, c1: u64, used: Vec<bool>, wide: bool) -> Vec<Strip> needs { std.tasks.Tasks } {
     let slots: Vec<Slot> = []
     for t in t0..t1 {
         active[t].first.clear()
@@ -105,15 +129,18 @@ priv fn decode_blocks(s: Stream, mut active: Vec<Active>, t0: u64, t1: u64, c0: 
         }
     }
     let all = slots.view_of_mut()
-    std.tasks.par_for_chunks_mut(mut all, 1) { _, mut one =>
-        let job = one[0].job
-        let tile = s.tiles[active[job.tile].tile]
-        let packets = if active[job.tile].lay.data.is_empty() { s.data.view_of()[tile.parts[0].from..tile.parts[0].to] } else { active[job.tile].lay.data.view_of() }
-        one[0].strip = decode_row(active[job.tile].lay, packets, job)
-    }
+    if wide { std.tasks.par_for_chunks_mut(mut all, 1) { _, mut one => fill_slot(s, active, mut one[0]) } }
+    else { for i in 0..all.len() { fill_slot(s, active, mut all[i]) } }
     let strips: Vec<Strip> = []
     for one in mut slots { strips.push(std.mem.replace(mut one.strip, Strip { s: [], i: [], f: [] })) }
     strips
+}
+
+priv fn fill_slot(s: Stream, active: Vec<Active>, mut one: Slot) {
+    let job = one.job
+    let tile = s.tiles[active[job.tile].tile]
+    let packets = if active[job.tile].lay.data.is_empty() { s.data.view_of()[tile.parts[0].from..tile.parts[0].to] } else { active[job.tile].lay.data.view_of() }
+    one.strip = decode_row(active[job.tile].lay, packets, job)
 }
 
 /// Decodes and dequantizes one row of a band's code-blocks.
@@ -133,6 +160,11 @@ priv fn decode_row(lay: Layout, data: [u8], job: Job) -> Strip {
         } else if tc.coding.reversible {
             if out.i.is_empty() { out.i = Vec.filled<i32>(w * b.h, 0) }
             place_i(wk.coef, b, w, mut out.i)
+        } else if band.planes + tc.roi < 15 {
+            // Twice their value fits: half the memory of the floats, which are worked out as they are used.
+            if out.s.is_empty() { out.s = Vec.filled<i16>(w * b.h, 0) }
+            place_twice(wk.coef, b, w, mut out.s)
+            out.step = band.step * 0.5
         } else {
             if out.f.is_empty() { out.f = Vec.filled<f32>(w * b.h, 0.0) }
             place_f(wk.coef, b, w, band.step * 0.5, mut out.f)
@@ -157,6 +189,15 @@ priv fn place_s(c: [i32], b: Block, w: u64, mut out: [i16]) {
         let from = (y / 4) * b.w * 4 + (y & 3)
         let to = y * w + b.x
         for x in 0..b.w { out[to + x] = (c[from + x * 4] / 2).to_i16() }
+    }
+}
+
+@overflow(wrap)
+priv fn place_twice(c: [i32], b: Block, w: u64, mut out: [i16]) {
+    for y in 0..b.h {
+        let from = (y / 4) * b.w * 4 + (y & 3)
+        let to = y * w + b.x
+        for x in 0..b.w { out[to + x] = c[from + x * 4].to_i16() }
     }
 }
 

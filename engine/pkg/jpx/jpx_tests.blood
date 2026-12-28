@@ -176,3 +176,41 @@ test "what is flat or empty comes out as the whole filter leaves it" {
         }
     }
 }
+
+priv fn same_pieces(a: Vec<Piece>, b: Vec<Piece>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].w != b[i].w || a[i].h != b[i].h || a[i].data != b[i].data { return false } }
+    true
+}
+test "a tile from beginning to end is the same as with the rest of them" {
+    provide { std.tasks.PoolTasks } {
+        let many: u64 = 0
+        for f in fixtures() {
+            let file = read_boxes(f.data)?
+            let st = read_stream(f.data[file.from..file.to], 0)?
+            let used = Vec.filled<bool>(st.comps.len(), true)
+            let outs: Vec<TileOut> = []
+            run_batch(st, 0, st.tiles.len(), false, used, mut outs)?
+            assert outs.len() == st.tiles.len()
+            many = std.num.max(many, outs.len())
+            for t in 0..outs.len() {
+                for wide in [false, true] { let v = whole_tile(st, t, false, used, wide)?; assert same_pieces(v, outs[t].comps) }
+            }
+        }
+        assert many >= 4
+    }
+}
+
+test "coefficients kept in 16 bits come out like the floats" {
+    let s: Vec<i16> = [((i * 977) % 65535).to_i32().wrapping_sub(32767).to_i16() for i in 0..13 * 6u64]
+    let step: f32 = 0.0371
+    let short: Vec<Strip> = [Strip { s: s.clone(), i: [], f: [], step: step }]
+    let whole: Vec<Strip> = [Strip { s: [], i: [], f: [v.to_f32() * step for v in s] }]
+    for y in 0..6u64 {
+        let a = Vec.filled<f32>(16, 7.0)
+        let b = a.clone()
+        fetch_f(short, rows_at(0, 0, 13), y, mut a, 2)
+        fetch_f(whole, rows_at(0, 0, 13), y, mut b, 2)
+        assert a == b
+    }
+}

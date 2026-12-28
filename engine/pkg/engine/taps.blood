@@ -97,7 +97,7 @@ fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut
                 let b = std.simd.i32x4.to_array(std.simd.f32x4.to_i32(std.simd.f32x4.clamp(v + std.simd.f32x4.load_slice(vs, i), 0.0, vmax)))
                 if bytes == 1 {
                     for c in 0..std.num.min(count - i, 4) { acc = acc + std.simd.f32x4.load_slice(tone, raw[b[c].to_u64() * tw + a[c].to_u64()].to_u64() * 4) }
-                } else if bytes >= 3 {
+                } else if bytes >= 2 {
                     for c in 0..std.num.min(count - i, 4) { acc = acc + t.tone_at(b[c].to_u64() * tw + a[c].to_u64(), bytes) }
                 } else if i < whole {
                     acc = acc + std.simd.f32x4.load_slice(px, (b[0].to_u64() * tw + a[0].to_u64()) * 4)
@@ -168,15 +168,16 @@ fn stretch(t: Texture, cols: [(i64, f32)], y: i64, w: i64, h: i64, mut out: [f32
     }
 }
 
-/// Bytes of [[Texture.raw]] in a texel: 0 when there are none, 1, 3 or, with an opacity, 4.
+/// Bytes of [[Texture.raw]] in a texel: 0 when there are none, 1, 3 or, with an opacity, 2 or 4.
 fn Texture.grain(t: Texture) -> u64 {
     let n = t.w.to_u64() * t.h.to_u64()
-    if t.raw.is_empty() { 0 } else if t.raw.len() >= n * 4 { 4 } else if t.raw.len() >= n * 3 { 3 } else { 1 }
+    if t.raw.is_empty() { 0 } else if t.raw.len() >= n * 4 { 4 } else if t.raw.len() >= n * 3 { 3 } else if t.tone.is_empty() { 2 } else { 1 }
 }
 /// Texel `i` of a texture of bytes, `n` of them each.
 @inline(always) @overflow(wrap)
 fn Texture.tone_at(t: Texture, i: u64, n: u64) -> simd<f32, 4> {
     if n == 4 { return std.simd.f32x4.from_array([t.raw[i * 4].to_f32(), t.raw[i * 4 + 1].to_f32(), t.raw[i * 4 + 2].to_f32(), t.raw[i * 4 + 3].to_f32()]) * std.simd.f32x4.splat(1.0f32 / 255.0f32) }
     if n == 1 { return std.simd.f32x4.load_slice(t.tone, t.raw[i].to_u64() * 4) }
+    if n == 2 { let g = t.raw[i * 2].to_f32(); return std.simd.f32x4.from_array([g, g, g, t.raw[i * 2 + 1].to_f32()]) * std.simd.f32x4.splat(1.0f32 / 255.0f32) }
     std.simd.f32x4.from_array([t.tone[t.raw[i * 3].to_u64() * 4], t.tone[t.raw[i * 3 + 1].to_u64() * 4], t.tone[t.raw[i * 3 + 2].to_u64() * 4], t.tone[3]])
 }

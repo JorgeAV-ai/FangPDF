@@ -568,46 +568,84 @@ fn bin(items: [Item], h: u32) -> Vec<Vec<u32>> {
 }
 
 /// Whole page over white, as RGB bytes.
-pub fn rasterize(book: Book, scene: u32, w: u32, h: u32) -> Vec<u8> needs { std.tasks.Tasks, color.Jit } { let crew: Vec<Worker> = []; rasterize_with(book, scene, w, h, mut crew) }
-/// `crew`: workers from pages before, whose buffers are there already.
-fn rasterize_with(book: Book, scene: u32, w: u32, h: u32, mut crew: Vec<Worker>) -> Vec<u8> needs { std.tasks.Tasks, color.Jit } {
-    let out: Vec<u8> = Vec.zeroed_u8(w.to_u64() * h.to_u64() * 3)
+pub fn rasterize(book: Book, scene: u32, w: u32, h: u32) -> Vec<u8> needs { std.tasks.Tasks, color.Jit } { let crew: Vec<Worker> = []; rasterize_with(book, scene, w, h, 1, mut crew) }
+/// `crew`: workers from pages before, whose buffers are there already. Each `fine` by `fine` pixels come out as one, their mean.
+fn rasterize_with(book: Book, scene: u32, w: u32, h: u32, fine: u32, mut crew: Vec<Worker>) -> Vec<u8> needs { std.tasks.Tasks, color.Jit } {
+    let line = (w / fine).to_u64() * 3
+    let out: Vec<u8> = Vec.zeroed_u8(line * (h / fine).to_u64())
     let bins = bin(book.scenes[scene.to_u64()].items, h)
     let idle = std.sync.Mutex.new(std.mem.take(mut crew))
-    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), w.to_u64() * 3 * BAND) { k, mut rows =>
-        std.slice.fill(mut rows, 255u8)
-        let box = touched(book, scene, bins, k, w, h)
-        if box.is_empty() { return }
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), line * BAND) { k, mut rows =>
         let wk = crew_take(idle)
-        one_band(book, scene, bins, k, w, box, mut rows, mut wk)
+        std.slice.fill(mut rows, 255u8)
+        let _ = some_rows(book, scene, bins, k, w, h, fine, mut rows, mut wk)
         crew_put(idle, move wk)
     }
     crew = std.sync.Mutex.into_inner(move idle)
     out
 }
 /// The same, already packed for a PNG: each band as soon as it is drawn, so that the page is never in memory.
-fn rasterize_packed(book: Book, scene: u32, w: u32, h: u32, mut crew: Vec<Worker>) -> Vec<png.Strip> needs { std.tasks.Tasks, color.Jit } {
-    let line = w.to_u64() * 3
+fn rasterize_packed(book: Book, scene: u32, w: u32, h: u32, fine: u32, mut crew: Vec<Worker>) -> Vec<png.Strip> needs { std.tasks.Tasks, color.Jit } {
+    let line = (w / fine).to_u64() * 3
+    let high = (h / fine).to_u64()
     let bins = bin(book.scenes[scene.to_u64()].items, h)
     let out: Vec<png.Strip> = []
-    for _ in 0..(h.to_u64() + BAND - 1) / BAND { out.push(png.Strip {}) }
+    for _ in 0..(high + BAND - 1) / BAND { out.push(png.Strip {}) }
     let idle = std.sync.Mutex.new(std.mem.take(mut crew))
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 1) { k, mut one =>
-        let rows = std.num.min(BAND, h.to_u64() - k * BAND)
+        let rows = std.num.min(BAND, high - k * BAND)
         let wk = crew_take(idle)
-        let box = touched(book, scene, bins, k, w, h)
-        if box.is_empty() { one[0] = wk.packer.white(w.to_u64(), rows) } else {
-            let rgb = std.mem.take(mut wk.rgb)
-            rgb.clear()
-            rgb.resize_u8(line * rows, 255)
-            one_band(book, scene, bins, k, w, box, mut rgb.view_of_mut(), mut wk)
-            one[0] = wk.packer.strip(rgb, w.to_u64())
-            wk.rgb = move rgb
-        }
+        let rgb = std.mem.take(mut wk.rgb)
+        rgb.clear()
+        rgb.resize_u8(line * rows, 255)
+        one[0] = if some_rows(book, scene, bins, k, w, h, fine, mut rgb.view_of_mut(), mut wk) { wk.packer.strip(rgb, line / 3) } else { wk.packer.white(line / 3, rows) }
+        wk.rgb = move rgb
         crew_put(idle, move wk)
     }
     crew = std.sync.Mutex.into_inner(move idle)
     out
+}
+/// Draws the `k`th [[BAND]] of rows that come out, which are white. False if there is nothing in them.
+fn some_rows(book: Book, scene: u32, bins: [Vec<u32>], k: u64, w: u32, h: u32, fine: u32, mut rows: [u8], mut wk: Worker) -> bool needs { color.Jit } {
+    if fine == 1 {
+        let box = touched(book, scene, bins, k, w, h)
+        if box.is_empty() { return false }
+        one_band(book, scene, bins, k, w, box, mut rows, mut wk)
+        return true
+    }
+    // As many bands of the big page as `fine`, one at a time: all of it would take 64 times the page.
+    let any = false
+    let n = fine.to_u64()
+    let line = (w / fine).to_u64() * 3
+    let part = line * (BAND / n)
+    let big: Vec<u8> = []
+    for j in 0..n {
+        if j * part >= rows.len() { break }
+        let at = k * n + j
+        let box = touched(book, scene, bins, at, w, h)
+        if box.is_empty() { continue }
+        any = true
+        big.clear()
+        big.resize_u8(w.to_u64() * 3 * BAND, 255)
+        one_band(book, scene, bins, at, w, box, mut big.view_of_mut(), mut wk)
+        let end = std.num.min(rows.len(), (j + 1) * part)
+        shrink(big, (w / fine).to_u64(), n, mut rows[j * part..end])
+    }
+    any
+}
+/// Averages blocks of `k` x `k` pixels into rows of `n`.
+@overflow(wrap)
+fn shrink(src: [u8], n: u64, k: u64, mut out: [u8]) {
+    let all = (k * k).to_u32()
+    for y in 0..out.len() / (n * 3) {
+        for x in 0..n {
+            for c in 0..3u64 {
+                let t: u32 = 0
+                for j in 0..k { let at = ((y * k + j) * n * k + x * k) * 3 + c; for i in 0..k { t += src[at + i * 3].to_u32() } }
+                out[(y * n + x) * 3 + c] = ((t + all / 2) / all).to_u8()
+            }
+        }
+    }
 }
 /// The part of band `k` where something may be drawn.
 fn touched(book: Book, scene: u32, bins: [Vec<u32>], k: u64, w: u32, h: u32) -> geo.IRect {

@@ -7,8 +7,8 @@
 namespace jpx
 
 /// One row of code-blocks of a band, dequantized. Only one of the three is in use, `s` when 16 bits
-/// are enough for the 5/3 path; all are empty when every block was.
-pub struct Strip { pub s: Vec<i16>, pub i: Vec<i32>, pub f: Vec<f32> }
+/// are enough, which for the 9/7 path are still to be multiplied by `step`; all are empty when every block was.
+pub struct Strip { pub s: Vec<i16>, pub i: Vec<i32>, pub f: Vec<f32>, pub step: f32 = 0.0 }
 @inline
 priv fn Strip.is_empty(p: Strip) -> bool { p.s.is_empty() && p.i.is_empty() && p.f.is_empty() }
 
@@ -166,6 +166,16 @@ priv fn widen(mut d: [i32], s: [i16]) {
 }
 
 @inline
+@overflow(wrap)
+priv fn widen_by(mut d: [f32], s: [i16], step: f32) {
+    let n = std.num.min(d.len(), s.len())
+    let k = std.simd.f32x8.splat(step)
+    let x: u64 = 0
+    while x + 8 <= n { (std.simd.i32x8.to_f32(std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(s, x))) * k).store_slice(mut d, x); x += 8 }
+    while x < n { d[x] = s[x].to_f32() * step; x += 1 }
+}
+
+@inline
 priv fn fill_i(mut d: [i32]) { d.fill(0) }
 @inline
 pub fn copy_i(mut d: [i32], s: [i32]) { let _ = d.copy_from(s) }
@@ -174,6 +184,7 @@ pub fn copy_i(mut d: [i32], s: [i32]) { let _ = d.copy_from(s) }
 pub fn fetch_f(st: Vec<Strip>, r: Rows, y: u64, mut dst: [f32], at: u64) {
     if r.w == 0 { return }
     let (s, from) = r.find(y)
+    if !st[s].s.is_empty() { widen_by(mut dst[at..at + r.w], st[s].s.view_of()[from..from + r.w], st[s].step); return }
     let src = st[s].f.view_of()
     if src.is_empty() { fill_f(mut dst[at..at + r.w]) } else { copy_f(mut dst[at..at + r.w], src[from..from + r.w]) }
 }

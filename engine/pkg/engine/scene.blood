@@ -60,7 +60,7 @@ pub struct Texture {
     pub w: u32, pub h: u32,
     pub px: Vec<f32>,
     /// Bytes instead of `px`, one a texel, or three without opacity: what an image has before it is averaged. Or four, already
-    /// premultiplied, for big images with a mask. See [[Texture.tone_at]].
+    /// premultiplied, for big images with a mask; two if they are gray. See [[Texture.tone_at]].
     pub raw: Vec<u8> = [],
     /// The texel of each byte. With three a texel they share out its first number, and all are opaque.
     pub tone: Vec<f32> = [],

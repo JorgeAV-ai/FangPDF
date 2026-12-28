@@ -539,7 +539,7 @@ fn part_seen(seen: geo.Rect, tw: u64, th: u64) -> [u64; 4] {
 }
 fn texel_at(v: f64, n: u64) -> u64 { std.f64.clamp(v * n.to_f64(), 0.0, n.to_f64()).to_u64() }
 /// [[combine]] in bytes: colors of `n` bytes under an opacity grid, premultiplied and with their opacity. Only those of `part`,
-/// which comes out as what there is, for what `seen` asks for.
+/// which comes out as what there is, for what `seen` asks for. Grays have their number once, before the opacity.
 @overflow(wrap)
 fn veiled(v: [u8], n: u64, w: u64, h: u64, a: [u8], aw: u64, ah: u64, seen: geo.Rect, mut part: [u64; 4], mut size: (u64, u64)) -> Vec<u8> needs { std.tasks.Tasks } {
     let tw = std.num.max(w, aw)
@@ -548,9 +548,9 @@ fn veiled(v: [u8], n: u64, w: u64, h: u64, a: [u8], aw: u64, ah: u64, seen: geo.
     let (x0, y0, x1, y1) = (part[0], part[1], part[2], part[3])
     let xs: Vec<u32> = [((x * 2 + 1) * w / (tw * 2) * n).to_u32() for x in x0..x1]
     let us: Vec<u32> = [((x * 2 + 1) * aw / (tw * 2)).to_u32() for x in x0..x1]
-    let out: Vec<u8> = Vec.filled((x1 - x0) * (y1 - y0) * 4, 0u8)
+    let out: Vec<u8> = Vec.filled((x1 - x0) * (y1 - y0) * (if n == 1 { 2 } else { 4 }), 0u8)
     let g: u64 = if n == 3 { 1 } else { 0 }
-    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), (x1 - x0) * 4) { line, mut row =>
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), (x1 - x0) * (if n == 1 { 2 } else { 4 })) { line, mut row =>
         let y = y0 + line
         let r = (y * 2 + 1) * h / (th * 2) * w * n
         let q = (y * 2 + 1) * ah / (th * 2) * aw
@@ -558,6 +558,7 @@ fn veiled(v: [u8], n: u64, w: u64, h: u64, a: [u8], aw: u64, ah: u64, seen: geo.
             let k = a[q + us[x].to_u64()].to_u32()
             if k == 0 { continue }
             let i = r + xs[x].to_u64()
+            if n == 1 { row[x * 2] = ((v[i].to_u32() * k * 2 + 255) / 510).to_u8(); row[x * 2 + 1] = k.to_u8(); continue }
             row[x * 4] = ((v[i].to_u32() * k * 2 + 255) / 510).to_u8()
             row[x * 4 + 1] = ((v[i + g].to_u32() * k * 2 + 255) / 510).to_u8()
             row[x * 4 + 2] = ((v[i + g * 2].to_u32() * k * 2 + 255) / 510).to_u8()

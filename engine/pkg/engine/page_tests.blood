@@ -761,9 +761,9 @@ test "the part of an image that is seen has the texels of the whole one" {
         let some = [0u64, 0, 0, 0]
         let two = veiled(v, 1, w, h, a, 2100, 2050, geo.Rect { x0: 0.5, y0: -3.0, x1: 0.75, y1: 0.25 }, mut some, mut size)
         assert size == (w, h) && some[0] <= 2100 && some[1] == 0 && some[2] >= 3150 && some[3] >= 1025 && some[2] < 3170 && some[3] < 1040
-        let wide = (some[2] - some[0]) * 4
+        let wide = (some[2] - some[0]) * 2
         assert two.len() == wide * (some[3] - some[1])
-        for y in 0..some[3] - some[1] { assert two.view_of()[y * wide..(y + 1) * wide] == one.view_of()[((y + some[1]) * w + some[0]) * 4..((y + some[1]) * w + some[2]) * 4] }
+        for y in 0..some[3] - some[1] { assert two.view_of()[y * wide..(y + 1) * wide] == one.view_of()[((y + some[1]) * w + some[0]) * 2..((y + some[1]) * w + some[2]) * 2] }
     }
 }
 
@@ -996,5 +996,52 @@ test "an image of one byte a sample with holes looks like the same one in RGB" {
             for y in 40..52u64 { for x in 40..52u64 { if at(v, x, y) == [0u8, 102, 255] { blue += 1 } } }
         }
         assert blue > 0 && blue < 432
+    }
+}
+
+test "a page drawn bigger and averaged by bands is the mean of all of it" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // 37 by 45 pixels that come out, so that the last band is not whole; some are blank.
+        for fine in [1u32, 4, 8] { for many in [3u64, 700] {
+            let (w, h) = (37 * fine, 45 * fine)
+            let c = Ctx.new()
+            let items: Vec<Item> = []
+            for i in 0..many {
+                let (x, y) = ((i * 53 % 290).to_f64() / 8.0 * fine.to_f64(), (i * 31 % 90).to_f64() / 8.0 * fine.to_f64())
+                let p = geo.Path.new()
+                p.rect(x, y + (if i % 2 == 0 { 0.0 } else { 33.0 * fine.to_f64() }), 3.3 * fine.to_f64(), 0.7 * fine.to_f64())
+                let k = c.shape(rast.flatten(p, geo.Mat.identity(), TOL))
+                items.push(Item { op: .Fill, shape: k, rgb: [0.1, (i % 7).to_f32() / 7.0f32, 0.9], alpha: 0.8, box: c.book.box_of(k).meet(geo.IRect { x1: w.to_i32(), y1: h.to_i32() }) })
+            }
+            c.items = move items
+            let sc = c.seal([])
+            let big = rasterize(c.book, sc, w, h)
+            let want: Vec<u8> = Vec.zeroed_u8(37 * 45 * 3)
+            shrink(big, 37, fine.to_u64(), mut want.view_of_mut())
+            let crew: Vec<Worker> = []
+            let got = rasterize_with(c.book, sc, w, h, fine, mut crew)
+            assert got == want
+            let strips = rasterize_packed(c.book, sc, w, h, fine, mut crew)
+            let all: Vec<png.Strip> = []
+            let packer = png.Packer {}
+            for k in 0..3u64 { all.push(packer.strip(want[k * 37 * 3 * BAND..std.num.min(want.len(), (k + 1) * 37 * 3 * BAND)], 37)) }
+            assert png.file(37, 45, strips) == png.file(37, 45, all)
+        } }
+    }
+}
+
+test "a gray texel with its opacity is one of four bytes" {
+    let v: Vec<u8> = [((i * 71) % 256).to_u8() for i in 0..12u64]
+    let four: Vec<u8> = []
+    for i in 0..6u64 { four.push(v[i * 2]); four.push(v[i * 2]); four.push(v[i * 2]); four.push(v[i * 2 + 1]) }
+    let a = Texture { w: 3, h: 2, px: [], raw: v.clone(), inv: geo.Mat.identity() }
+    let b = Texture { w: 3, h: 2, px: [], raw: move four, inv: geo.Mat.identity() }
+    assert a.grain() == 2 && b.grain() == 4
+    for m in [geo.Mat { a: 0.6, d: 0.4 }, geo.Mat { a: 0.6, b: 0.1, c: -0.1, d: 0.4 }] {
+        let p: Vec<f32> = []
+        let q: Vec<f32> = []
+        sample_near(a, m, 3, false, geo.IRect { x1: 5, y1: 5 }, mut p)
+        sample_near(b, m, 3, false, geo.IRect { x1: 5, y1: 5 }, mut q)
+        assert p.len() == 100 && p == q
     }
 }
