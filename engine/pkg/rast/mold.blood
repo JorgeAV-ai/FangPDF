@@ -38,12 +38,13 @@ pub fn Mold.at(q: Mold, x: f64, y: f64, view: geo.IRect) -> Option<geo.IRect> {
     if q.edges.lines.is_empty() { return .Some(geo.IRect {}) }
     // Where a coordinate still tells a thousandth of a pixel.
     if !(std.f64.abs(x) < 16384.0) || !(std.f64.abs(y) < 16384.0) { return .None }
-    let dx = x.to_f32()
-    let dy = y.to_f32()
-    let box = pixel_box(q.x0 + dx, q.y0 + dy, q.x1 + dx, q.y1 + dy)
+    let box = q.box_at(x.to_f32(), y.to_f32())
     if box.x0 < view.x0 || box.y0 < view.y0 || box.x1 > view.x1 || box.y1 > view.y1 { return .None }
     .Some(box)
 }
+/// The box of the outline moved by `dx`, `dy`, whatever the view.
+@overflow(wrap)
+pub fn Mold.box_at(q: Mold, dx: f32, dy: f32) -> geo.IRect { pixel_box(q.x0 + dx, q.y0 + dy, q.x1 + dx, q.y1 + dy) }
 /// The outline moved by `dx`, `dy`, with its `box` from [[Mold.at]], into `out`; whatever was there goes, but not its room.
 @overflow(wrap)
 pub fn Mold.fill_in(q: Mold, box: geo.IRect, dx: f32, dy: f32, mut out: Edges) {

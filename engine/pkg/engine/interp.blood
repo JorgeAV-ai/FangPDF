@@ -46,6 +46,10 @@ struct State {
 pub struct Ctx {
     book: Book,
     items: Vec<Item>,
+    /// The last item of [[Ctx.push_letter]], if nothing says that the next letter must be another.
+    letter: Item = Item { op: .Skip, box: geo.IRect {} },
+    /// Where that letter is written.
+    letter_x: f64 = 0.0,
     /// Pixels of the surface being drawn.
     size: [u32; 2] = [0, 0],
     /// Pixels of the surface to one of the page, each way.
@@ -174,6 +178,40 @@ fn Ctx.push(mut c: Ctx, one: Item) {
     it.box = c.seen_box(it.smask, it.box)
     if c.items.len() < MAX_ITEMS && !it.box.is_empty() && c.hidden == 0 { c.items.push(it); if !(it.blend is .Normal) { c.blended = true } }
 }
+/// With this many items letters are gathered: one for each would take more memory than all the rest.
+const CROWDED: u64 = 1 << 14
+/// Height of the lines of text that are gathered: what is taller would be looked at by many bands.
+const LINE_MOST: i32 = 32
+/// Pixels to the next letter of a line, at least.
+const LETTER_STEP: f64 = 0.05
+/// [[Ctx.push]] for a filled letter: on crowded pages those that follow one another on a line are one item.
+/// `x`: where it is written. One that does not move on starts another item: text written over itself is then in equal ones,
+/// which [[Book.fold_repeats]] finds.
+fn Ctx.push_letter(mut c: Ctx, one: Item, x: f64) {
+    let n = c.items.len()
+    if n < CROWDED { c.push(one); return }
+    let last = c.items[n - 1]
+    let more = if last.op is .Text { last.mate } else { 0u32 }
+    let box = c.seen_box(one.smask, one.box)
+    // The shape before is that of a letter too, the last of the item.
+    if c.letter.shape != NONE && c.letter.shape + 1 == one.shape && (last.op is .Fill | .Text) && last.shape + more == c.letter.shape && c.hidden == 0 && !box.is_empty()
+        && x > c.letter_x + LETTER_STEP && last.clip == one.clip && last.smask == one.smask && last.source == NONE && last.alpha == one.alpha && last.rgb == one.rgb
+        && last.blend == one.blend && last.even_odd == one.even_odd && last.smooth == one.smooth {
+        let all = join_box(last.box, box)
+        if all.h() <= LINE_MOST {
+            last.op = .Text
+            last.mate = more + 1
+            last.box = all
+            c.items[n - 1] = last
+            c.letter = one
+            c.letter_x = x
+            return
+        }
+    }
+    c.push(one)
+    c.letter = one
+    c.letter_x = x
+}
 /// The part of `box` that soft mask `id` may let through.
 fn Ctx.seen_box(c: Ctx, id: u32, box: geo.IRect) -> geo.IRect {
     let b = box
@@ -223,8 +261,11 @@ fn Ctx.paint_shape(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move q: P
     }
     q.wind = !even_odd
     c.settle_early()
+    let letter = q.font != NONE && q.pen is .None
+    let x = q.m.e
     let shape = c.later(move q)
-    c.push(Item { op: .Fill, blend: s.blend, even_odd: even_odd, shape: shape, clip: s.clip, smask: s.smask, alpha: alpha, rgb: ink.rgb, box: box })
+    let it = Item { op: .Fill, blend: s.blend, even_odd: even_odd, shape: shape, clip: s.clip, smask: s.smask, alpha: alpha, rgb: ink.rgb, box: box }
+    if letter { c.push_letter(it, x) } else { c.push(it) }
 }
 
 /// Clips to a path; curved or long ones are flattened later.
@@ -777,6 +818,7 @@ fn Ctx.form(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
     if !bare && c.hidden == 0 && (alone || opaque) && !knock && c.echo(mut d, res, f, outer, isolated, depth) { return }
     let id = ref_key(f)
     let before = c.items.len()
+    c.letter.shape = NONE
     let waiting = c.pending.len()
     let blended = c.blended
     c.blended = false
@@ -911,7 +953,7 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     // A stencil painted with a pattern: the pattern under a soft mask made of the stencil. The edge of the stencil is the only
     // one that counts, and it goes to whole pixels: photographs come cut in strips like these.
     let straight = square_on(m)
-    if straight { shape = c.shape(fullpixels(m, roomy(s.clip_box), false)); box = c.book.spots[shape.to_u64()].box.meet(s.clip_box); if box.is_empty() { return } }
+    if straight { shape = c.shape(fullpixels(m, roomy(s.clip_box), false)); box = c.book.box_of(shape).meet(s.clip_box); if box.is_empty() { return } }
     c.book.scenes.push(Scene { items: [Item { op: .Image, shape: shape, source: source, box: box }] })
     c.book.smasks.push(SoftMask { scene: (c.book.scenes.len() - 1).to_u32(), luminosity: false, backdrop: [0.0, 0.0, 0.0], transfer: [], box: box, parent: s.smask })
     let q = s

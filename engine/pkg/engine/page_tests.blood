@@ -881,3 +881,99 @@ test "taking the matte out of bytes is the same as out of numbers, but for the r
         } }
     }
 }
+
+test "letters gathered on a crowded page look like letters drawn one by one" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let line = ""
+        for _ in 0..200 { line = "${line}il" }
+        // Enough of them, all under the white that follows.
+        let crowd = "BT /F .4 Tf 1 g 5 5 Td .4 TL "
+        for _ in 0..45 { crowd = "$crowd($line) Tj T* " }
+        crowd = "${crowd}ET 1 g 0 0 100 100 re f "
+        let font = "10 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n${form(11, "/Group<</S/Transparency>>/Resources<</Font<</F 10 0 R>>>>", "BT /F 9 Tf 0 .5 0 rg 8 12 Td (group) Tj ET")}12 0 obj<</Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace/DeviceGray/Length 4>>stream\nAZaz\nendstream endobj\n"
+        let res = "/Font<</F 10 0 R>>/XObject<</G 11 0 R/P 12 0 R>>/ExtGState<</H<</ca .4>>/M<</BM/Multiply>>>>"
+        // After pictures put together, on a line, overlapping, of other colors and opacities, backwards, turned, half out of a clip and of the page, and in a group.
+        let c = "q 10.5 0 0 4 2 60 cm /P Do Q q 10.5 0 0 4 12.5 60 cm /P Do Q BT /F 9 Tf 0 g 5 80 Td (one line) Tj 1 0 0 rg (red) Tj -4 Tc (piled) Tj ET q /H gs BT /F 14 Tf 0 0 1 rg 60 78 Td -3 Tc (faint) Tj ET Q BT /F 8 Tf .7 .7 -.7 .7 20 30 Tm (turned) Tj ET q 50 40 30 6 re W n BT /F 12 Tf 45 38 Td (clipped) Tj ET Q q /M gs BT /F 20 Tf 1 .5 0 rg 80 50 Td (mm) Tj ET Q BT /F 9 Tf -1 0 0 1 95 25 Tm (back) Tj ET /G Do BT /F 9 Tf 40 12 Td (after) Tj ET"
+        let a = shot("", res, "1 g 0 0 100 100 re f $c", font)
+        let b = shot("", res, "$crowd$c", font)
+        assert a.len() == 30_000
+        assert a == b
+        let dark: u64 = 0
+        for v in a { if v < 100 { dark += 1 } }
+        assert dark > 100
+    }
+}
+
+test "lines written again and again on a crowded page add up like a few letters would" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let line = ""
+        for _ in 0..200 { line = "${line}il" }
+        let crowd = "BT /F .4 Tf 1 g 5 5 Td .4 TL "
+        for _ in 0..45 { crowd = "$crowd($line) Tj T* " }
+        crowd = "${crowd}ET 1 g 0 0 100 100 re f "
+        let c = "/H gs 0 0 1 rg "
+        for _ in 0..200 { c = "${c}BT /F 6 Tf 5 40 Td (again and again and again) Tj ET BT /F 6 Tf 5 60 Td (another one) Tj ET " }
+        let font = "10 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n"
+        let res = "/Font<</F 10 0 R>>/ExtGState<</H<</ca .01>>>>"
+        let a = shot("", res, "1 g 0 0 100 100 re f $c", font)
+        let b = shot("", res, "$crowd$c", font)
+        assert a.len() == 30_000 && b.len() == 30_000
+        let dark: u64 = 0
+        for i in 0..a.len() { assert a[i].to_i32() - b[i].to_i32() < 3 && b[i].to_i32() - a[i].to_i32() < 3; if a[i] < 100 { dark += 1 } }
+        assert dark > 50
+    }
+}
+
+test "only letters that follow one another in one paint are gathered" {
+    let c = Ctx.new()
+    let one = Item { op: .Fill, box: geo.IRect { x0: 1, y0: 1, x1: 5, y1: 9 } }
+    for i in 0..CROWDED + 2 { one.shape = i.to_u32(); c.push_letter(one, i.to_f64()) }
+    let n = c.items.len()
+    assert n == CROWDED + 1 && c.items[n - 1].op is .Text && c.items[n - 1].mate == 1
+    let k = CROWDED.to_u32() + 2
+    let last = CROWDED.to_f64() + 2.0
+    let next_ = one
+    next_.box = geo.IRect { x0: 4, y0: 2, x1: 9, y1: 12 }
+    next_.shape = k
+    c.push_letter(next_, last)
+    assert c.items.len() == n && c.items[n - 1].mate == 2 && c.items[n - 1].box == geo.IRect { x0: 1, y0: 1, x1: 9, y1: 12 }
+    // Another color, a shape between, one in the same place, and too far down.
+    next_.shape = k + 1
+    next_.rgb = [1.0, 0.0, 0.0]
+    c.push_letter(next_, last + 1.0)
+    assert c.items.len() == n + 1
+    next_.shape = k + 3
+    c.push_letter(next_, last + 1.0)
+    assert c.items.len() == n + 2
+    next_.shape = k + 4
+    c.push_letter(next_, last)
+    assert c.items.len() == n + 3
+    next_.shape = k + 5
+    last += 2.0
+    next_.box = geo.IRect { x0: 4, y0: 40, x1: 9, y1: 50 }
+    c.push_letter(next_, last + 1.0)
+    assert c.items.len() == n + 4
+}
+
+test "shapes keep their lines and box wherever these are kept" {
+    let b = Book.new()
+    b.pools.push([])
+    let n = SPOTS_STEP * 2 + 3
+    for i in 0..n {
+        let k = b.spots.len().to_u32()
+        b.spots.push(Spot {})
+        let x = (i % 90).to_f64()
+        let p = geo.Path.new()
+        p.move_to(x, 1.0); p.line_to(x + 3.5, 2.0); p.line_to(x + 1.0, 7.25); p.close()
+        b.place(k, rast.flatten(p, geo.Mat.identity(), 0.05), i % 3 != 0)
+    }
+    assert b.spots.len() == n
+    let out = rast.Edges.new()
+    for i in [0u64, 1, 2, SPOTS_STEP - 1, SPOTS_STEP, SPOTS_STEP * 2, n - 1] {
+        let k = i.to_u32()
+        let x = (i % 90).to_i32()
+        assert b.box_of(k) == geo.IRect { x0: x, y0: 1, x1: x + 4, y1: 8 }
+        assert b.cast(k, mut out) == (i % 3 != 0)
+        if i % 3 != 0 { assert out.box == b.box_of(k) && out.lines.len() == 12 } else { assert b.edges[b.own(k)].lines.len() == 12 }
+    }
+}

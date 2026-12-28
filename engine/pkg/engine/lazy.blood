@@ -134,7 +134,7 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
     twins_of(mut todo)
     let base = c.book.molds.len().to_u32()
     // A page with letters like these does not have thousands: they are the dots of a picture.
-    let crowd = todo.len() >= EARLY / 2
+    let crowd = todo.len() >= CROWD_STEP
     let lent = false
     let most = if crowd { CROWD_STEP } else { EARLY }
     let from: u64 = 0
@@ -161,14 +161,14 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
         let i = from
         if crowd {
             let room: u64 = 0
-            for e in done { if e.edges.bins.is_empty() { room += e.edges.lines.len() + if e.edges.safe { 0 } else { e.edges.keys.len() } } }
+            for e in done { if e.edges.bins.is_empty() { room += e.edges.lines.len() + if e.edges.safe { 0 } else { e.edges.keys.len() } + 4 } }
             c.book.pools.push(Vec.with_capacity(std.num.min(room, 0x7000_0000)))
         }
         for e in move done {
             c.edge_bytes += e.edges.lines.len() * 4
             let q = todo[i].at
-            if todo[i].twin != NONE { c.book.twins += 1; c.book.spots[q.to_u64()] = c.book.spots[todo[i].twin.to_u64()] }
-            else if e.letter { lent = true; c.book.place_letter(q, base + todo[i].mold, todo[i].m.e.to_f32(), todo[i].m.f.to_f32(), e.edges.box) }
+            if todo[i].twin != NONE { c.book.twins += 1; c.book.spots.set(q, c.book.spots.at(todo[i].twin)) }
+            else if e.letter { lent = true; c.book.place_letter(q, base + todo[i].mold, todo[i].m.e.to_f32(), todo[i].m.f.to_f32()) }
             else {
                 if e.alpha < 1.0 { c.faint.insert(q, e.alpha) }
                 c.book.place(q, std.mem.replace(mut e.edges, rast.Edges.new()), crowd && !todo[i].clip)
@@ -187,7 +187,7 @@ fn Ctx.place(mut c: Ctx, at: u32, mut f: Flat) {
 }
 
 /// Shapes that wait before some are flattened ahead of time: a million of them take more memory than what they become.
-const EARLY: u64 = 1 << 16
+const EARLY: u64 = 1 << 15
 /// Flattens what waits when it is a lot. Not when looking at all of it together may say something: how fine the dashes can
 /// be, what the wide pens may cost, or which clips follow one another (chain.blood).
 fn Ctx.settle_early(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {

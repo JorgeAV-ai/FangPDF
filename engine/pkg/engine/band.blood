@@ -392,6 +392,8 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
     let run_at_item: u64 = 0
     // Colors not painted yet on the top of `layers`.
     let wash = Wash {}
+    // The next letter of the Text being drawn.
+    let letter: u32 = 0
     while at < n {
         let i = if some { order[at].to_u64() } else { at }
         at += 1
@@ -404,6 +406,19 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
         if run.mate != 0 && !(it.op is .Image && it.mate == run.mate) {
             if layers.try_pop() is .Some(l) { lay_run(book, scene, run, run_at_item, l, band, mut layers[layers.len() - 1], mut stack, mut w) }
             run.mate = 0
+        }
+        if it.op is .Text {
+            // Its letters, one each time around.
+            let all = it.box.meet(layers[layers.len() - 1].box)
+            let k = letter
+            while k <= it.mate && book.box_of(it.shape + k).meet(all).is_empty() { k += 1 }
+            if k > it.mate { letter = 0; continue }
+            if k < it.mate { letter = k + 1; at -= 1 } else { letter = 0 }
+            it.op = .Fill
+            it.shape += k
+            it.mate = if it.source == NONE { 0 } else { it.source }
+            it.source = NONE
+            it.box = book.box_of(it.shape).meet(all)
         }
         if it.op is .Image && it.mate != 0 && (run.mate != 0 || (w.shares.is_empty() && !careful(layers[layers.len() - 1]) && !it.box.meet(layers[layers.len() - 1].box).is_empty())) {
             if run.mate == 0 {
@@ -419,7 +434,7 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
         let top = layers.len() - 1
         let box = it.box.meet(layers[top].box)
         match it.op {
-            .Skip => {},
+            .Skip | .Text => {},
             .Seam => if !box.is_empty() { sew_rows(book, scene, it, box, mut layers[top], mut w) },
             .Fill | .Shade | .Image | .Dabs | .Chain | .Strips => if !box.is_empty() && !lay_direct(book, it, box, mut layers[top]) && (it.clip == NONE || clip_mask(book, scene, it.clip, i.to_i64(), band, mut stack, w.shares, mut w.scratch)) {
                 let m = std.mem.replace(mut w.mask, rast.Mask.new())

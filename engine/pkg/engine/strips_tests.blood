@@ -11,7 +11,7 @@ fn band_edges(nx: f64, ny: f64, at: f64, wide: f64, long: f64) -> rast.Edges {
     p.close()
     rast.flatten(p, geo.Mat.identity(), 0.05)
 }
-fn faint_item(c: Ctx, k: u64, a: f32) -> Item { Item { op: .Fill, shape: k.to_u32(), rgb: [0.1, 0.5, 0.9], alpha: a, box: c.book.spots[k].box.meet(geo.IRect { x1: 40, y1: 30 }) } }
+fn faint_item(c: Ctx, k: u64, a: f32) -> Item { Item { op: .Fill, shape: k.to_u32(), rgb: [0.1, 0.5, 0.9], alpha: a, box: c.book.box_of(k.to_u32()).meet(geo.IRect { x1: 40, y1: 30 }) } }
 
 test "strips side by side share each pixel by area" {
     for turn in [0.0f64, 0.3, 1.1, 1.5707963267948966, 2.6] {

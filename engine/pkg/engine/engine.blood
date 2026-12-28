@@ -129,7 +129,7 @@ fn ready_shadings(mut b: Book) needs { std.tasks.Tasks, color.Jit } {
     let boxes: Vec<geo.IRect> = Vec.filled(b.sources.len(), geo.IRect {})
     for sc in b.scenes {
         for it in sc.items {
-            if it.source == NONE || it.op is .Skip | .Chain | .Strips || it.box.is_empty() { continue }
+            if it.source == NONE || it.op is .Skip | .Text | .Chain | .Strips || it.box.is_empty() { continue }
             let k = it.source.to_u64()
             boxes[k] = if boxes[k].is_empty() { it.box } else { join_box(boxes[k], it.box) }
         }
