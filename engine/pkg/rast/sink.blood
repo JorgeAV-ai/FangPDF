@@ -236,11 +236,17 @@ fn Sink.store(mut s: Sink) {
     geo.IRect { x0: std.f32.floor(x0).to_i32(), y0: std.f32.floor(y0).to_i32(), x1: std.f32.ceil(x1).to_i32(), y1: std.f32.ceil(y1).to_i32() }
 }
 
-/// Finishes the edges: box, shortcuts and, for big paths, the sort into bins.
+/// Can a shape inside these bounds never be seen? It covers less than half a level of 255 of any pixel, which is nothing.
+@inline fn unseen(x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+    std.f32.min(x1 - x0, 1.0) * std.f32.min(y1 - y0, 1.0) < 0.0019
+}
+
+/// Finishes the edges: box, shortcuts and, for big paths, the sort into bins. No edges when nobody would see them.
 fn Sink.finish(move s: Sink) -> Edges {
     let safe = s.apart
     let e = std.mem.replace(mut s.e, Edges.new())
     if e.lines.is_empty() { return e }
+    if unseen(s.bx0, s.by0, s.bx1, s.by1) { return Edges.new() }
     e.box = pixel_box(s.bx0, s.by0, s.bx1, s.by1)
     e.safe = safe || is_simple(e.lines, e.keys, s.starts)
     e.rect = e.lines.len() == 16 && is_rect(e.lines)

@@ -124,6 +124,7 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
             // Late: what is not ready stays empty.
             if deadline.late() { return Flat { edges: rast.Edges { lines: [], box: geo.IRect {} }, alpha: 1.0 } }
             if q.mold != NONE { if molds[q.mold.to_u64()] is .Some(k) { if k.at(q.m.e, q.m.f, q.view) is .Some(box) {
+                if box.is_empty() { return Flat { edges: rast.Edges { lines: [], box: box }, alpha: 1.0 } }
                 // Each has its own lines, unless there are so many that they take more room than the page.
                 if crowd { return Flat { edges: rast.Edges { lines: [], box: box }, alpha: 1.0, letter: true } }
                 let own = rast.Edges { lines: Vec.with_capacity(k.size()), box: box }

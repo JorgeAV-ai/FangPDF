@@ -22,8 +22,7 @@ struct Cell {
     top: Vec<Jump> = []
     cuts: Vec<f32> = []
     grid: Vec<i32> = []
-    lu: Vec<f32> = []
-    lw: Vec<i32> = []
+    keys: Vec<i32> = []
 }
 
 /// Above this many pieces their crossings are not looked for.
@@ -151,15 +150,28 @@ fn Cell.solve(mut c: Cell, area: f32, rule: Rule) -> f32 {
         }
     }
     for j in js { add_cut(mut c.cuts, j.v) }
+    // Eight slabs at a time. A slab of no height counts nothing.
     let total: f32 = 0.0
     let v = 0.0f32
+    let mid = [0.0f32; 8]
+    let high = [0.0f32; 8]
+    let n: u64 = 0
     for k in 1..c.cuts.len() {
         let e = c.cuts[k]
-        let h = e - v
-        if h > 1.0e-7 {
-            total += h * width(ps, js, (v + e) * 0.5, base, rule)
+        if e - v > 1.0e-7 {
+            mid[n & 7] = (v + e) * 0.5
+            high[n & 7] = e - v
+            n += 1
             v = e
+            if n == 8 {
+                total += c.across(std.simd.f32x8.from_array(mid), std.simd.f32x8.from_array(high), base, rule).0
+                n = 0
+            }
         }
+    }
+    if n > 0 {
+        for k in n..8 { high[k & 7] = 0.0 }
+        total += c.across(std.simd.f32x8.from_array(mid), std.simd.f32x8.from_array(high), base, rule).0
     }
     if total > 1.0 { 1.0 } else { total }
 }
@@ -229,94 +241,140 @@ priv fn Cell.scan_both(mut c: Cell, area: f32, base: i32, rule: Rule) -> f32 {
 /// 16 lines, exact along each.
 @overflow(wrap)
 priv fn Cell.scan(mut c: Cell, area: f32, base: i32, rule: Rule) -> f32 {
-    // Row `l` of `lu` and `lw` holds the crossings of line `l`, sorted.
-    let room = LINES * SORT_MAX
-    if c.lu.len() < room {
-        c.lu = Vec.filled(room, 0.0f32)
-        c.lw = Vec.filled(room, 0)
+    let part = std.simd.f32x8.splat(0.0625)
+    let first = std.simd.f32x8.from_array([0.03125, 0.09375, 0.15625, 0.21875, 0.28125, 0.34375, 0.40625, 0.46875])
+    let second = first + std.simd.f32x8.splat(0.5)
+    let tall: f32 = 0.0
+    for p in c.pieces { tall += p.v1 - p.v0 }
+    if tall < c.pieces.len().to_f32() * SHORT {
+        let (n0, n1) = c.gather()
+        let (g0, s0) = c.measure(0, n0, first, part, base, rule)
+        let (g1, s1) = c.measure(c.pieces.len() * 8, n1, second, part, base, rule)
+        return mend(g0 + g1, area, s0 + s1, rule)
     }
-    let lu = c.lu.slice_mut(0, room)
-    let lw = c.lw.slice_mut(0, room)
-    let count: [u64; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let (g0, s0) = c.across(first, part, base, rule)
+    let (g1, s1) = c.across(second, part, base, rule)
+    mend(g0 + g1, area, s0 + s1, rule)
+}
+
+/// Pieces that reach less than this part of the lines, on average, are first gathered line by line.
+const SHORT: f32 = 0.5
+
+/// The crossings of the 16 lines, unsorted: rows of eight lines, the last eight from `pieces.len() * 8` on.
+/// Answers how many numbers each half takes.
+@overflow(wrap)
+fn Cell.gather(mut c: Cell) -> (u64, u64) {
+    let half = c.pieces.len() * 8
+    if c.keys.len() < half * 2 { c.keys = Vec.filled(half * 4, 0) }
+    let keys = c.keys.slice_mut(0, half * 2)
+    let none = std.simd.i32x8.splat(END)
+    let count = [0u64; 16]
+    let ends: [u64; 2] = [0, 0]
     for p in c.pieces {
         let l = std.f32.ceil(p.v0 * 16.0 - 0.5).to_i32().to_u64()
         let e = std.f32.ceil(p.v1 * 16.0 - 0.5).to_i32().to_u64()
         if e > LINES { e = LINES }
-        let u = p.u0 + ((l.to_f32() + 0.5) * 0.0625 - p.v0) * p.slope
-        let step = p.slope * 0.0625
+        let step = p.slope * 0.0625 * UNITS
+        let u = p.u0 * UNITS + ((l.to_f32() + 0.5) - p.v0 * 16.0) * step
+        let way = if p.w > 0 { 1i32 } else { 0i32 }
         while l < e {
-            let o = l * SORT_MAX
-            let i = o + count[l]
-            count[l] += 1
-            while i > o && lu[i - 1] > u {
-                lu[i] = lu[i - 1]
-                lw[i] = lw[i - 1]
-                i -= 1
+            let h = l >> 3
+            let row = count[l & 15]
+            count[l & 15] = row + 8
+            if row == ends[h & 1] {
+                none.store_slice(mut keys, h * half + row)
+                ends[h & 1] = row + 8
             }
-            lu[i] = u
-            lw[i] = p.w
+            let at = if u < 0.0 { 0.0f32 } else if u > UNITS { UNITS } else { u }
+            keys[h * half + row + (l & 7)] = at.to_i32() * 2 + way
             u += step
             l += 1
         }
     }
-    let got: f32 = 0.0
-    let seen: f32 = 0.0
-    for l in 0..LINES {
-        let w = base
-        let v = (l.to_f32() + 0.5) * 0.0625
-        for j in c.jumps {
-            if j.v < v { w += j.w }
+    let k: u64 = 0
+    while k < 2 {
+        let r: u64 = 8
+        while r < ends[k & 1] {
+            let x = std.simd.i32x8.load_slice(keys, k * half + r)
+            settle(mut keys, k * half, k * half + r, x)
+            r += 8
         }
-        let at: f32 = 0.0
-        let o = l * SORT_MAX
-        for i in o..o + count[l] {
-            let u = if lu[i] < 0.0 { 0.0 } else if lu[i] > 1.0 { 1.0 } else { lu[i] }
-            let len = u - at
-            if inside(w, rule) { got += len }
-            seen += w.to_f32() * len
-            at = u
-            w += lw[i]
-        }
-        if inside(w, rule) { got += 1.0 - at }
-        seen += w.to_f32() * (1.0 - at)
+        k += 1
     }
-    mend(got * 0.0625, area, seen * 0.0625, rule)
+    (ends[0], ends[1])
 }
 
-/// Covered width along the line `v`, for up to [[EXACT_MAX]] pieces.
+/// The crossings of eight lines as whole numbers, their place in these units and in the last bit which way the
+/// edge goes: so they are sorted with nothing but the smaller and the larger of two.
+const UNITS: f32 = 4194304.0
+/// The right border.
+const END: i32 = 8388608
+
+/// Puts `x` in its place, line by line, among the sorted rows `from..to`, which become one more.
+@inline(always)
 @overflow(wrap)
-priv fn width(ps: [Piece], js: [Jump], v: f32, base: i32, rule: Rule) -> f32 {
-    let w = base
-    for j in js { if j.v < v { w += j.w } }
-    // On the stack and through a mask: there are few, and this runs for every slab.
-    let us = [0.0f32; 16]
-    let ws = [0i32; 16]
+priv fn settle(mut keys: [i32], from: u64, to: u64, x: simd<i32, 8>) {
+    let v = x
+    let k = from
+    while k < to {
+        let y = std.simd.i32x8.load_slice(keys, k)
+        std.simd.i32x8.min(v, y).store_slice(mut keys, k)
+        v = std.simd.i32x8.max(v, y)
+        k += 8
+    }
+    v.store_slice(mut keys, to)
+}
+
+/// Covered width along the eight lines `v`, and their mean winding number, each line times its `high`.
+@overflow(wrap)
+fn Cell.across(mut c: Cell, v: simd<f32, 8>, high: simd<f32, 8>, base: i32, rule: Rule) -> (f32, f32) {
+    let np = c.pieces.len()
+    let room = np * 8
+    if c.keys.len() < room { c.keys = Vec.filled(room * 2, 0) }
+    let keys = c.keys.slice_mut(0, room)
+    let zero = std.simd.f32x8.splat(0.0)
+    let units = std.simd.f32x8.splat(UNITS)
     let n: u64 = 0
-    for p in ps {
-        if p.v0 < v && v < p.v1 {
-            let u = p.u0 + (v - p.v0) * p.slope
-            let i = n
-            while i > 0 && us[(i - 1) & 15] > u {
-                us[i & 15] = us[(i - 1) & 15]
-                ws[i & 15] = ws[(i - 1) & 15]
-                i -= 1
-            }
-            us[i & 15] = u
-            ws[i & 15] = p.w
-            n += 1
-        }
+    for p in c.pieces {
+        let from = std.simd.f32x8.splat(p.v0)
+        let u = (std.simd.f32x8.splat(p.u0) + (v - from) * std.simd.f32x8.splat(p.slope)) * units
+        // Lines that the edge does not reach have it at the right border, where it changes nothing.
+        let on = (from <= v) & (v < std.simd.f32x8.splat(p.v1))
+        let at = std.simd.f32x8.to_i32(std.simd.f32x8.select(on, std.simd.f32x8.min(std.simd.f32x8.max(u, zero), units), units))
+        let x = at + at + std.simd.i32x8.splat(if p.w > 0 { 1 } else { 0 })
+        settle(mut keys, 0, n, x)
+        n += 8
     }
-    let got: f32 = 0.0
-    let at: f32 = 0.0
-    for i in 0..n {
-        let u = us[i & 15]
-        u = if u < 0.0 { 0.0 } else if u > 1.0 { 1.0 } else { u }
-        if inside(w, rule) { got += u - at }
+    c.measure(0, n, v, high, base, rule)
+}
+
+/// The widths and the mean winding numbers of `across`, from the `n` sorted numbers at `from`.
+@overflow(wrap)
+fn Cell.measure(c: Cell, from: u64, n: u64, v: simd<f32, 8>, high: simd<f32, 8>, base: i32, rule: Rule) -> (f32, f32) {
+    let keys: [i32] = c.keys
+    let zero = std.simd.f32x8.splat(0.0)
+    let none = std.simd.i32x8.splat(0)
+    let one = std.simd.i32x8.splat(1)
+    let w = std.simd.i32x8.splat(base)
+    for j in c.jumps { w = w + std.simd.i32x8.select(std.simd.f32x8.splat(j.v) < v, std.simd.i32x8.splat(j.w), none) }
+    let got = none
+    let seen = zero
+    let at = none
+    let k: u64 = 0
+    while k <= n {
+        let key = if k < n { std.simd.i32x8.load_slice(keys, from + k) } else { std.simd.i32x8.splat(END) }
+        let way = key & one
+        let u = key - way
+        let len = u - at
+        let out = if rule == .NonZero { w == none } else { (w & one) == none }
+        got = got + std.simd.i32x8.select(out, none, len)
+        seen = seen + std.simd.i32x8.to_f32(w) * std.simd.i32x8.to_f32(len)
         at = u
-        w += ws[i & 15]
+        w = w + way + way - one
+        k += 8
     }
-    if inside(w, rule) { got += 1.0 - at }
-    got
+    let scale = high * std.simd.f32x8.splat(0.5 / UNITS)
+    (std.simd.f32x8.reduce_add(std.simd.i32x8.to_f32(got) * scale), std.simd.f32x8.reduce_add(seen * scale))
 }
 
 const GRID: u64 = 1024

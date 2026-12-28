@@ -4,10 +4,16 @@ namespace rast
 /// Edges around the origin, and their bounds.
 pub struct Mold { edges: Edges, x0: f32, y0: f32, x1: f32, y1: f32 }
 
-/// `p` under the linear part of `m`. None for outlines so big that they are sorted into bins, and for empty ones.
+/// `p` under the linear part of `m`. One with no edges and an empty box stands for a letter too small to be seen. None for outlines so big that they are sorted into bins, and for empty ones.
 pub fn Mold.of(p: geo.Path, m: geo.Mat, tol: f64) -> Option<Mold> {
     let e = flatten(p, geo.Mat { a: m.a, b: m.b, c: m.c, d: m.d }, tol)
     let n = e.lines.len()
+    if n == 0 {
+        // Too small, or too far from the origin to be flattened there?
+        let .Some(b) = p.bounds(m) else { return .None }
+        if !(b.x1 - b.x0 < 1.0e4) || !(b.y1 - b.y0 < 1.0e4) || !unseen(0.0, 0.0, (b.x1 - b.x0).to_f32(), (b.y1 - b.y0).to_f32()) { return .None }
+        return .Some(Mold { edges: move e, x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 })
+    }
     if n < 8 || n >= BIN_MIN * 4 || !e.bins.is_empty() || !e.heaps.is_empty() { return .None }
     let q = Mold { edges: Edges.new(), x0: e.lines[0], y0: e.lines[1], x1: e.lines[0], y1: e.lines[1] }
     let i: u64 = 0
@@ -29,6 +35,7 @@ pub fn Mold.size(q: Mold) -> u64 { q.edges.lines.len() }
 /// of `view`, which would have cut it.
 @overflow(wrap)
 pub fn Mold.at(q: Mold, x: f64, y: f64, view: geo.IRect) -> Option<geo.IRect> {
+    if q.edges.lines.is_empty() { return .Some(geo.IRect {}) }
     // Where a coordinate still tells a thousandth of a pixel.
     if !(std.f64.abs(x) < 16384.0) || !(std.f64.abs(y) < 16384.0) { return .None }
     let dx = x.to_f32()
@@ -76,4 +83,21 @@ test "a letter moved into place is the one flattened there" {
         for i in 0..a.lines.len() { assert std.f32.abs(a.lines[i] - b.lines[i]) < 3.0e-5 }
         assert q.at(199.0, 20.0, view) is .None
     }
+}
+
+test "letters too small to be seen have no edges, and those far away are not taken for them" {
+    let p = geo.Path.new()
+    p.rect(0.0, 0.0, 1.0, 1.0)
+    let view = geo.IRect { x0: 0, y0: 0, x1: 200, y1: 200 }
+    let .Some(q) = Mold.of(p, geo.Mat { a: 0.04, b: 0.0, c: 0.0, d: 0.04 }, 0.02) else { assert false; return }
+    let .Some(box) = q.at(50.0, 50.0, view) else { assert false; return }
+    assert box.is_empty() && q.size() == 0
+    let .Some(k) = Mold.of(p, geo.Mat { a: 0.05, b: 0.0, c: 0.0, d: 0.05 }, 0.02) else { assert false; return }
+    assert k.size() == 16
+    // A thin one is seen if it is long.
+    let .Some(t) = Mold.of(p, geo.Mat { a: 0.004, b: 0.0, c: 0.0, d: 9.0 }, 0.02) else { assert false; return }
+    assert t.size() == 16
+    let far = geo.Path.new()
+    far.rect(1.0e6, 0.0, 1.0, 1.0)
+    assert Mold.of(far, geo.Mat { a: 9.0, b: 0.0, c: 0.0, d: 9.0 }, 0.02) is .None
 }

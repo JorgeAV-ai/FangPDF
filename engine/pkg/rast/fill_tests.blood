@@ -289,3 +289,28 @@ test "the columns a slanting line can touch are all it paints" (seed: u64) {
         } }
     }
 }
+
+test "crossings gathered line by line measure the same as eight lines at once" (seed: u64) {
+    let r = seed * 7919 + 1
+    let c = Cell {}
+    for _ in 0..40 {
+        c.clear()
+        for _ in 0..13 + (rnd(mut r) * 30.0).to_u64() {
+            let v0 = rnd(mut r).to_f32()
+            let v1 = v0 + (1.0 - v0) * rnd(mut r).to_f32()
+            if !(v1 > v0) { continue }
+            let u0 = rnd(mut r).to_f32()
+            let slope = (rnd(mut r).to_f32() - u0) / (v1 - v0)
+            c.pieces.push(Piece { u0, v0, v1, slope, w: if rnd(mut r) < 0.5 { 1 } else { -1 } })
+        }
+        c.jumps.push(Jump { v: 0.3, w: 1 })
+        let part = std.simd.f32x8.splat(0.0625)
+        let v = std.simd.f32x8.from_array([0.03125, 0.09375, 0.15625, 0.21875, 0.28125, 0.34375, 0.40625, 0.46875])
+        for rule in [Rule.NonZero, Rule.EvenOdd] {
+            let (a, b) = c.across(v, part, 0, rule)
+            let (n, _) = c.gather()
+            let (d, e) = c.measure(0, n, v, part, 0, rule)
+            assert std.f32.abs(a - d) < 1.0e-4 && std.f32.abs(b - e) < 1.0e-3
+        }
+    }
+}
