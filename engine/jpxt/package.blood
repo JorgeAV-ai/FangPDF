@@ -1,0 +1,5 @@
+Package {
+    name: "jpxt"
+    entry: "jpxt.main"
+    deps: [ Dep { name: "jpx" }, ]
+}

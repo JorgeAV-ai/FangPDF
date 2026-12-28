@@ -462,7 +462,7 @@ priv fn finish(file: File, s: Stream, p: Plan, outs: Vec<TileOut>) -> Image need
     let data = Vec.filled<u8>(w * h * count, 0)
     let grid = Vec.filled<u32>(s.across * s.down, 0)
     for i in 0..outs.len() { grid[outs[i].index] = i.to_u32() + 1 }
-    let ycc = file.ycc && count - (if alpha { 1u64 } else { 0u64 }) == 3
+    let ycc = file.ycc && count - (if alpha { 1u64 } else { 0u64 }) >= 3
     if !data.is_empty() {
         let rows = std.num.max(1, 262144 / (w * count))
         let all = data.view_of_mut()

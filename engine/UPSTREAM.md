@@ -8,7 +8,8 @@ Changes made here:
 
 - `render/`: the command that `fastpdf` runs.
 - `portable/`: the same command without the code only Macs can build, for Linux.
-- `workspace.blood`: lists both; `package.lock` pins Blood's `image` package, which `render` uses.
+- `jpxt/`: decodes JPEG 2000 files by themselves, for `tests/external/jpx.py`.
+- `workspace.blood`: lists the three; `package.lock` pins Blood's `image` package, which `render` uses.
 - `pkg/cos`: `Doc.open_with` opens documents that need a password.
 - `pkg/engine/area.blood`: reduced images add up whole rows first, with the same result.
 - `pkg/engine/engine.blood`, `pkg/color/shade.blood`: color tables of shadings are filled in parallel.

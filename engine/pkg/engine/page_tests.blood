@@ -699,3 +699,21 @@ test "only the dashes of hairlines go unseen" {
     assert unseen(hairline(8.0), geo.Mat.scale(0.04, 0.04)) == 0.0
     assert unseen(hairline(1.0), geo.Mat.scale(0.2, 0.2)) == 0.0
 }
+
+test "content that stops at the start of an inline image is drawn up to there" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        for tail in ["BI", "BI ", "BI /W 4 /H 1 ID", "BI /W 4 /H 1 ID ", "BI /W 4 /F /A85 ID"] {
+            assert at(shot("", "", "1 0 0 rg 0 0 100 100 re f $tail", ""), 50, 50) == [255u8, 0, 0]
+        }
+    }
+}
+
+test "a fax far wider than its data is not drawn" {
+    provide { std.tasks.PoolTasks } {
+        let r = try cos.Doc.open(std.bytes.of_str("%PDF-1.7\n1 0 obj<</Type/XObject/Subtype/Image/ImageMask true/Width 2147483647/Height 1/BitsPerComponent 1/Filter/CCITTFaxDecode/DecodeParms<</K -1/Columns 1567>>/Length 4>>stream\n&!..\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF"))
+        let .Ok(d) = move r else { assert false; return }
+        let o = d.resolve(cos.Obj.Ref { num: 1, gen: 0 })
+        let data = image_data(mut d, o)
+        assert samples(mut d, .Null, o, move data, true, 1) is .None
+    }
+}

@@ -2,6 +2,9 @@
 namespace engine
 
 const MAX_PIXELS: u64 = 1_073_741_824
+/// An image of more than `SCANT_FOR` pixels with less than `SCANT` bytes of samples is a damaged header.
+const SCANT: u64 = 65536
+const SCANT_FOR: u64 = 268_435_456
 /// Most pixels of a JPEG 2000 image: until they are bytes they take several each, for every component.
 const MAX_JPX: u64 = 268_435_456
 /// Most pixels of a JPEG that are decoded one by one for the sake of its color key.
@@ -220,6 +223,8 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
             if q.rows == 0 { q.rows = h.to_i64() }
             if q.columns > MAX_PIXELS.to_i64() { return .None }
             let _ = codec.ccitt(src.data, q, (w + 7) / 8 * h + 65536, mut out.data)
+            // What is missing gets filled in below, which must not hide that nearly all of it is.
+            if out.data.len() < SCANT && w * h > SCANT_FOR { return .None }
             if q.columns.to_u64() != w && q.columns > 0 {
                 // Rows are as wide as the fax says; keep the left part.
                 let a = (q.columns.to_u64() + 7) / 8
@@ -234,7 +239,7 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
     }
     if out.w == 0 || out.h == 0 || out.w > most / out.h { return .None }
     // A header far bigger than its data must not reserve gigabytes.
-    if out.data.len() < 65536 && out.w * out.h > 268_435_456 { return .None }
+    if out.data.len() < SCANT && out.w * out.h > SCANT_FOR { return .None }
     if src.codec is .Jpx { fit_comps(mut out, int_of(mut d, o, "SMaskInData", 0) != 0) }
     if out.space is .Some(s) {
         let c = s.comps().to_u64()

@@ -65,3 +65,44 @@ Los resultados son del 27 de diciembre de 2026, con el motor `6e1e12a48debb079`.
 dibujar ese día con el siguiente, `f29a461884284bc4`: 9 ya salen bien, 179 coinciden con algún otro motor, entre ellas las 5 de
 `verapdf`, y 7 de `crawl10k` con ninguno. Esas 7 no enseñan ningún fallo a la vista o llevan fuentes sin
 incrustar, para las que cada motor pone otra.
+
+## JPEG 2000
+
+`jpx.py` compara nuestro decodificador con OpenJPEG, que es también el de PDFium, muestra a muestra. Necesita además
+`brew install openjpeg pkgconf`.
+
+```bash
+uv run tests/external/jpx.py extract    # las imágenes de los PDF de data/, a data/jpx/real
+uv run tests/external/jpx.py variants   # otras hechas con opj_compress y opciones poco usadas, a data/jpx/made
+uv run tests/external/jpx.py compare    # --reduce N para las versiones reducidas
+```
+
+El 28 de diciembre de 2026, con OpenJPEG 2.5.4:
+
+| | Archivos | Decodifican los dos | Iguales | A 1 nivel de 255 | A más |
+|---|---|---|---|---|---|
+| Reales | 744 | 712 | 190 | 515 | 7 |
+| Fabricadas | 705 | 702 | 564 | 119 | 19 |
+
+- **Reales a más de 1:** seis tienen mal la caja que asigna la paleta (`cmap`), y entregamos los índices, a los que el PDF da
+  color. La otra se separa un escalón en una imagen de 4 bits.
+- **Reales que solo abre uno:** nosotros, 16 que OpenJPEG rechaza por esa misma caja o por la numeración de sus trozos. OpenJPEG,
+  una de 20.852 × 13.807 píxeles que pasa de nuestro límite si se pide entera; reducida la abrimos.
+- **Fabricadas a más de 1:** 17 llevan región de interés (`-ROI`). De las 188 sin pérdida se conoce la imagen de partida: hay 7 que
+  OpenJPEG no recupera y nosotros sí, y ninguna al revés. En otras 6 los dos dan lo mismo y no es la de partida.
+- **Tiempo:** OpenJPEG tarda 3,5 veces más en la imagen real mediana. En 40 de las mayores, 10,5 s con un hilo y 5,6 s con 14,
+  frente a 0,95 s, y gasta 817 MB frente a 415 MB. En las fabricadas, que son diminutas, van a la par.
+
+## Archivos dañados al azar
+
+`fuzz.py` estropea PDF pequeños de todas las colecciones, o las imágenes de `jpx.py`, y busca cierres, cuelgues y excesos de
+memoria. Cada caso se repite con su número, y los que fallan quedan en `data/fuzz`.
+
+```bash
+uv run tests/external/fuzz.py pdf --seconds 60 --seed 1
+uv run tests/external/fuzz.py jpx --seconds 60 --seed 1
+```
+
+El mismo día, unas 125.000 variantes de PDF dieron un cierre (un contenido que acaba en `BI`) y un gasto de 2,4 GB (un fax de
+2.147.483.647 píxeles de ancho sin datos). Los dos están corregidos y con su prueba, y las 88.600 siguientes no dieron ninguno
+más. 232.000 variantes de imágenes no dieron ningún fallo.
