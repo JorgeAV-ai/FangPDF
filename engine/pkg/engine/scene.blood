@@ -123,6 +123,8 @@ pub struct Book {
     pub twins: u64 = 0,
     pub clips: Vec<Clip>,
     pub sources: Vec<Source>,
+    /// Tables of colors that many shadings have in common.
+    pub ramps: Vec<Option<color.Ramp>> = [],
     pub smasks: Vec<SoftMask>,
     pub tapes: Vec<Tape>,
     pub dabs: Vec<Dabs>,

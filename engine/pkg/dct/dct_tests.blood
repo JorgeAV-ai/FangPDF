@@ -279,7 +279,7 @@ test "progressive samples made row by row are those of whole planes" {
             assert none.is_empty()
             let planes: Vec<u8> = Vec.filled(dec.strip * dec.mcus_y, 0)
             place_progressive(dec, mut planes)
-            assert render(dec, none, -1, denom).data == render(dec, planes, -1, denom).data
+            assert render(dec, move none, -1, denom).data == render(dec, move planes, -1, denom).data
             late += 1
         } }
         assert late >= 24

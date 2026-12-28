@@ -29,7 +29,7 @@ pub fn decode_scaled(data: [u8], transform: i64, max_pixels: u64, denom: u64) ->
     if dec.w * dec.h > max_pixels { fail .TooBig }
     layout(mut dec, 8 / denom)?
     let planes = decode_scans(data, mut dec, denom)?
-    render(dec, planes, transform, denom)
+    render(dec, move planes, transform, denom)
 }
 
 /// Reads up to the first frame header.

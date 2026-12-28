@@ -838,3 +838,21 @@ test "a shading drawn from many forms takes the names of each, and is the same w
         }
     }
 }
+
+test "taking the matte out of bytes is the same as out of numbers, but for the rounding" {
+    provide { std.tasks.PoolTasks } {
+        let (w, h) = (37u64, 41u64)
+        let a: Vec<u8> = [((i * 7919) >> 3).to_u8() for i in 0..w * h]
+        for n in [1u64, 3] { for m in [[0.0f64, 0.0, 0.0], [1.0, 0.4, 0.75]] {
+            let matte: Vec<f64> = [m[c] for c in 0..n]
+            let v: Vec<u8> = [((i * 104729) >> 7).to_u8() for i in 0..w * h * n]
+            let got = unmatted(v, n, w, a, matte)
+            let px: Vec<f32> = []
+            for i in 0..w * h { for c in 0..3u64 { px.push(v[i * n + (if n == 3 { c } else { 0 })].to_f32() / 255.0f32) }; px.push(1.0f32) }
+            let t: Vec<f32> = [a[i].to_f32() / 255.0f32 for i in 0..w * h]
+            unmatte(mut px, t, matte)
+            assert got.len() == px.len()
+            for i in 0..got.len() { let d = got[i].to_f32() - px[i] * 255.0f32; assert d < 0.51f32 && d > -0.51f32 }
+        } }
+    }
+}

@@ -111,7 +111,7 @@ pub struct Ctx {
     /// The last pattern repeated, by its object, and what [[twin_key]] says of it.
     twin: [u64; 2] = [0, 0],
     /// Tables of colors that several shadings have in common. None: only one so far.
-    ramps: Map<((u64, u64), ((u64, u64), u64)), Option<color.Ramp>>,
+    ramps: Map<((u64, u64), ((u64, u64), u64)), Option<u32>>,
     /// Painting the pattern of a stencil, whose edge is the only one that counts.
     masked: bool = false,
     /// What is known of each form XObject, by identity.

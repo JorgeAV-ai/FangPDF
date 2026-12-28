@@ -52,13 +52,16 @@ fn by_rows(dec: Decoder, denom: u64) -> bool {
 
 const PAD: u64 = 32
 
-pub fn render(dec: Decoder, planes: Vec<u8>, transform: i64, denom: u64) -> Image needs { std.tasks.Tasks } {
+pub fn render(dec: Decoder, move planes: Vec<u8>, transform: i64, denom: u64) -> Image needs { std.tasks.Tasks } {
     let n = dec.comps.len()
     let w = div_up(dec.w, denom)
     let h = div_up(dec.h, denom)
     let ups: [Up; 4] = [.None; 4]
     for i in 0..n { ups[i] = plan_up(dec, i, 8 / denom) }
     let convert = plan_convert(dec, transform)
+    let whole = true
+    for i in 0..n { if !(ups[i] is .None) || dec.comps[i].stride < w { whole = false } }
+    if whole && w * h >= HERE_MIN && !planes.is_empty() { return Image { w, h, comps: n, adobe: dec.adobe, data: render_here(dec, move planes, ups, convert, w, h, dec.vmax * 8 / denom) } }
     let data = Vec.filled<u8>(w * h * n, 0)
     let view = planes.view_of()
     let dst = data.view_of_mut()
@@ -77,6 +80,27 @@ pub fn render(dec: Decoder, planes: Vec<u8>, transform: i64, denom: u64) -> Imag
         }
     }
     Image { w, h, comps: n, adobe: dec.adobe, data }
+}
+
+/// Samples from which the image is put together where its planes are.
+const HERE_MIN: u64 = 131072
+
+/// The image in the room of its planes, when none has to grow: both at once would take twice as much. `per`: rows in an MCU row.
+priv fn render_here(dec: Decoder, move planes: Vec<u8>, ups: [Up; 4], convert: Convert, w: u64, h: u64, per: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let line = w * dec.comps.len()
+    let group = std.num.max(1, 262144 / dec.strip)
+    std.tasks.par_for_chunks_mut(mut planes.view_of_mut(), group * dec.strip) { k, mut part =>
+        let first = k * group * per
+        if first < h {
+            let own = part.to_vec()
+            render_rows(dec, own, k * group, ups, convert, w, h, first, mut part[0..std.num.min(h - first, group * per) * line])
+        }
+    }
+    // Rows of whole blocks are longer than those of the image: close the gaps.
+    let (from, to) = (group * dec.strip, group * per * line)
+    if from != to { for k in 1..div_up(h, group * per) { planes.copy_within(k * to, k * from, std.num.min(h * line - k * to, to)) } }
+    planes.truncate(h * line)
+    planes
 }
 
 /// Row `y` of component `i`, `stride` samples long, from planes that begin at MCU row `top`.

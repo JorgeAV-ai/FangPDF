@@ -7,14 +7,23 @@ priv fn check_paint(mut s: Shading, fwd: geo.Mat, w: i32, h: i32) -> Vec<f32> ne
     let inv = fwd.invert() ?? geo.Mat.identity()
     let all = geo.IRect { x0: 0, y0: 0, x1: w, y1: h }
     let whole: Vec<f32> = []
-    s.paint(inv, fwd, all, mut whole)
+    s.paint(inv, fwd, all, mut whole, [])
+    // The same with its colors in a table for many.
+    if s.geometry is .Axial { .. } | .Radial { .. } && s.ready is .None {
+        let ramps: Vec<Option<Ramp>> = [.None, s.make_ramp()]
+        let one = s.clone()
+        if ramps[1] is .Some(r) { one.share_at(r, 1, fwd) }
+        let again: Vec<f32> = []
+        one.paint(inv, fwd, all, mut again, ramps)
+        assert again == whole
+    }
     for pass in 0..2 {
         if pass == 1 { s.prepare(inv, fwd, all) }
         let y: i32 = 0
         let part: Vec<f32> = []
         while y < h {
             let box = geo.IRect { x0: w / 3, y0: y, x1: w, y1: std.num.min(y + 7, h) }
-            s.paint(inv, fwd, box, mut part)
+            s.paint(inv, fwd, box, mut part, [])
             let same = true
             for r in 0..box.h() {
                 for x in 0..box.w() {
@@ -311,7 +320,7 @@ test "hostile meshes" {
                 let m = Mesh.parse(noise, if q == 0 { i } else { j }, [-1.0e30, 1.0e30, -5.0, 1.0e12], 0.0)
                 let s = shading(.Mesh(m), .Identity)
                 let out: Vec<f32> = []
-                s.paint(geo.Mat.identity(), geo.Mat.scale(1.0e-3, 1.0), geo.IRect { x0: 0, y0: 0, x1: 16, y1: 16 }, mut out)
+                s.paint(geo.Mat.identity(), geo.Mat.scale(1.0e-3, 1.0), geo.IRect { x0: 0, y0: 0, x1: 16, y1: 16 }, mut out, [])
                 assert out.len() == 1024
             }
         }

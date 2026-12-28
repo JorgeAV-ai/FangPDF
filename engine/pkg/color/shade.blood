@@ -19,18 +19,28 @@ pub struct Ready {
     /// The pixels in `image`: those of `box` that the domain reaches.
     priv have: geo.IRect
 }
-/// `func` is Identity when colors come straight from the geometry. Leave `ready` and `only` out: with the second, `ready` has all the colors.
-pub struct Shading { pub geometry: Geometry, pub space: Space, pub func: Func, pub background: Option<[f32; 3]>, pub bbox: Option<geo.Rect>, pub ready: Option<Ready> = .None, pub only: bool = false }
+/// `func` is Identity when colors come straight from the geometry. Leave `ready`, `only` and `common` out: with the second, its
+/// table has all the colors; the third is where that is among those [[Shading.paint]] is given, if it is not in `ready`.
+pub struct Shading { pub geometry: Geometry, pub space: Space, pub func: Func, pub background: Option<[f32; 3]>, pub bbox: Option<geo.Rect>, pub ready: Option<Ready> = .None, pub only: bool = false, pub common: Option<u32> = .None }
 
+/// [[Shading.share]] without a copy: `ramp` is to be number `at` of those that [[Shading.paint]] is given.
+pub fn Shading.share_at(mut s: Shading, ramp: Ramp, at: u32, fwd: geo.Mat) {
+    if !(s.geometry is .Axial { .. } | .Radial { .. }) { return }
+    s.use_only(ramp)
+    s.common = .Some(at)
+    s.ready = .Some(Ready { fwd: fwd, ramp: .None, bins: .None, box: geo.IRect {}, image: [], have: geo.IRect {} })
+}
+priv fn Shading.use_only(mut s: Shading, ramp: Ramp) {
+    if !ramp.is_smooth() { return }
+    s.space = .Gray
+    s.func = .Identity
+    s.only = true
+}
 /// Gives an axial or radial shading the colors of `ramp`, which [[Shading.make_ramp]] made for another with the same space,
 /// function and domain. When they are all it needs, it lets go of its space, which may hold a big table.
 pub fn Shading.share(mut s: Shading, ramp: Ramp, fwd: geo.Mat) {
     if !(s.geometry is .Axial { .. } | .Radial { .. }) { return }
-    if ramp.is_smooth() {
-        s.space = .Gray
-        s.func = .Identity
-        s.only = true
-    }
+    s.use_only(ramp)
     s.ready = .Some(Ready { fwd: fwd, ramp: .Some(ramp.clone()), bins: .None, box: geo.IRect {}, image: [], have: geo.IRect {} })
 }
 
@@ -124,12 +134,12 @@ pub fn Mesh.parameter_range(m: Mesh) -> (f64, f64) {
 /// Colors for every pixel center of `box`: `out` becomes 4 floats per pixel (r, g, b, a premultiplied, a = 0 where nothing is painted).
 /// `inv` maps device pixels to shading space and `fwd` is its inverse. Called at once by many workers on different bands.
 /// With a background, every pixel the geometry leaves out gets it. /BBox clips both, as everybody does.
-pub fn Shading.paint(s: Shading, inv: geo.Mat, fwd: geo.Mat, box: geo.IRect, mut out: Vec<f32>) {
+pub fn Shading.paint(s: Shading, inv: geo.Mat, fwd: geo.Mat, box: geo.IRect, mut out: Vec<f32>, ramps: [Option<Ramp>]) {
     if box.is_empty() { out.clear(); return }
     let w = box.w().to_u64()
     let h = box.h().to_u64()
     zeros(mut out, 4 * w * h)
-    if s.ready is .Some(r) {
+    if s.common is .Some(k) { s.paint_with(ramps[k.to_u64()], .None, inv, fwd, box, mut out) } else if s.ready is .Some(r) {
         if r.fwd == fwd { s.paint_ready(r, inv, box, mut out) } else {
             // Another matrix: only the colors are still good.
             s.paint_with(r.ramp, .None, inv, fwd, box, mut out)

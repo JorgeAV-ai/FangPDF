@@ -568,6 +568,27 @@ fn veiled(v: [u8], n: u64, w: u64, h: u64, a: [u8], aw: u64, ah: u64, seen: geo.
     out
 }
 
+/// [[unmatte]] in bytes: colors of `n` bytes, `w` to a row, with as many opacities.
+@overflow(wrap)
+fn unmatted(v: [u8], n: u64, w: u64, a: [u8], matte: [f64]) -> Vec<u8> needs { std.tasks.Tasks } {
+    // What the matte added at each opacity.
+    let less: Vec<i32> = []
+    for c in 0..3u64 { for k in 0..256u64 { less.push((std.f64.clamp(matte[if matte.len() < 3 { 0 } else { c }], 0.0, 1.0) * (255 - k).to_f64() + 0.5).to_i32()) } }
+    let g: u64 = if n == 3 { 1 } else { 0 }
+    let out: Vec<u8> = Vec.zeroed_u8(a.len() * 4)
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), w * 64) { part, mut dst =>
+        let from = part * w * 16
+        for j in 0..dst.len() / 4 {
+            let k = a[from + j].to_u64()
+            if k == 0 { continue }
+            let i = (from + j) * n
+            for c in 0..3u64 { dst[j * 4 + c] = std.num.clamp(v[i + g * c].to_i32() - less[c * 256 + k], 0, k.to_i32()).to_u8() }
+            dst[j * 4 + 3] = k.to_u8()
+        }
+    }
+    out
+}
+
 /// Texels of an image, or only those of its `part` (from x and y, to x and y), and where its corner texel sits. The matrix is
 /// worked out for each use.
 struct Raster { w: u64, h: u64, px: Vec<f32>, raw: Vec<u8> = [], tone: Vec<f32> = [], smooth: bool, ratio: f64, real: [f64; 2] = [0.0, 0.0], part: [u64; 4] = [0, 0, 0, 0] }
@@ -665,7 +686,7 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
                             if t > 0.0 { for c in 0..3u64 { let b = matte[c] * 255.0; p.rgb[i * 3 + c] = std.f64.clamp(b + (p.rgb[i * 3 + c].to_f64() - b) / t + 0.5, 0.0, 255.0).to_u8() } }
                         }
                     }
-                    if many && mixed.is_empty() && p.alpha.is_empty() && v.len() >= mw * mh { grid = (std.num.max(1, mw / kx), std.num.max(1, mh / ky)); veil = thinned(move v, 1, mw, mh, kx, ky) }
+                    if many && p.alpha.is_empty() && v.len() >= mw * mh { grid = (std.num.max(1, mw / kx), std.num.max(1, mh / ky)); veil = thinned(move v, 1, mw, mh, kx, ky) }
                     else { grid = reduce_plane(v, mw, mh, kx, ky, mut a) }
                 }
             }
@@ -674,7 +695,7 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
             let n: u64 = if p.gray { 1 } else { 3 }
             let v = thinned(std.mem.take(mut p.rgb), n, w, h, fx, fy)
             size = (std.num.max(1, w / fx), std.num.max(1, h / fy))
-            raw = veiled(v, n, size.0, size.1, veil, grid.0, grid.1, seen, mut some, mut size)
+            raw = if mixed.is_empty() { veiled(v, n, size.0, size.1, veil, grid.0, grid.1, seen, mut some, mut size) } else { unmatted(v, n, size.0, veil, mixed) }
         } else if ((fx == 1 && fy == 1) || (w / fx) * (h / fy) >= PACK_MIN) && a.is_empty() && p.alpha.is_empty() && p.rgb.len() >= w * h * (if p.gray { 1 } else { 3 }) {
             // As [[reduce]] would have them.
             let q = 1.0f32 / 255.0f32

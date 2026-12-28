@@ -311,14 +311,17 @@ fn Ctx.share_ramp(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, mut g: c
     let names = if plain || is_whole(mut d, cs, 0) { 0u64 } else { ref_key(res) }
     let key = ((space, func), ((t0.to_bits(), t1.to_bits()), names))
     if c.ramps.get_cloned(key) is .Some(seen) {
-        if seen is .Some(r) { g.share(r, fwd); return }
+        if seen is .Some(at) { if c.book.ramps[at.to_u64()] is .Some(r) { g.share_at(r, at, fwd) }; return }
     } else {
         if c.ramps.len() < RAMPS { c.ramps.insert(key, .None) }
         return
     }
     let made = g.make_ramp()
-    if made is .Some(r) { g.share(r, fwd) }
-    c.ramps.insert(key, move made)
+    if !(made is .Some(_)) { return }
+    let at = c.book.ramps.len().to_u32()
+    if made is .Some(r) { g.share_at(r, at, fwd) }
+    c.book.ramps.push(move made)
+    c.ramps.insert(key, .Some(at))
 }
 /// Is a color space the same in any resources? The names that others are made of are those of the resources.
 fn is_whole(mut d: cos.Doc, cs: cos.Obj, depth: u32) -> bool {
