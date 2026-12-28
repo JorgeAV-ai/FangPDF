@@ -18,6 +18,10 @@ priv const CHUNK_LEAST: u64 = 16u64 << 10
 priv const GROWS: u64 = 32
 /// From this growth on it is little more than one byte repeated: following it takes one worker less than guessing takes many.
 priv const RUNS: u64 = 400
+/// Small streams, and those that grow this much and come to less than so many bytes, are followed too: two workers, one that unpacks and one that
+/// takes what comes out, use a third of the cycles and of the memory of all of them guessing, and hardly longer.
+priv const EASY: u64 = 8
+priv const FOLLOWED: u64 = 512u64 << 20
 /// Bytes that are unpacked to know it: enough to get past the plain top of a photograph or of a scan.
 priv const SAMPLE: u64 = 4u64 << 20
 /// Most bytes in one piece (in cells, twice the memory), so that a small input that expands a lot cannot fill it.
@@ -464,13 +468,13 @@ priv fn run_stage<S: Stage + std.Portable + std.Storable + std.Shareable>(input:
     // What expands a lot goes in smaller chunks: workers then reuse memory that is still cached instead of filling a lot of it.
     if width > 1 && input.len() >= CHUNK_MIN * 4 {
         let g = growth(input, from)
-        runs = g >= RUNS
+        runs = g >= RUNS || (g >= EASY && input.len() < FOLLOWED / g)
         let most = PIECE_GOOD / g
         if g >= GROWS && chunk > most { chunk = if most < CHUNK_LEAST { CHUNK_LEAST } else { most } }
-    }
+    } else if cut.workers == 0 && cut.piece == 0 { runs = true }
     let chunks = if width < 2 || runs { 0u64 } else { input.len() / chunk }
     // Small pieces asked for: more of them, so that a slow one holds nobody up.
-    let slots = if chunks == 0 { 2u64 } else if cut.piece >= CHUNK_MIN && cut.piece < CHUNK_MAX { width * 4 } else { width + 4 }
+    let slots = if chunks == 0 { 3u64 } else if cut.piece >= CHUNK_MIN && cut.piece < CHUNK_MAX { width * 4 } else { width + 4 }
     let h = Hub<S> {
         free: [], waiting: [], done: [], total: [Stage.fresh(proto)], window: [], z: [flate_new(MAIN_BITS)],
         chunk, chunks, next: 1, front: 1, at: from, max, most: slots,
@@ -481,7 +485,7 @@ priv fn run_stage<S: Stage + std.Portable + std.Storable + std.Shareable>(input:
     let stop = std.sync.Atomic.new(false)
     advance(mut h, jobs)
     let _ = hub.try_send(move h)
-    std.tasks.parallel_for(if chunks == 0 { 1u64 } else if cut.workers > 0 { cut.workers } else { width }) { _ => par_worker(input, jobs, hub, stop, proto) }
+    std.tasks.parallel_for(if width < 2 { 1u64 } else if chunks == 0 { 2u64 } else if cut.workers > 0 { cut.workers } else { width }) { _ => par_worker(input, jobs, hub, stop, proto) }
     let last = (try hub.recv()).ok()
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move hub)

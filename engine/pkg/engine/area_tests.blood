@@ -256,3 +256,25 @@ test "only palettes that go little by little can be averaged by their indexes" {
     for i in 0..256u64 { for _ in 0..3u64 { ramp.push(i.to_u8()); jump.push((i * 77 % 256).to_u8()) } }
     assert is_ramp(ramp) && !is_ramp(jump)
 }
+
+test "averages kept in bytes are the others, rounded, however the rows are shared out" {
+    provide { std.tasks.PoolTasks } {
+        for (w, h, tw, th) in [(200u64, 300u64, 30u64, 41u64), (64, 50, 64, 50), (90, 700, 7, 100)] {
+            let .Some(g) = even_grid(w, h, tw, th) else { assert false; return }
+            let d: Vec<u8> = [((i * 7919) >> 3).to_u8() for i in 0..w * h * 3]
+            let to = [0.0f64, 1.0, 0.0, 1.0, 0.0, 1.0]
+            let want = area_means(Area.of(g, .Bytes, 3, to), g, d, w * 3, 0).flat()
+            for cut in [1u64, h / 3, h - 1] {
+                let a = Area.of(g, .Bytes, 3, to)
+                a.rough = true
+                let b: Area = codec.RowFold.fresh(a)
+                for y in 0..h { if y < cut { a.add(y, y + 1, d.view_of()[y * w * 3..(y + 1) * w * 3]) } else { b.add(y, y + 1, d.view_of()[y * w * 3..(y + 1) * w * 3]) } }
+                codec.RowFold.join(mut a, move b)
+                a.settle()
+                let got = Area.means(move a, g).bytes()
+                assert got.len() == want.len()
+                for i in 0..got.len() { assert got[i] == (want[i] * 255.0f32 + 0.5f32).to_u8() }
+            }
+        }
+    }
+}

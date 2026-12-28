@@ -331,3 +331,20 @@ test "a stream with a plain beginning is not taken for one that expands a lot" {
     let z = std.compress.deflate.deflate_zlib_level(d, 6)
     assert growth(z, 16) < GROWS
 }
+
+test "streams that are followed by two workers come out whole" {
+    provide { std.tasks.PoolTasks } {
+        // One small, and one that grows some thirty times and is not small.
+        for (many, noise) in [(700u64, 40u64), (9000, 300)] {
+            let r = Lcg { s: 5 }
+            let d: Vec<u8> = []
+            for y in 0..many { for x in 0..2100u64 { d.push(if x < noise { (roll(mut r) & 255).to_u8() } else { (x / 300 + y / 90).to_u8() }) } }
+            let z = std.compress.deflate.deflate_zlib_level(d, 1)
+            let (k, rows, ok) = inflate_rows(z, RowPlan { colors: 3, columns: 700, rows: many }, Keep { all: [] })
+            assert ok && rows == many && k.sound && k.all == d
+            // Of the last row there may be a part, and zeros.
+            let (some, _, _) = inflate_rows(z.view_of()[..z.len() / 2], RowPlan { colors: 3, columns: 700, rows: many }, Keep { all: [] })
+            assert some.sound && some.all.len() > 4200 && some.all.view_of()[..some.all.len() - 2100] == d.view_of()[..some.all.len() - 2100]
+        }
+    }
+}
