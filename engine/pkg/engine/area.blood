@@ -945,7 +945,8 @@ fn area_plane(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Dec
     if q.codec is .Fax(p) && keep.id == 0 { if area_fax(mut d, res, o, q.data, p, g, kind) is .Some(v) { return .Some(move v) } }
     // Wavelets leave detail out well: one sample per pixel is enough, as each is already an average. Blocks of cosines need more.
     let spare = if q.codec is .Jpx { std.f64.max(1.0, std.f64.min(w.to_f64() / std.f64.max(1.0, dw), h.to_f64() / std.f64.max(1.0, dh))).to_u64() } else { std.num.min(block(w, dw), block(h, dh)) }
-    if q.codec is .Dct { transform } && keep.id == 0 && kind != 2 { if area_flow(mut d, res, o, q.data, transform, at, kind, spare) is .Some(v) { return .Some(move v) } }
+    // Not even for one that may come again: all of its samples would be in memory until the end of the page.
+    if q.codec is .Dct { transform } && kind != 2 { if area_flow(mut d, res, o, q.data, transform, at, kind, spare) is .Some(v) { return .Some(move v) } }
     let .Some(s) = samples(mut d, if kind == 1 { .Null } else { res }, o, move q, kind == 2, spare) else { return .None }
     // They are there afterwards, or their colors are, without a copy: only those that /Decode changed would be changed again.
     let dv = image_key(mut d, o, "Decode", "D")

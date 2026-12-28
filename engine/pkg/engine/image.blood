@@ -541,19 +541,23 @@ fn texel_at(v: f64, n: u64) -> u64 { std.f64.clamp(v * n.to_f64(), 0.0, n.to_f64
 /// [[combine]] in bytes: colors of `n` bytes under an opacity grid, premultiplied and with their opacity. Only those of `part`,
 /// which comes out as what there is, for what `seen` asks for. Grays have their number once, before the opacity.
 @overflow(wrap)
-fn veiled(v: [u8], n: u64, w: u64, h: u64, a: [u8], aw: u64, ah: u64, seen: geo.Rect, mut part: [u64; 4], mut size: (u64, u64)) -> Vec<u8> needs { std.tasks.Tasks } {
+fn veiled(v: [u8], n: u64, w: u64, h: u64, a: [u8], aw: u64, ah: u64, seen: geo.Rect, mut part: [u64; 4], mut size: (u64, u64)) -> Vec<u8> needs { std.tasks.Tasks } { veiled_part(v, n, w, h, [0, 0, w], a, aw, ah, 0, seen, mut part, mut size) }
+/// The same when there are only some colors, from column `have[0]` and row `have[1]` on, `have[2]` to a row, and opacities from row
+/// `down` on: enough for `seen`.
+@overflow(wrap)
+fn veiled_part(v: [u8], n: u64, w: u64, h: u64, have: [u64; 3], a: [u8], aw: u64, ah: u64, down: u64, seen: geo.Rect, mut part: [u64; 4], mut size: (u64, u64)) -> Vec<u8> needs { std.tasks.Tasks } {
     let tw = std.num.max(w, aw)
     let th = std.num.max(h, ah)
     part = part_seen(seen, tw, th)
     let (x0, y0, x1, y1) = (part[0], part[1], part[2], part[3])
-    let xs: Vec<u32> = [((x * 2 + 1) * w / (tw * 2) * n).to_u32() for x in x0..x1]
+    let xs: Vec<u32> = [(((x * 2 + 1) * w / (tw * 2) - have[0]) * n).to_u32() for x in x0..x1]
     let us: Vec<u32> = [((x * 2 + 1) * aw / (tw * 2)).to_u32() for x in x0..x1]
     let out: Vec<u8> = Vec.filled((x1 - x0) * (y1 - y0) * (if n == 1 { 2 } else { 4 }), 0u8)
     let g: u64 = if n == 3 { 1 } else { 0 }
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), (x1 - x0) * (if n == 1 { 2 } else { 4 })) { line, mut row =>
         let y = y0 + line
-        let r = (y * 2 + 1) * h / (th * 2) * w * n
-        let q = (y * 2 + 1) * ah / (th * 2) * aw
+        let r = ((y * 2 + 1) * h / (th * 2) - have[1]) * have[2] * n
+        let q = ((y * 2 + 1) * ah / (th * 2) - down) * aw
         for x in 0..x1 - x0 {
             let k = a[q + us[x].to_u64()].to_u32()
             if k == 0 { continue }
@@ -590,6 +594,74 @@ fn unmatted(v: [u8], n: u64, w: u64, a: [u8], matte: [f64]) -> Vec<u8> needs { s
     out
 }
 
+/// Columns `x0..x1` of rows `y0..y1` of an image, `n` bytes a sample.
+struct Crop { x0: u64, x1: u64, y0: u64, y1: u64, n: u64, data: Vec<u8> = [] }
+impl dct.Rows for Crop {
+    fn fresh(proto: Self) -> Self { Crop { x0: proto.x0, x1: proto.x1, y0: proto.y0, y1: proto.y1, n: proto.n } }
+    fn rows(mut s: Self, y: u64, line: u64, data: [u8]) {
+        for i in 0..data.len() / line { if y + i >= s.y0 && y + i < s.y1 { s.data.push_bytes(data[i * line + s.x0 * s.n..i * line + s.x1 * s.n]) } }
+    }
+    fn join(mut s: Self, move next: Self) {
+        if next.data.is_empty() { return }
+        if s.data.is_empty() { s.data.reserve((s.y1 - s.y0) * (s.x1 - s.x0) * s.n) }
+        s.data.push_bytes(next.data)
+    }
+}
+/// A big photograph under a mask of one bit of which only a part is seen, as [[load_raster]] would have it: its other rows and
+/// columns are let go of as they are decoded. None for everything else.
+fn part_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, dw: f64, dh: f64, seen: geo.Rect) -> Option<Raster> needs { std.tasks.Tasks } {
+    let .Dct { transform } = src.codec else { return .None }
+    let mask = d.get(o, "Mask")
+    if !(mask is .Stream(_)) || !(d.get(o, "SMask") is .Null) || !(image_key(mut d, o, "Decode", "D") is .Null) { return .None }
+    let im = d.get(mask, "ImageMask")
+    if !(im is .Bool(true)) { return .None }
+    let w = std.num.max(0, image_int(mut d, o, "Width", "W", 0)).to_u64()
+    let h = std.num.max(0, image_int(mut d, o, "Height", "H", 0)).to_u64()
+    if w == 0 || h == 0 || w > MAX_PIXELS / h || w * h < PART_MIN { return .None }
+    let head = try dct.probe(src.data)
+    let .Ok(info) = head else { return .None }
+    if info.progressive || info.w != w || info.h != h || (info.comps != 1 && info.comps != 3) || image_int(mut d, o, "BitsPerComponent", "BPC", 8) != 8 { return .None }
+    let cs = image_key(mut d, o, "ColorSpace", "CS")
+    let .Some(space) = load_space(mut d, res, cs, 0) else { return .None }
+    if !(space is .Gray && info.comps == 1) && !(space is .Rgb && info.comps == 3) { return .None }
+    let (sx, sy) = blocks(w, h, dw, dh)
+    let spare = std.num.min(sx, sy)
+    let shrunk: u64 = if spare < 2 { 1 } else if spare < 4 { 2 } else if spare < 8 { 4 } else { 8 }
+    let .Some(f) = dct.Flow.open(src.data, MAX_PIXELS, shrunk) else { return .None }
+    if blocks(f.w, f.h, dw, dh) != (1, 1) { return .None }
+    let mw = std.num.max(0, int_of(mut d, mask, "Width", 0)).to_u64()
+    let mh = std.num.max(0, int_of(mut d, mask, "Height", 0)).to_u64()
+    if mw == 0 || mh == 0 || mw > MAX_PIXELS / mh { return .None }
+    let (kx, ky) = blocks(mw, mh, dw, dh)
+    if kx * ky == 1 || mw / kx == 0 || mh / ky == 0 || mh % ky != 0 { return .None }
+    let (aw, ah) = (mw / kx, mh / ky)
+    let (tw, th) = (std.num.max(f.w, aw), std.num.max(f.h, ah))
+    let part = part_seen(seen, tw, th)
+    if part == [0, 0, tw, th] { return .None }
+    // The mask first, so that nothing of what it takes to unpack it is there with the colors.
+    let ms = read(mut d, mask, MAX_STREAM)
+    if !(ms.codec is .None) { return .None }
+    let dv = image_key(mut d, mask, "Decode", "D")
+    let decode = d.nums(dv)
+    let flip = decode.len() >= 2 && decode[0] > decode[1]
+    let row = (mw + 7) / 8
+    if ms.data.len() < row * mh { ms.data.resize_u8(row * mh, if flip { 0 } else { 255 }) }
+    let (a0, a1) = ((part[1] * 2 + 1) * ah / (th * 2), (part[3] * 2 - 1) * ah / (th * 2) + 1)
+    let veil = thinned_bits(ms.data.view_of()[a0 * ky * row..a1 * ky * row], mw, (a1 - a0) * ky, kx, ky, if flip { 0 } else { 255 }, if flip { 255 } else { 0 })
+    ms.data = []
+    let c = Crop { x0: (part[0] * 2 + 1) * f.w / (tw * 2), x1: (part[2] * 2 - 1) * f.w / (tw * 2) + 1, y0: (part[1] * 2 + 1) * f.h / (th * 2), y1: (part[3] * 2 - 1) * f.h / (th * 2) + 1, n: info.comps }
+    let have = [c.x0, c.y0, c.x1 - c.x0]
+    let want = have[2] * (c.y1 - c.y0) * c.n
+    let got = f.run(transform, move c)
+    got.data.resize_u8(want, 0)
+    let size: (u64, u64) = (0, 0)
+    let raw = veiled_part(got.data, info.comps, f.w, f.h, have, veil, aw, ah, a0, seen, mut part, mut size)
+    let iv = image_key(mut d, o, "Interpolate", "I")
+    let ratio = std.f64.max(size.0.to_f64() / std.f64.max(1.0, dw), size.1.to_f64() / std.f64.max(1.0, dh))
+    let real = [size.0.to_f64() * real_size(w, shrunk, f.w) / f.w.to_f64(), size.1.to_f64() * real_size(h, shrunk, f.h) / f.h.to_f64()]
+    .Some(Raster { w: size.0, h: size.1, px: [], raw: move raw, smooth: iv is .Bool(true), ratio: ratio, real: real, part: part })
+}
+
 /// Texels of an image, or only those of its `part` (from x and y, to x and y), and where its corner texel sits. The matrix is
 /// worked out for each use.
 struct Raster { w: u64, h: u64, px: Vec<f32>, raw: Vec<u8> = [], tone: Vec<f32> = [], smooth: bool, ratio: f64, real: [f64; 2] = [0.0, 0.0], part: [u64; 4] = [0, 0, 0, 0] }
@@ -600,6 +672,12 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
     let stencil = sv is .Bool(true)
     let (sx, sy) = blocks(std.num.max(0i64, image_int(mut d, o, "Width", "W", 0)).to_u64(), std.num.max(0i64, image_int(mut d, o, "Height", "H", 0)).to_u64(), dw, dh)
     let spare = std.num.min(sx, sy)
+    if !stencil && kept.s is .None {
+        let all = match move src { .Some(x) => move x, .None => image_data(mut d, o) }
+        let some = part_raster(mut d, res, o, all, dw, dh, seen)
+        if some is .Some(_) { return move some }
+        src = .Some(move all)
+    }
     let .Some(s) = kept.take_or(mut d, res, o, move src, stencil, spare) else { return .None }
     let w = s.w
     let h = s.h

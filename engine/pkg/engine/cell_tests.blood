@@ -103,3 +103,22 @@ test "look-ups with matrices beyond reason read nothing outside" {
         }
     }
 }
+
+test "cells in half precision look like those in floats" {
+    let v = noise(34, 34)
+    let half = halved(v)
+    let back = widened(half)
+    assert back.len() == v.len()
+    for i in 0..v.len() { assert near(back[i], v[i], 5.0e-4) }
+    let a = Texture { w: 33, h: 33, px: v.clone(), inv: geo.Mat.identity(), wrap: true }
+    let b = Texture { w: 33, h: 33, px: [], thin: move half, inv: geo.Mat.identity(), wrap: true }
+    let mask = rast.Mask.new()
+    solid_mask(geo.IRect { x0: 5, y0: 3, x1: 40, y1: 30 }, mut mask)
+    for m in [geo.Mat { a: 0.7, b: 0.2, c: -0.2, d: 0.7, e: 3.3, f: 1.7 }, geo.Mat { a: 5.0, d: -3.0, e: 0.5, f: 9.0 }] {
+        let p: Vec<f32> = []
+        let q: Vec<f32> = []
+        sample_cell(a, m, [1.0, 0.5, 0.25], mask, mut p)
+        sample_cell(b, m, [1.0, 0.5, 0.25], mask, mut q)
+        for i in 0..35 * 27 * 4u64 { assert near(p[i], q[i], 5.0e-4) }
+    }
+}

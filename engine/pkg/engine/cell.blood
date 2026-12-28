@@ -109,6 +109,41 @@ fn wrapped(v: f64, n: f64) -> f64 { let r = v - n * std.f64.floor(v / n); if r >
 /// Room for `n` floats, whatever they are: rows are written only where something is covered.
 fn grow(mut v: Vec<f32>, n: u64) { if v.len() < n { v.reserve(n - v.len()); while v.len() < n { v.push(0.0f32) } } }
 
+/// Texels in half precision: half the room, and eleven bits are more than what comes out has.
+@overflow(wrap)
+fn halved(v: [f32]) -> Vec<f16> {
+    let none: f16 = 0.0
+    let out: Vec<f16> = Vec.filled(v.len(), none)
+    let to = out.view_of_mut()
+    let i: u64 = 0
+    while i + 8 <= v.len() { std.simd.f16x8.store_slice(std.simd.f32x8.to_f16(std.simd.f32x8.load_slice(v, i)), mut to, i); i += 8 }
+    while i < v.len() { to[i] = v[i].to_f16(); i += 1 }
+    out
+}
+@overflow(wrap)
+fn widened(v: [f16]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(v.len(), 0.0f32)
+    let to = out.view_of_mut()
+    let i: u64 = 0
+    while i + 8 <= v.len() { std.simd.f32x8.store_slice(std.simd.f16x8.to_f32(std.simd.f16x8.load_slice(v, i)), mut to, i); i += 8 }
+    while i < v.len() { to[i] = v[i].to_f32(); i += 1 }
+    out
+}
+/// [[look_up]] for these.
+@inline(always) @overflow(wrap)
+fn look_half(px: [f16], wide: u64, a: i64, b: i64) -> simd<f32, 4> {
+    let at = ((b >> FRACTION).to_u64() * wide + (a >> FRACTION).to_u64()) * 4
+    let p = std.simd.f16x4.to_f32(std.simd.f16x4.load_slice(px, at))
+    let q = std.simd.f16x4.to_f32(std.simd.f16x4.load_slice(px, at + 4))
+    let s = std.simd.f16x4.to_f32(std.simd.f16x4.load_slice(px, at + wide * 4))
+    let z = std.simd.f16x4.to_f32(std.simd.f16x4.load_slice(px, at + wide * 4 + 4))
+    let ku = std.simd.f32x4.splat((a & FRACTION_MASK).to_f32() * FRACTION_STEP)
+    let kv = std.simd.f32x4.splat((b & FRACTION_MASK).to_f32() * FRACTION_STEP)
+    let top = std.simd.f32x4.fma(q - p, ku, p)
+    let low = std.simd.f32x4.fma(z - s, ku, s)
+    std.simd.f32x4.fma(low - top, kv, top)
+}
+
 /// One linear look-up per pixel in a softened texture, only where `m` covers something.
 @overflow(wrap)
 fn sample_cell(t: Texture, inv_: geo.Mat, tint: [f32; 3], m: rast.Mask, mut out: Vec<f32>) {
@@ -118,7 +153,9 @@ fn sample_cell(t: Texture, inv_: geo.Mat, tint: [f32; 3], m: rast.Mask, mut out:
     let w = t.w.to_f64()
     let h = t.h.to_f64()
     let wide = t.w.to_u64() + 1
-    if t.px.len() < wide * (t.h.to_u64() + 1) * 4 { return }
+    let half = !t.thin.is_empty()
+    if (if half { t.thin.len() } else { t.px.len() }) < wide * (t.h.to_u64() + 1) * 4 { return }
+    let thin = t.thin.view_of()
     let (du, dv) = (fixed(wrapped(inv_.a, w)), fixed(wrapped(inv_.b, h)))
     let color = std.simd.f32x4.from_array([tint[0], tint[1], tint[2], 1.0])
     let (ew, eh) = (t.w.to_i64() << FRACTION, t.h.to_i64() << FRACTION)
@@ -131,7 +168,7 @@ fn sample_cell(t: Texture, inv_: geo.Mat, tint: [f32; 3], m: rast.Mask, mut out:
         let b = std.num.min(fixed(wrapped(v, h)), eh - 1)
         for i in 0..n {
             if cov[i] != 0 {
-                std.simd.f32x4.store_slice(look_up(px, wide, a, b) * color, mut out, (r + i) * 4)
+                std.simd.f32x4.store_slice((if half { look_half(thin, wide, a, b) } else { look_up(px, wide, a, b) }) * color, mut out, (r + i) * 4)
             }
             // Both steps are less than the texture is long.
             a += du
@@ -214,6 +251,8 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
     let sides = (tw.to_u64() << 32) | th.to_u64()
     let own = (name, sides, if g.colored { 0u64 } else { stir([g.ink.rgb[0].to_f64(), g.ink.rgb[1].to_f64(), g.ink.rgb[2].to_f64()]) | 1 })
     let at = if id == 0 { NONE } else { c.cells.get_cloned((name, sides, 0)) ?? c.cells.get_cloned(own) ?? NONE }
+    // What has just been drawn is at hand to be softened.
+    let fresh: Vec<f32> = []
     if at == NONE {
         let grain = c.grain * std.f64.max(dw / tw.to_f64(), dh / th.to_f64())
         // In white first: when nothing but the color of the ink is in it, that is all any ink needs.
@@ -222,8 +261,9 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
         if !shared { let (again, _) = c.draw_cell(mut d, g, g.ink, to, tw, th, grain); px = again.clone(); if id == 0 { tint = [1.0, 1.0, 1.0] } }
         if dust { px = mean(px) }
         c.cell_px += px.len() / 4
-        c.book.sources.push(.Texture(Texture { w: if dust { 1 } else { tw }, h: if dust { 1 } else { th }, px: move px, inv: geo.Mat.identity(), wrap: true }))
+        c.book.sources.push(.Texture(Texture { w: if dust { 1 } else { tw }, h: if dust { 1 } else { th }, thin: if dust { [] } else { halved(px) }, px: if dust { px.clone() } else { [] }, inv: geo.Mat.identity(), wrap: true }))
         at = (c.book.sources.len() - 1).to_u32()
+        fresh = move px
         if id != 0 {
             let key = if shared { (name, sides, 0u64) } else { own }
             c.cells.insert(key, at)
@@ -253,20 +293,26 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
     let k = c.softened.get_cloned(soft) ?? NONE
     if k == NONE {
         // Let go of, and now wanted for pixels of another size: again from the start.
-        if c.book.sources[at.to_u64()] is .Texture(t) && t.px.is_empty() {
+        if c.book.sources[at.to_u64()] is .Texture(t) && t.px.is_empty() && t.thin.is_empty() {
             let _ = c.cells.remove(if c.cells.contains((name, sides, 0)) { (name, sides, 0u64) } else { own })
             c.repeat(mut d, it, g, inv, dw, dh)
             return
         }
         if c.cell_px > CELL_POOL * 2 {
+            // The sampler wants floats.
+            if c.book.sources[at.to_u64()] is .Texture(t) && t.px.is_empty() {
+                let all = if fresh.is_empty() { widened(t.thin) } else { move fresh }
+                c.book.sources[at.to_u64()] = .Texture(Texture { w: tw, h: th, px: move all, inv: geo.Mat.identity(), wrap: true })
+            }
             c.book.sources.push(.Tile(TileUse { texture: at, inv: texels, taps: 4, tint: tint }))
             c.push(Item { source: (c.book.sources.len() - 1).to_u32(), ..it })
             return
         }
+        if fresh.is_empty() { if c.book.sources[at.to_u64()] is .Texture(t) { fresh = if t.px.is_empty() { widened(t.thin) } else { t.px.clone() } } }
         let px: Vec<f32> = []
-        if c.book.sources[at.to_u64()] is .Texture(t) { px = soften(t.px, tw.to_u64(), th.to_u64(), ex, ey, p, exact) }
+        if !fresh.is_empty() { px = soften(fresh, tw.to_u64(), th.to_u64(), ex, ey, p, exact) }
         c.cell_px += px.len() / 4
-        c.book.sources.push(.Texture(Texture { w: tw, h: th, px: move px, inv: geo.Mat.identity(), wrap: true }))
+        c.book.sources.push(.Texture(Texture { w: tw, h: th, px: [], thin: halved(px), inv: geo.Mat.identity(), wrap: true }))
         k = (c.book.sources.len() - 1).to_u32()
         c.softened.insert(soft, k)
         c.forget_drawn()
