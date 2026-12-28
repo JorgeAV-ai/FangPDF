@@ -278,3 +278,21 @@ test "averages kept in bytes are the others, rounded, however the rows are share
         }
     }
 }
+
+test "averages that go through a space a row at a time are those of all of them" {
+    provide { std.tasks.PoolTasks } {
+        let (w, h) = (90u64, 70u64)
+        let d: Vec<u8> = [((i * 89 + i / 11) % 256).to_u8() for i in 0..w * h * 4]
+        let to: [f64; 8] = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]
+        let .Some(g) = even_grid(w, h, 9, 7) else { assert false; return }
+        for rough in [false, true] {
+            let a = Area.of(g, .Bytes, 4, to)
+            a.rough = rough
+            a.after = .Some(.Cmyk)
+            let got = area_means(move a, g, d, w * 4, 0).bytes()
+            let want = profiled(.Cmyk, area_means(Area.of(g, .Bytes, 4, to), g, d, w * 4, 0).flat(), 4)
+            assert got.len() == 9 * 7 * 3 && want.len() == got.len()
+            for i in 0..got.len() { assert std.f32.abs(got[i].to_f32() - want[i] * 255.0f32) < 3.0 }
+        }
+    }
+}

@@ -632,10 +632,10 @@ test "the same shading at several places keeps its colors" {
 
 test "a big font of this machine brings only the letters asked for, and they are the same" {
     provide { std.sys.Host } {
-        let s = font.SystemFont { path: "/System/Library/Fonts/STHeiti Medium.ttc", name: "STHeitiTC-Medium" }
+        for s in [font.SystemFont { path: "/System/Library/Fonts/STHeiti Medium.ttc", name: "STHeitiTC-Medium" }, font.SystemFont { path: "/System/Library/Fonts/Hiragino Sans GB.ttc", name: "HiraginoSansGB-W3" }] {
         let far = far_face(s)
-        if far is .None { return }
-        let .Some(b) = file_member(s) else { return }
+        if far is .None { continue }
+        let .Some(b) = file_member(s) else { continue }
         let whole = font.Face.parse(move b)?
         for u in [0x41u32, 0xE9, 0x4F60, 0x9F98, 0x3001] {
             let .Some(g) = whole.gid_by_unicode(u) else { continue }
@@ -645,6 +645,7 @@ test "a big font of this machine brings only the letters asked for, and they are
             whole.outline(g, mut p)
             if far is .Some(f) { f.outline(g, mut q) }
             assert !p.ops.is_empty() && p.ops == q.ops && p.pts == q.pts
+        }
         }
     }
 }
@@ -975,5 +976,25 @@ test "shapes keep their lines and box wherever these are kept" {
         assert b.box_of(k) == geo.IRect { x0: x, y0: 1, x1: x + 4, y1: 8 }
         assert b.cast(k, mut out) == (i % 3 != 0)
         if i % 3 != 0 { assert out.box == b.box_of(k) && out.lines.len() == 12 } else { assert b.edges[b.own(k)].lines.len() == 12 }
+    }
+}
+
+test "an image of one byte a sample with holes looks like the same one in RGB" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let one = ""
+        let three = ""
+        for i in 0..144u64 { let k = i * 37 % 90 + 10; one = "$one$k"; three = "$three$k$k$k" }
+        let head = "<</Type/XObject/Subtype/Image/Width 12/Height 12/BitsPerComponent 8/Filter/ASCIIHexDecode"
+        let a = "10 0 obj$head/ColorSpace/DeviceGray/Mask[60 90]/Length ${one.len() + 1}>>stream\n$one>\nendstream endobj\n"
+        let b = "10 0 obj$head/ColorSpace/DeviceRGB/Mask[60 90 60 90 60 90]/Length ${three.len() + 1}>>stream\n$three>\nendstream endobj\n"
+        let blue: u64 = 0
+        for m in ["90 0 0 90 5 5", "60 30 -30 60 35 5", "12 0 0 12 40 40"] {
+            let c = "0 .4 1 rg 0 0 100 100 re f q $m cm /X Do Q"
+            let v = shot("", "/XObject<</X 10 0 R>>", c, a)
+            let w = shot("", "/XObject<</X 10 0 R>>", c, b)
+            assert v.len() == 30_000 && v == w
+            for y in 40..52u64 { for x in 40..52u64 { if at(v, x, y) == [0u8, 102, 255] { blue += 1 } } }
+        }
+        assert blue > 0 && blue < 432
     }
 }

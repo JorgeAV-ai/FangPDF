@@ -615,7 +615,16 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
         let mk = d.get(o, "Mask")
         if !(s.space is .Some(.Gray)) || sm is .Stream(_) || mk is .Stream(_) || mk is .Arr(_) { bits = false }
     }
-    if bits {
+    // One byte a sample, whatever it stands for: a table says it, even if some are holes (ISO 32000-1, 8.9.6.4).
+    let table = !stencil && fx * fy == 1 && s.bpc == 8 && s.comps == 1 && s.alpha.is_empty() && s.space is .Some(_)
+    if table { if d.get(o, "SMask") is .Stream(_) || d.get(o, "Mask") is .Stream(_) { table = false } }
+    if table {
+        let each = Samples { w: 256, h: 1, comps: 1, bpc: 8, data: [i.to_u8() for i in 0..256u64], space: s.space.clone(), alpha: [], rw: 256.0, rh: 1.0 }
+        let _ = reduce(to_pixels(mut d, o, move each), 1, 1, mut tone)
+        size = (w, h)
+        raw = std.mem.take(mut s.data)
+        raw.resize_u8(w * h, 0)
+    } else if bits {
         let dv = image_key(mut d, o, "Decode", "D")
         let decode = d.nums(dv)
         let flip = decode.len() >= 2 && decode[0] > decode[1]

@@ -242,14 +242,29 @@ fn file_face(s: font.SystemFont) -> Option<font.Face> needs { std.sys.Fs } {
 
 /// Outlines from which they are left in the file: a font of tens of thousands of letters lends a few to a page.
 const FAR_MIN: u64 = 4 << 20
+/// Where the outlines of the font of a directory are in its file, and how many bytes they take.
+fn outlines_of(fd: std.os.Fd, dir: [u8]) -> (u64, u64) needs { std.sys.Fs } {
+    let glyf = font.table_in(dir, 0x676C7966)
+    if glyf.1 > 0 { return glyf }
+    let cff = font.table_in(dir, 0x43464620)
+    if cff.1 < FAR_MIN { return (0, 0) }
+    let at = cff.0 + font.outlines_index(file_part(fd, cff.0, 4096))
+    if at == cff.0 { return (0, 0) }
+    let (last, n) = font.index_last(file_part(fd, at, 3))
+    if n == 0 { return (0, 0) }
+    let all = font.number_in(file_part(fd, at + last, n))
+    let first = at + last + n
+    if all == 0 || first + all - 1 > cff.0 + cff.1 { return (0, 0) }
+    (first, all - 1)
+}
 /// One font of a collection with room for its outlines and nothing in it: [[fetch]] brings them. The room takes no memory
-/// until then. None when there are few, or they are not TrueType ones.
+/// until then. None when there are few, or they are kept in another way.
 fn far_face(s: font.SystemFont) -> Option<font.Face> needs { std.sys.Fs } {
     let r = try std.sys.Fs.open(s.path, .Read)
     let .Ok(fd) = move r else { return .None }
     let out: Option<font.Face> = .None
     let dir = member_dir(fd, s.name)
-    let (from, long) = font.outlines_in(dir)
+    let (from, long) = outlines_of(fd, dir)
     if long >= FAR_MIN && long < 0x1000_0000 {
         let (all, parts) = font.lone_font(dir)
         let size = all.len()
@@ -259,11 +274,15 @@ fn far_face(s: font.SystemFont) -> Option<font.Face> needs { std.sys.Fs } {
         let at = all.len()
         let good = true
         for p in parts {
-            if p.0 != from {
-                let v = file_part(fd, p.0, p.1)
-                if v.len() != p.1 { good = false; break }
-                let _ = std.slice.copy_bytes(mut b.slice_mut(at, at + p.1), v)
+            // All of it, or what is before and after the outlines.
+            let mine = from >= p.0 && from + long <= p.0 + p.1
+            for (a, e) in if mine { [(0u64, from - p.0), (from + long - p.0, p.1)] } else { [(0u64, p.1), (0u64, 0u64)] } {
+                if e <= a { continue }
+                let v = file_part(fd, p.0 + a, e - a)
+                if v.len() != e - a { good = false; break }
+                let _ = std.slice.copy_bytes(mut b.slice_mut(at + a, at + e), v)
             }
+            if !good { break }
             at += p.1
         }
         if good {

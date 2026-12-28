@@ -358,9 +358,9 @@ pub fn names_place(dir: [u8]) -> (u64, u64) {
     for i in 0..rd16(dir, 4).to_u64() { let e = 12 + i * 16; if rd32(dir, e) == 0x6E616D65 { return (rd32(dir, e + 8).to_u64(), rd32(dir, e + 12).to_u64()) } }
     (0, 0)
 }
-/// Where a font directory says that its TrueType outlines are in the file, and their length. (0, 0) without them.
-pub fn outlines_in(dir: [u8]) -> (u64, u64) {
-    for i in 0..rd16(dir, 4).to_u64() { let e = 12 + i * 16; if rd32(dir, e) == 0x676C7966 { return (rd32(dir, e + 8).to_u64(), rd32(dir, e + 12).to_u64()) } }
+/// Where a font directory says that table `tag` is in the file, and its length. (0, 0) without it.
+pub fn table_in(dir: [u8], tag: u32) -> (u64, u64) {
+    for i in 0..rd16(dir, 4).to_u64() { let e = 12 + i * 16; if rd32(dir, e) == tag { return (rd32(dir, e + 8).to_u64(), rd32(dir, e + 12).to_u64()) } }
     (0, 0)
 }
 /// Is this `name` table the one of the font that [[Face.parse_named]] would choose for `want`?
