@@ -3,6 +3,9 @@ namespace rast
 
 /// Paths with fewer edges are cheaper to scan whole.
 const BIN_MIN: u64 = 192
+/// Shapes no taller than this many pixels are in every band that meets them, or nearly: they are not sorted unless they have a lot of edges.
+const LOW: i32 = 24
+const LOW_MOST: u64 = 2048
 /// Rows are solved in groups of 16, aligned to the device grid so that banding cannot change a pixel.
 const TILE: i32 = 16
 

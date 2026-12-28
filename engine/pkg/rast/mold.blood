@@ -14,7 +14,7 @@ pub fn Mold.of(p: geo.Path, m: geo.Mat, tol: f64) -> Option<Mold> {
         if !(b.x1 - b.x0 < 1.0e4) || !(b.y1 - b.y0 < 1.0e4) || !unseen(0.0, 0.0, (b.x1 - b.x0).to_f32(), (b.y1 - b.y0).to_f32()) { return .None }
         return .Some(Mold { edges: move e, x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 })
     }
-    if n < 8 || n >= BIN_MIN * 4 || !e.bins.is_empty() || !e.heaps.is_empty() { return .None }
+    if n < 8 || !e.bins.is_empty() || !e.heaps.is_empty() { return .None }
     let q = Mold { edges: Edges.new(), x0: e.lines[0], y0: e.lines[1], x1: e.lines[0], y1: e.lines[1] }
     let i: u64 = 0
     while i + 1 < n {
@@ -83,6 +83,28 @@ test "a letter moved into place is the one flattened there" {
         for i in 0..a.lines.len() { assert std.f32.abs(a.lines[i] - b.lines[i]) < 3.0e-5 }
         assert q.at(199.0, 20.0, view) is .None
     }
+}
+
+test "a small letter with hundreds of edges is shared, and a big one is not" {
+    let p = geo.Path.new()
+    for i in 0..300u64 {
+        let t = i.to_f64() * 0.0209
+        let r = if i % 2 == 0 { 0.5 } else { 0.42 }
+        let (x, y) = (0.5 + r * std.f64.cos(t), 0.5 + r * std.f64.sin(t))
+        if i == 0 { p.move_to(x, y) } else { p.line_to(x, y) }
+    }
+    p.close()
+    let view = geo.IRect { x0: 0, y0: 0, x1: 400, y1: 400 }
+    let m = geo.Mat { a: 9.0, b: 0.0, c: 0.0, d: -9.0, e: 57.3, f: 101.7 }
+    let .Some(q) = Mold.of(p, m, 0.02) else { assert false; return }
+    let .Some(box) = q.at(m.e, m.f, view) else { assert false; return }
+    let a = Edges.new()
+    q.fill_in(box, m.e.to_f32(), m.f.to_f32(), mut a)
+    let b = flatten_in(p, m, 0.02, view)
+    assert a.lines.len() == b.lines.len() && a.lines.len() >= BIN_MIN * 4 && a.box == b.box && b.bins.is_empty()
+    for i in 0..a.lines.len() { assert std.f32.abs(a.lines[i] - b.lines[i]) < 0.0001 }
+    let large = geo.Mat { a: 200.0, d: -200.0, e: 57.3, f: 301.7, ..m }
+    assert Mold.of(p, large, 0.02) is .None && !flatten_in(p, large, 0.02, view).bins.is_empty()
 }
 
 test "letters too small to be seen have no edges, and those far away are not taken for them" {

@@ -135,6 +135,7 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
     let base = c.book.molds.len().to_u32()
     // A page with letters like these does not have thousands: they are the dots of a picture.
     let crowd = todo.len() >= EARLY / 2
+    let lent = false
     let most = if crowd { CROWD_STEP } else { EARLY }
     let from: u64 = 0
     while from < todo.len() {
@@ -152,11 +153,8 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
             if q.twin != NONE { return Flat { edges: rast.Edges { lines: [], box: geo.IRect {} }, alpha: 1.0 } }
             if q.mold != NONE { if molds[q.mold.to_u64()] is .Some(k) { if k.at(q.m.e, q.m.f, q.view) is .Some(box) {
                 if box.is_empty() { return Flat { edges: rast.Edges { lines: [], box: box }, alpha: 1.0 } }
-                // Each has its own lines, unless there are so many that they take more room than the page.
-                if crowd { return Flat { edges: rast.Edges { lines: [], box: box }, alpha: 1.0, letter: true } }
-                let own = rast.Edges { lines: Vec.with_capacity(k.size()), box: box }
-                k.fill_in(box, q.m.e.to_f32(), q.m.f.to_f32(), mut own)
-                return Flat { edges: move own, alpha: 1.0 }
+                // Its lines are those of all the others, moved when it is drawn: of its own they would take more room than the page.
+                return Flat { edges: rast.Edges { lines: [], box: box }, alpha: 1.0, letter: true }
             } } }
             if q.font == NONE { flat_ink(q.path, q, wide) } else { flat_ink(fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }
         }
@@ -170,7 +168,7 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
             c.edge_bytes += e.edges.lines.len() * 4
             let q = todo[i].at
             if todo[i].twin != NONE { c.book.twins += 1; c.book.spots[q.to_u64()] = c.book.spots[todo[i].twin.to_u64()] }
-            else if e.letter { c.book.place_letter(q, base + todo[i].mold, todo[i].m.e.to_f32(), todo[i].m.f.to_f32(), e.edges.box) }
+            else if e.letter { lent = true; c.book.place_letter(q, base + todo[i].mold, todo[i].m.e.to_f32(), todo[i].m.f.to_f32(), e.edges.box) }
             else {
                 if e.alpha < 1.0 { c.faint.insert(q, e.alpha) }
                 c.book.place(q, std.mem.replace(mut e.edges, rast.Edges.new()), crowd && !todo[i].clip)
@@ -181,7 +179,7 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
         if c.edge_bytes > c.most_edges { c.stopped = true; break }
         from = to
     }
-    if todo.len() >= EARLY / 2 { for k in move molds { c.book.molds.push(move k) } }
+    if lent { for k in move molds { c.book.molds.push(move k) } }
 }
 fn Ctx.place(mut c: Ctx, at: u32, mut f: Flat) {
     if f.alpha < 1.0 { c.faint.insert(at, f.alpha) }
@@ -356,8 +354,11 @@ fn Ctx.shading(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, inv: geo.Ma
     let key = shading_key(mut d, res, o)
     if key != 0 {
         if c.shadings.get_cloned(key) is .Some(s) {
-            // Used again: from now on its colors come with it.
-            if s.ready is .None && !(s.geometry is .Plane { .. }) { ready_shade(mut s, inv, fwd); c.shadings.insert(key, s.clone()) }
+            // Used again: from now on its colors are there for all, and not in each.
+            if s.ready is .None && !(s.geometry is .Plane { .. }) {
+                if s.make_ramp() is .Some(r) { let at = c.book.ramps.len().to_u32(); s.share_at(r, at, fwd); c.book.ramps.push(.Some(move r)) } else { ready_shade(mut s, inv, fwd) }
+                c.shadings.insert(key, s.clone())
+            }
             return .Some(move s)
         }
     }

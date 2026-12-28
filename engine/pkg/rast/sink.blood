@@ -250,7 +250,7 @@ fn Sink.finish(move s: Sink) -> Edges {
     e.box = pixel_box(s.bx0, s.by0, s.bx1, s.by1)
     e.safe = safe || is_simple(e.lines, e.keys, s.starts)
     e.rect = e.lines.len() == 16 && is_rect(e.lines)
-    if e.lines.len() >= BIN_MIN * 4 { e.sort_bins() }
+    if e.lines.len() >= BIN_MIN * 4 && !(e.box.h() <= LOW && e.lines.len() < LOW_MOST * 4) { e.sort_bins() }
     e
 }
 
