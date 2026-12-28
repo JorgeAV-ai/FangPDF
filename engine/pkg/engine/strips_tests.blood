@@ -11,7 +11,7 @@ fn band_edges(nx: f64, ny: f64, at: f64, wide: f64, long: f64) -> rast.Edges {
     p.close()
     rast.flatten(p, geo.Mat.identity(), 0.05)
 }
-fn faint_item(c: Ctx, k: u64, a: f32) -> Item { Item { op: .Fill, shape: k.to_u32(), rgb: [0.1, 0.5, 0.9], alpha: a, box: c.book.edges[k].box.meet(geo.IRect { x1: 40, y1: 30 }) } }
+fn faint_item(c: Ctx, k: u64, a: f32) -> Item { Item { op: .Fill, shape: k.to_u32(), rgb: [0.1, 0.5, 0.9], alpha: a, box: c.book.spots[k].box.meet(geo.IRect { x1: 40, y1: 30 }) } }
 
 test "strips side by side share each pixel by area" {
     for turn in [0.0f64, 0.3, 1.1, 1.5707963267948966, 2.6] {
@@ -20,7 +20,7 @@ test "strips side by side share each pixel by area" {
         let c = Ctx.new()
         let items: Vec<Item> = []
         for i in 0..60u64 {
-            c.book.edges.push(band_edges(nx, ny, i.to_f64() * 2.7 - 80.0, 2.7, 200.0))
+            let _ = c.shape(band_edges(nx, ny, i.to_f64() * 2.7 - 80.0, 2.7, 200.0))
             c.faint.insert(i.to_u32(), 0.5)
             items.push(faint_item(c, i, (i % 9).to_f32() / 10.0f32 + 0.1f32))
         }
@@ -46,7 +46,7 @@ test "strips that end in view, overlap or are cut by their own box stay as they 
         let c = Ctx.new()
         let items: Vec<Item> = []
         for i in 0..10u64 {
-            c.book.edges.push(band_edges(0.6, 0.8, i.to_f64() * 4.0, if what == 1 { 4.5 } else { 4.0 }, if what == 0 { 3.0 } else { 200.0 }))
+            let _ = c.shape(band_edges(0.6, 0.8, i.to_f64() * 4.0, if what == 1 { 4.5 } else { 4.0 }, if what == 0 { 3.0 } else { 200.0 }))
             c.faint.insert(i.to_u32(), 0.5)
             items.push(faint_item(c, i, 0.5))
             if what == 2 { items[i].box = items[i].box.meet(geo.IRect { x0: 10, x1: 20, y1: 30 }) }
@@ -153,7 +153,7 @@ test "strips without a line too thin to see among them are left to the rasterize
     let c = Ctx.new()
     let items: Vec<Item> = []
     for i in 0..60u64 {
-        c.book.edges.push(band_edges(0.6, 0.8, i.to_f64() * 2.7 - 80.0, 2.7, 200.0))
+        let _ = c.shape(band_edges(0.6, 0.8, i.to_f64() * 2.7 - 80.0, 2.7, 200.0))
         items.push(faint_item(c, i, 1.0))
     }
     let _ = c.find_strips(mut items, 40, 30)

@@ -58,7 +58,11 @@ fn Ctx.fills_clip(c: Ctx, it: Item) -> bool {
     if it.box != box { return false }
     if it.shape == NONE { return true }
     let k = waiting(c.pending, it.shape)
-    if k >= c.pending.len() { return c.book.edges[it.shape.to_u64()].cast == 0 && relate(c.book.edges[it.shape.to_u64()], it.even_odd, box) is .Covers }
+    if k >= c.pending.len() { 
+        if c.book.is_letter(it.shape) { return false }
+        let e = rast.Edges.new()
+        return if c.book.cast(it.shape, mut e) { relate(e, it.even_odd, box) is .Covers } else { relate(c.book.edges[c.book.own(it.shape)], it.even_odd, box) is .Covers }
+    }
     if c.pending[k].font != NONE || c.pending[k].pen is .Some(_) { return false }
     if covers_box(c.pending[k].path, c.pending[k].m, box) { return true }
     c.pending[k].path.ops.len() <= 64 && relate(flat(c.pending[k].path, c.pending[k]), it.even_odd, box) is .Covers
@@ -206,7 +210,7 @@ fn Ctx.tidy(mut c: Ctx, mut items: Vec<Item>) {
     }
     items = move out
     let clips: Vec<bool> = [false for _ in 0..c.book.clips.len()]
-    let shapes: Vec<bool> = [false for _ in 0..c.book.edges.len()]
+    let shapes: Vec<bool> = [false for _ in 0..c.book.spots.len()]
     for it in items {
         if it.clip != NONE { clips[it.clip.to_u64()] = true }
         if it.shape != NONE && !(it.op is .Chain | .Dabs | .Strips) { shapes[it.shape.to_u64()] = true }
@@ -227,7 +231,7 @@ fn part_of(book: Book, pending: [Pending], steps: [Step]) -> ChainPart {
         let cl = book.clips[s.clip.to_u64()]
         let k = waiting(pending, cl.shape)
         out.rings.push(if k < pending.len() && pending[k].font == NONE && pending[k].pen is .None { ring_of(pending[k].path, pending[k].m, cl.even_odd, pending[k].view, mut out.edges) }
-            else { ring_of_edges(book.edges[cl.shape.to_u64()].lines, cl.even_odd, mut out.edges) })
+            else { ring_of_edges(book.edges[book.own(cl.shape)].lines, cl.even_odd, mut out.edges) })
         out.steps.push(s)
         out.cuts.push(if cl.cut { cl.box } else { geo.IRect {} })
     }

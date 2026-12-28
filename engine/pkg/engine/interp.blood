@@ -98,6 +98,14 @@ pub struct Ctx {
     raw: Vec<u32>,
     /// Shadings already loaded, by identity.
     shadings: Map<u64, color.Shading>,
+    /// Those with big tables that were loaded once, and are not kept until they are again.
+    once: Set<u64>,
+    /// Shadings with big tables among the sources from number `big_from` on.
+    big: u64 = 0,
+    big_from: u64 = 0,
+    /// Cells as they were drawn, oldest first, and their pixels: once softened they are seldom needed again.
+    drawn: Vec<u32> = [],
+    drawn_px: u64 = 0,
     /// Tables of colors that several shadings have in common. None: only one so far.
     ramps: Map<((u64, u64), ((u64, u64), u64)), Option<color.Ramp>>,
     /// Painting the pattern of a stencil, whose edge is the only one that counts.
@@ -140,7 +148,7 @@ pub struct Ctx {
 }
 fn Ctx.new() -> Ctx {
     Ctx {
-        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), font_twins: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
+        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), font_twins: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), once: Set.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
         faint: Map.new(), shades: Map.new(), keep: Keep.new(), base: geo.Mat.identity(), deadline: color.Due.after(std.perf.now_ns(), MAX_NS),
     }
 }
@@ -188,7 +196,7 @@ fn Ctx.painted(c: Ctx, from: u64) -> geo.IRect {
 }
 
 /// Adds edges to the pool and answers their index.
-fn Ctx.shape(mut c: Ctx, move e: rast.Edges) -> u32 { c.book.edges.push(move e); (c.book.edges.len() - 1).to_u32() }
+fn Ctx.shape(mut c: Ctx, move e: rast.Edges) -> u32 { let k = c.book.spots.len().to_u32(); c.book.spots.push(Spot {}); c.book.place(k, move e, false); k }
 
 fn Ctx.paint_edges(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move e: rast.Edges, even_odd: bool, ink: Ink, alpha: f32, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let box = e.box.meet(s.clip_box)
@@ -217,7 +225,7 @@ fn Ctx.paint_shape(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move q: P
 
 /// Clips to a path; curved or long ones are flattened later.
 fn Ctx.clip_path(mut c: Ctx, mut s: State, move p: geo.Path, m: geo.Mat, even_odd: bool) {
-    let q = Pending { at: 0, path: move p, m: m, view: roomy(s.clip_box) }
+    let q = Pending { at: 0, path: move p, m: m, view: roomy(s.clip_box), clip: true }
     if q.path.ops.len() <= 12 && q.path.pts.len() <= 24 { let e = flat(q.path, q); c.add_clip(mut s, move e, even_odd); return }
     let was = s.clip_box
     s.clip_box = s.clip_box.meet(reach(q.path, m, .None))
@@ -260,7 +268,7 @@ fn Ctx.clip_beyond(c: Ctx, clip: u32, r: geo.Rect) -> u32 {
     let k = clip
     while k != NONE {
         let q = c.book.clips[k.to_u64()]
-        let e = c.book.edges[q.shape.to_u64()].lines.view_of()
+        let e = c.book.edges[c.book.own(q.shape)].lines.view_of()
         if e.len() != 8 && e.len() != 16 { break }
         let b = geo.Rect { x0: 1.0e9, y0: 1.0e9, x1: -1.0e9, y1: -1.0e9 }
         let i: u64 = 0
@@ -360,8 +368,8 @@ fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Ite
         if met > 1.0 || c.nest > 0 { c.direct += met.to_u64() }
         // Few enough: run the cell once per tile, exactly where it goes.
         let q = State { ctm: m, clip: s.clip, clip_box: s.clip_box }
-        let e = std.mem.replace(mut c.book.edges[it.shape.to_u64()], rast.Edges { lines: [], box: geo.IRect {} })
-        if e.cast != 0 { c.book.edges[it.shape.to_u64()] = move e; e = rast.Edges { lines: [], box: geo.IRect {} }; let _ = c.book.cast(it.shape, mut e) }
+        let e = rast.Edges.new()
+        if !c.book.cast(it.shape, mut e) { let k = c.book.own(it.shape); e = std.mem.replace(mut c.book.edges[k], rast.Edges.new()) }
         c.add_clip(mut q, move e, it.even_odd)
         let group = alpha < 1.0 || !(s.blend is .Normal) || s.smask != NONE || c.knock
         let g = if group { c.open_group(s, true, false, alpha, q.clip_box) } else { MISSING }
@@ -886,7 +894,7 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     // A stencil painted with a pattern: the pattern under a soft mask made of the stencil. The edge of the stencil is the only
     // one that counts, and it goes to whole pixels: photographs come cut in strips like these.
     let straight = square_on(m)
-    if straight { shape = c.shape(whole_pixels(m, roomy(s.clip_box), false)); box = c.book.edges[shape.to_u64()].box.meet(s.clip_box); if box.is_empty() { return } }
+    if straight { shape = c.shape(whole_pixels(m, roomy(s.clip_box), false)); box = c.book.spots[shape.to_u64()].box.meet(s.clip_box); if box.is_empty() { return } }
     c.book.scenes.push(Scene { items: [Item { op: .Image, shape: shape, source: source, box: box }] })
     c.book.smasks.push(SoftMask { scene: (c.book.scenes.len() - 1).to_u32(), luminosity: false, backdrop: [0.0, 0.0, 0.0], transfer: [], box: box, parent: s.smask })
     let q = s
@@ -923,7 +931,7 @@ fn Ctx.xobject(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, name: str, s: State, de
     let kind = d.name(st)
     if kind == "Form" {
         if c.frieze(mut d, res, o, s, depth) { return }
-        let from = c.book.edges.len().to_u32()
+        let from = c.book.spots.len().to_u32()
         c.form(mut d, res, o, s, depth, false)
         c.frieze_note(mut d, res, o, s, depth, from)
     }

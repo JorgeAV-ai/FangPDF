@@ -59,10 +59,6 @@ pub struct Edges {
     pub bins: Vec<Bin> = []
     /// For huge paths only, one at most: most pages have thousands of small ones, and an empty list takes little room.
     pub heaps: Vec<Heaps> = []
-    /// Not 0: there are no `lines` here, they are those of a [[Mold]] moved by `dx`, `dy`. Which mold is up to the caller.
-    pub cast: u32 = 0
-    pub dx: f32 = 0.0
-    pub dy: f32 = 0.0
 }
 pub struct Heaps {
     /// The same path with equal edges put together, for tiles that many edges cross. Empty: too few are equal.

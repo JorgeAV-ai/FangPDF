@@ -221,7 +221,11 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
         c.cell_px += px.len() / 4
         c.book.sources.push(.Texture(Texture { w: if dust { 1 } else { tw }, h: if dust { 1 } else { th }, px: move px, inv: geo.Mat.identity(), wrap: true }))
         at = (c.book.sources.len() - 1).to_u32()
-        if id != 0 { c.cells.insert(if shared { (name, sides, 0) } else { own }, at) }
+        if id != 0 {
+            let key = if shared { (name, sides, 0u64) } else { own }
+            c.cells.insert(key, at)
+            if !dust { c.drawn.push(at); c.drawn_px += tw.to_u64() * th.to_u64() }
+        }
     }
     // Found under its own color: the color is in it already.
     if id != 0 && !c.cells.contains((name, sides, 0)) { tint = [1.0, 1.0, 1.0] }
@@ -245,6 +249,12 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
     let soft = (at, stir([ex.0, ex.1, ey.0, ey.1, p.0, p.1]))
     let k = c.softened.get_cloned(soft) ?? NONE
     if k == NONE {
+        // Let go of, and now wanted for pixels of another size: again from the start.
+        if c.book.sources[at.to_u64()] is .Texture(t) && t.px.is_empty() {
+            let _ = c.cells.remove(if c.cells.contains((name, sides, 0)) { (name, sides, 0u64) } else { own })
+            c.repeat(mut d, it, g, inv, dw, dh)
+            return
+        }
         if c.cell_px > CELL_POOL * 2 {
             c.book.sources.push(.Tile(TileUse { texture: at, inv: texels, taps: 4, tint: tint }))
             c.push(Item { source: (c.book.sources.len() - 1).to_u32(), ..it })
@@ -256,6 +266,7 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
         c.book.sources.push(.Texture(Texture { w: tw, h: th, px: move px, inv: geo.Mat.identity(), wrap: true }))
         k = (c.book.sources.len() - 1).to_u32()
         c.softened.insert(soft, k)
+        c.forget_drawn()
     }
     let use = TileUse { texture: k, inv: texels.then(geo.Mat.translate(-p.0, -p.1)), taps: 1, tint: tint }
     // One pattern may fill a million shapes, one after another.
@@ -264,6 +275,23 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
     c.book.sources.push(.Cell(use))
     c.last_cell = (c.book.sources.len() - 1).to_u32()
     c.push(Item { source: c.last_cell, ..it })
+}
+/// Pixels of cells as they were drawn that are kept.
+const DRAWN_POOL: u64 = 1_000_000
+fn Ctx.forget_drawn(mut c: Ctx) {
+    // From here on they may be painted with as they are.
+    if c.drawn_px <= DRAWN_POOL || c.cell_px > CELL_POOL * 2 { return }
+    let n: u64 = 0
+    while n + 1 < c.drawn.len() && c.drawn_px > DRAWN_POOL {
+        let k = c.drawn[n].to_u64()
+        if c.book.sources[k] is .Texture(t) {
+            let (w, h) = (t.w, t.h)
+            c.drawn_px -= w.to_u64() * h.to_u64()
+            c.book.sources[k] = .Texture(Texture { w: w, h: h, px: [], inv: geo.Mat.identity(), wrap: true })
+        }
+        n += 1
+    }
+    c.drawn = std.slice.to_vec(c.drawn.view_of()[n..c.drawn.len()])
 }
 fn ink_ref(i: Ink) -> cos.Obj { i.pattern }
 fn mean(px: [f32]) -> Vec<f32> {

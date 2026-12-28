@@ -11,10 +11,13 @@ fn span(u: f64, du: f64, lo: f64, hi: f64, a: i32, b: i32) -> (i32, i32) {
     (from, std.num.max(from, to))
 }
 
+/// Most samples of [[sample_near]] each way.
+const NEAR_MOST: u64 = 8
 /// `n` x `n` samples per pixel, each from the texel it falls in; past the edges, the texel at the edge. `clear`: there is
 /// nothing at the edges, so pixels that only see those are empty.
 @overflow(wrap)
-fn sample_near(t: Texture, m: geo.Mat, n: u64, clear: bool, box: geo.IRect, mut out: Vec<f32>) {
+fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut out: Vec<f32>) {
+    let n = std.num.clamp(n_, 1, NEAR_MOST)
     let w = box.w().to_u64()
     let tw = t.w.to_u64()
     let total = w * box.h().to_u64() * 4
@@ -25,19 +28,20 @@ fn sample_near(t: Texture, m: geo.Mat, n: u64, clear: bool, box: geo.IRect, mut 
     if out.len() < total { out = Vec.filled(total, 0.0f32) } else { out.truncate(total) }
     let step = 1.0 / n.to_f64()
     // Offsets of the samples from the corner of the pixel, padded with copies that are not added.
-    let us: Vec<f32> = []
-    let vs: Vec<f32> = []
+    // These small tables are not vectors: those of several workers would share a line of the cache, and each write to one would
+    // take it from the rest.
+    let us = [0.0f32; 64]
+    let vs = [0.0f32; 64]
     let lo = [0.0f64, 0.0]
     let hi = [0.0f64, 0.0]
     for j in 0..n { for i in 0..n {
         let (u, v) = m.vec((i.to_f64() + 0.5) * step, (j.to_f64() + 0.5) * step)
-        us.push(u.to_f32())
-        vs.push(v.to_f32())
+        us[j * n + i] = u.to_f32()
+        vs[j * n + i] = v.to_f32()
         lo = [std.f64.min(lo[0], u), std.f64.min(lo[1], v)]
         hi = [std.f64.max(hi[0], u), std.f64.max(hi[1], v)]
     } }
     let count = n * n
-    while us.len() % 4 != 0 { us.push(0.0); vs.push(0.0) }
     let whole = count / 4 * 4
     let px = t.px.view_of()
     let umax = (t.w - 1).to_f32()
@@ -47,8 +51,8 @@ fn sample_near(t: Texture, m: geo.Mat, n: u64, clear: bool, box: geo.IRect, mut 
     // With its sides along those of the page, the samples of a column fall in the same column of the texture all the way down.
     let square = m.b == 0.0 && m.c == 0.0
     let cols: Vec<u32> = []
-    let rows: Vec<u64> = Vec.filled(n, 0u64)
-    let was: Vec<u64> = []
+    let rows = [0u64; 8]
+    let was = [std.u64.MAX; 8]
     if square {
         let u0 = m.apply(box.x0.to_f64(), box.y0.to_f64()).0
         cols.reserve(w * n)
@@ -71,14 +75,14 @@ fn sample_near(t: Texture, m: geo.Mat, n: u64, clear: bool, box: geo.IRect, mut 
             for j in 0..n { rows[j] = std.f32.clamp(v + vs[j * n], 0.0, vmax).to_u64() * tw }
             // In enlargements many rows of the page see the same ones, and many columns too.
             if !clear && was == rows { dst.copy_within(y * w * 4, (y - 1) * w * 4, w * 4); continue }
-            was = rows.clone()
+            was = rows
             for x in from.to_u64()..to.to_u64() {
                 let here = cols.view_of()[x * n..(x + 1) * n]
                 if x > from.to_u64() && here == cols.view_of()[(x - 1) * n..x * n] { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(dst, (y * w + x - 1) * 4), mut dst, (y * w + x) * 4); continue }
                 let acc = std.simd.f32x4.splat(0.0)
-                if bytes == 0 { for r in rows { for c in here { acc = acc + std.simd.f32x4.load_slice(px, (r + c.to_u64()) * 4) } } }
-                else if bytes == 1 { for r in rows { for c in here { acc = acc + std.simd.f32x4.load_slice(tone, raw[r + c.to_u64()].to_u64() * 4) } } }
-                else { for r in rows { for c in here { acc = acc + t.tone_at(r + c.to_u64(), bytes) } } }
+                if bytes == 0 { for r in rows[0..n] { for c in here { acc = acc + std.simd.f32x4.load_slice(px, (r + c.to_u64()) * 4) } } }
+                else if bytes == 1 { for r in rows[0..n] { for c in here { acc = acc + std.simd.f32x4.load_slice(tone, raw[r + c.to_u64()].to_u64() * 4) } } }
+                else { for r in rows[0..n] { for c in here { acc = acc + t.tone_at(r + c.to_u64(), bytes) } } }
                 std.simd.f32x4.store_slice(acc * k, mut dst, (y * w + x) * 4)
             }
             continue

@@ -79,9 +79,16 @@ test "impossible places have no grid" {
     assert even_grid(10, 10, 11, 1) is .None
 }
 test "averages go through a profile color by color, not plane by plane" {
-    let out: Vec<f32> = []
-    profiled(.Rgb, [0.1, 0.5, 0.9, 0.2, 0.6, 1.0, 0.0, 0.25, 0.75], 3, mut out)
-    assert out == [0.1f32, 0.5, 0.9, 0.2, 0.6, 1.0, 0.0, 0.25, 0.75]
+    assert profiled(.Rgb, [0.1, 0.5, 0.9, 0.2, 0.6, 1.0, 0.0, 0.25, 0.75], 3) == [0.1f32, 0.5, 0.9, 0.2, 0.6, 1.0, 0.0, 0.25, 0.75]
+    // Fewer or more numbers than the three that come out, and more colors than go through at a time.
+    let n = PROFILED_STEP + 5
+    let gray = profiled(.Gray, [(i % 11).to_f32() / 11.0f32 for i in 0..n], 1)
+    let cmyk = profiled(.Cmyk, [(i % 13).to_f32() / 13.0f32 for i in 0..n * 4], 4)
+    assert gray.len() == n * 3 && cmyk.len() == n * 3
+    for i in [0u64, 7, PROFILED_STEP - 1, PROFILED_STEP, n - 1] {
+        let one = color.Space.Cmyk.rgb([((i * 4 + c) % 13).to_f64() / 13.0 for c in 0..4u64].view_of())
+        for c in 0..3u64 { assert gray[i * 3 + c] == (i % 11).to_f32() / 11.0f32; assert std.f32.abs(cmyk[i * 3 + c] - one[c]) < 1.0e-5 }
+    }
 }
 
 test "bytes that become texels as they are read give what the texels would" {

@@ -103,7 +103,7 @@ fn sew_rows(book: Book, scene: u32, it: Item, box: geo.IRect, mut layer: Layer, 
     for _ in 0..h { t.from.push(n); t.to.push(0) }
     for q in book.seams[it.shape.to_u64()].cells {
         if book.cast(q.shape, mut w.spare) { rast.fill_spans(w.spare, .NonZero, box, true, mut w.scratch, mut t.spans) }
-        else { rast.fill_spans(book.edges[q.shape.to_u64()], .NonZero, box, true, mut w.scratch, mut t.spans) }
+        else { rast.fill_spans(book.edges[book.own(q.shape)], .NonZero, box, true, mut w.scratch, mut t.spans) }
         let b = t.spans.box
         if b.is_empty() { continue }
         let x = b.x0

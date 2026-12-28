@@ -668,24 +668,32 @@ fn area_stream(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, g: SampleGrid, kind: u3
     all.settle()
     let v = Area.means(move all, g)
     if after is .Some(s) {
-        let rgb: Vec<f32> = []
-        profiled(s, v.flat(), n, mut rgb)
-        return .Some(Plane.of(move rgb, 3, g.out_w))
+        return .Some(Plane.of(profiled(s, v.flat(), n), 3, g.out_w))
     }
     .Some(move v)
 }
 
-/// Colors of `n` numbers each, one after another, as RGB in the same order: a space takes and gives them in planes.
-fn profiled(s: color.Space, v: [f32], n: u64, mut out: Vec<f32>) {
+/// Colors of `n` numbers each, one after another, as RGB in the same order: a space takes and gives them in planes. A part at a
+/// time, and where they are if they fit.
+fn profiled(s: color.Space, move v: Vec<f32>, n: u64) -> Vec<f32> {
     let count = v.len() / n
-    let xs: Vec<f32> = Vec.with_capacity(v.len())
-    for c in 0..n { for i in 0..count { xs.push(v[i * n + c]) } }
+    let out: Vec<f32> = []
+    if n < 3 { out = Vec.filled(count * 3, 0.0f32) }
+    let xs: Vec<f32> = []
     let ys: Vec<f32> = []
-    s.rgb_many(xs, count, mut ys)
-    out.clear()
-    out.reserve(count * 3)
-    for i in 0..count { for c in 0..3u64 { out.push(ys[c * count + i]) } }
+    let from: u64 = 0
+    while from < count {
+        let k = std.num.min(count - from, PROFILED_STEP)
+        xs.clear()
+        for c in 0..n { for i in from..from + k { xs.push(v[i * n + c]) } }
+        s.rgb_many(xs, k, mut ys)
+        for i in 0..k { for c in 0..3u64 { let q = ys[c * k + i]; if n < 3 { out[(from + i) * 3 + c] = q } else { v[(from + i) * 3 + c] = q } } }
+        from += k
+    }
+    if n >= 3 { v.truncate(count * 3); out = move v }
+    out
 }
+const PROFILED_STEP: u64 = 1 << 14
 
 /// An image of samples in memory, averaged. The same kinds as [[area_stream]]; None when it has to go sample by sample.
 /// `real`: how many samples of the image the picture's sides stand for, in samples of the picture.
@@ -711,6 +719,12 @@ fn area_memory(mut d: cos.Doc, o: cos.Obj, mut s: Samples, at: Place, kind: u32)
     if kind == 1 {
         let v = to_plane(mut d, o, std.mem.replace(mut s, no_samples()), false)
         return .Some(area_means(Area.of(g, .Bytes, 1, [0.0, 1.0]), g, v, w, 0))
+    }
+    // One sample to a pixel: its color is looked up a row at a time, or the colors would take many times what the samples do.
+    if n == 1 && !(space is .Gray | .Pattern(_)) {
+        let data = std.mem.take(mut s.data)
+        let form: Form = .Other(Paints { space: space.clone(), comps: 1, bpc: s.bpc, decode: move decode, lut: space.lut8() })
+        return .Some(area_means(Area.of(g, move form, 3, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]), g, data, stride, 0))
     }
     let p = to_pixels(mut d, o, std.mem.replace(mut s, no_samples()))
     let k: u64 = if p.gray { 1 } else { 3 }

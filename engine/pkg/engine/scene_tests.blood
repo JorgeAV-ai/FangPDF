@@ -1,0 +1,43 @@
+namespace engine
+
+test "small shapes in a pool come back as they were" {
+    let shapes: Vec<geo.Path> = []
+    let a = geo.Path.new()
+    a.rect(3.0, 4.0, 10.0, 6.5)
+    shapes.push(move a)
+    // A star, whose edges cross.
+    let b = geo.Path.new()
+    b.move_to(20.0, 2.0)
+    b.line_to(32.0, 38.0)
+    b.line_to(1.0, 15.5)
+    b.line_to(39.0, 15.0)
+    b.line_to(8.0, 38.0)
+    b.close()
+    shapes.push(move b)
+    shapes.push(geo.Path.new())
+    let c = geo.Path.new()
+    c.move_to(5.0, 30.0)
+    c.cubic_to(9.0, 1.0, 30.0, 50.0, 35.0, 3.0)
+    c.close()
+    shapes.push(move c)
+    let book = Book.new()
+    book.pools.push([])
+    let view = geo.IRect { x1: 40, y1: 40 }
+    for i in 0..shapes.len() * 2 { book.spots.push(Spot {}); book.place(i.to_u32(), rast.flatten_in(shapes[i / 2], geo.Mat.identity(), 0.02, view), i % 2 == 0) }
+    let spare = rast.Edges.new()
+    let s = rast.Scratch.new()
+    for i in 0..shapes.len() {
+        let k = (i * 2).to_u32()
+        assert book.cast(k, mut spare) && !book.is_letter(k) && !book.cast(k + 1, mut spare)
+        assert book.cast(k, mut spare)
+        let own: view rast.Edges = book.edges[book.own(k + 1)]
+        assert spare.lines == own.lines && spare.box == own.box && spare.safe == own.safe && spare.rect == own.rect
+        if !own.safe { assert spare.keys == own.keys }
+        for rule in [rast.Rule.NonZero, rast.Rule.EvenOdd] {
+            let (m, n) = (rast.Mask.new(), rast.Mask.new())
+            rast.fill(spare, rule, view, true, mut s, mut m)
+            rast.fill(own, rule, view, true, mut s, mut n)
+            assert m.box == n.box && m.data == n.data
+        }
+    }
+}

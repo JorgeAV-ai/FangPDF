@@ -100,11 +100,25 @@ pub struct SoftMask {
 
 pub struct Scene { pub items: Vec<Item> }
 
+/// Where the lines of a shape are. Pages may have millions, so this is all that each one takes besides them.
+/// `kind` 0: in `edges[at]`. With [[POOLED]]: `p` numbers from `at` on in one of `pools`, and then the keys if `q` says so. Any
+/// other: those of `molds[kind - 1]`, moved by `p` and `q`.
+@derive(Copy) pub struct Spot { pub box: geo.IRect = geo.IRect {}, pub kind: u32 = 0, pub at: u32 = 0, pub p: u32 = 0, pub q: u32 = 0 }
+const POOLED: u32 = 0x8000_0000
+const SAFE: u32 = 1
+const RECT: u32 = 2
+const KEYED: u32 = 4
+
 pub struct Book {
     pub scenes: Vec<Scene>,
+    /// The shapes, by number.
+    pub spots: Vec<Spot> = [],
+    /// Lines of the shapes that have them to themselves. The first is empty, for those that have none.
     pub edges: Vec<rast.Edges>,
-    /// Outlines that many of `edges` have in common: see `Edges.cast`, one more than the place here.
+    /// Outlines that many shapes have in common.
     pub molds: Vec<Option<rast.Mold>> = [],
+    /// Lines of small shapes, one after another.
+    pub pools: Vec<Vec<f32>> = [],
     pub clips: Vec<Clip>,
     pub sources: Vec<Source>,
     pub smasks: Vec<SoftMask>,
@@ -123,15 +137,54 @@ pub struct Book {
     /// Drawing ends here, finished or not .
     pub deadline: color.Due = color.Due.never(),
 }
-pub fn Book.new() -> Book { Book { scenes: [], edges: [], clips: [], sources: [], smasks: [], tapes: [], dabs: [], chains: [], strips: [], again: Set.new() } }
+pub fn Book.new() -> Book { Book { scenes: [], edges: [rast.Edges.new()], clips: [], sources: [], smasks: [], tapes: [], dabs: [], chains: [], strips: [], again: Set.new() } }
 
-/// Gives shape `k` its lines, in `out`, if they are those of a mold. False when it has its own.
+/// Copies the lines of shape `k` to `out` if it shares the place where they are. False when it has its own: see [[Book.own]].
+@overflow(wrap)
 pub fn Book.cast(b: Book, k: u32, mut out: rast.Edges) -> bool {
-    let e: view rast.Edges = b.edges[k.to_u64()]
-    if e.cast == 0 { return false }
-    if b.molds[e.cast.to_u64() - 1] is .Some(q) { q.fill_in(e, mut out) }
+    let s = b.spots[k.to_u64()]
+    if s.kind == 0 { return false }
+    if s.kind & POOLED == 0 {
+        if b.molds[s.kind.to_u64() - 1] is .Some(q) { q.fill_in(s.box, f32.from_bits(s.p), f32.from_bits(s.q), mut out) }
+        return true
+    }
+    let v = b.pools[(s.kind ^ POOLED).to_u64()].view_of()[s.at.to_u64()..v_end(s)]
+    let n = s.p.to_u64()
+    if out.lines.len() > n { out.lines.truncate(n) } else { while out.lines.len() < n { out.lines.push(0.0) } }
+    let _ = std.slice.copy_from(mut out.lines.view_of_mut(), v[0..n])
+    out.keys.clear()
+    for x in v[n..v.len()] { out.keys.push(x.to_bits()) }
+    out.box = s.box
+    out.safe = s.q & SAFE != 0
+    out.rect = s.q & RECT != 0
     true
 }
+fn v_end(s: Spot) -> u64 { s.at.to_u64() + s.p.to_u64() + if s.q & KEYED != 0 { s.p.to_u64() / 4 } else { 0 } }
+/// Where in `edges` the lines of a shape are; the empty one when it shares them.
+@inline pub fn Book.own(b: Book, k: u32) -> u64 { let s = b.spots[k.to_u64()]; if s.kind == 0 { s.at.to_u64() } else { 0 } }
+/// Is it a letter that shares its outline?
+@inline pub fn Book.is_letter(b: Book, k: u32) -> bool { let s = b.spots[k.to_u64()]; s.kind != 0 && s.kind & POOLED == 0 }
+/// Gives shape `k` its lines. `small`: with the others of the last pool, if it is as small as they are.
+fn Book.place(mut b: Book, k: u32, move e: rast.Edges, small: bool) {
+    let s = Spot { box: e.box }
+    let n = e.lines.len()
+    if small && b.pools.len() > 0 && e.bins.is_empty() && e.heaps.is_empty() && b.pools[b.pools.len() - 1].len() < 0x7000_0000 && n < 0x100_0000 && (e.safe || e.keys.len() * 4 == n) {
+        let last = b.pools.len() - 1
+        s.kind = POOLED | last.to_u32()
+        s.at = b.pools[last].len().to_u32()
+        s.p = n.to_u32()
+        s.q = (if e.safe { SAFE } else { 0 }) | (if e.rect { RECT } else { 0 })
+        b.pools[last].append_copy(e.lines)
+        // Nobody asks which edges may cross where none do.
+        if !e.safe { s.q = s.q | KEYED; for x in e.keys { b.pools[last].push(f32.from_bits(x)) } }
+    } else if n > 0 || !e.heaps.is_empty() || !e.box.is_empty() {
+        s.at = b.edges.len().to_u32()
+        b.edges.push(move e)
+    }
+    b.spots[k.to_u64()] = s
+}
+/// Shape `k` is mold `m` moved by `dx`, `dy`.
+fn Book.place_letter(mut b: Book, k: u32, m: u32, dx: f32, dy: f32, box: geo.IRect) { b.spots[k.to_u64()] = Spot { box: box, kind: m + 1, p: dx.to_bits(), q: dy.to_bits() } }
 /// Works out which clip masks can be updated in place: walking a chain of clips then costs one mask, not one per node.
 pub fn Book.plan_clips(mut b: Book, scene: u64) {
     let i: i64 = 0

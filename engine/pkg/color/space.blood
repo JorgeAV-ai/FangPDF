@@ -221,6 +221,15 @@ priv fn rgb_lut(s: Space, entries: u64, scale: f64) -> Vec<u8> {
 /// Pixels converted at a time by the general path.
 const SPAN: u64 = 1024
 
+/// Does it hold a table that takes hundreds of kilobytes?
+pub fn Space.is_big(s: Space) -> bool {
+    match s {
+        .Icc { model, .. } => model is .Press(_) | .Cube(_)
+        .Indexed { base, .. } => base.view().is_big()
+        .Tint { alt, .. } => alt.view().is_big()
+        _ => false
+    }
+}
 /// The colors of the 256 values of a sample, for [[Space.rgb8_with]]; empty when a pixel has more than one.
 pub fn Space.lut8(s: Space) -> Vec<u8> { if s.comps() == 1 { rgb_lut(s, 256, if s is .Indexed { .. } { 1.0 } else { 1.0 / 255.0 }) } else { [] } }
 /// [[Space.rgb8]] a row at a time, with the table of [[Space.lut8]] made once.

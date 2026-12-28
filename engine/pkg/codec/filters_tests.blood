@@ -150,6 +150,11 @@ test "run length" {
     assert !run_length(b"\xFEx\x80", 2, mut out) && out == b"xx"
     out.clear()
     assert !run_length(b"\xFE", 100, mut out) && out.len() == 0
+    // No more room than what comes out.
+    let many: Vec<u8> = []
+    for _ in 0..40_000 { many.push(0x81); many.push(7) }
+    let big: Vec<u8> = []
+    assert !run_length(many, 5_000_000, mut big) && big.len() == 5_000_000 && big.cap() < 5_100_000
 }
 
 /// TIFF predictor by the book: components one at a time.

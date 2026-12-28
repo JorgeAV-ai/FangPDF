@@ -69,7 +69,7 @@ fn clip_mask(book: Book, scene: u32, c: u32, now: i64, box: geo.IRect, mut stack
         let m = rast.Mask.new()
         if n.chain != NONE { let b = box.meet(n.box); if !b.is_empty() { chain_mask(book.chains[n.chain.to_u64()], n.parts, b, mut m) } }
         else if book.cast(n.shape, mut spare) { rast.fill(spare, if n.even_odd { rast.Rule.EvenOdd } else { rast.Rule.NonZero }, box.meet(n.box), true, mut s, mut m) }
-        else { rast.fill(book.edges[n.shape.to_u64()], if n.even_odd { rast.Rule.EvenOdd } else { rast.Rule.NonZero }, box.meet(n.box), true, mut s, mut m) }
+        else { rast.fill(book.edges[book.own(n.shape)], if n.even_odd { rast.Rule.EvenOdd } else { rast.Rule.NonZero }, box.meet(n.box), true, mut s, mut m) }
         if n.whole || shares.len > 0 { own_clip(n.whole, id, scene, shares, mut m) }
         let top = stack.len()
         if top > 0 {
@@ -415,15 +415,17 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
             .Seam => if !box.is_empty() { sew_rows(book, scene, it, box, mut layers[top], mut w) },
             .Fill | .Shade | .Image | .Dabs | .Chain | .Strips => if !box.is_empty() && !lay_direct(book, it, box, mut layers[top]) && (it.clip == NONE || clip_mask(book, scene, it.clip, i.to_i64(), band, mut stack, w.shares, mut w.scratch)) {
                 let m = std.mem.replace(mut w.mask, rast.Mask.new())
+                // The other operations number something else.
+                let shared = it.shape != NONE && !(it.op is .Dabs | .Chain | .Strips) && book.cast(it.shape, mut w.spare)
                 if it.op is .Fill && it.source == NONE && it.shape != NONE && w.shares.is_empty() {
-                    if book.edges[it.shape.to_u64()].cast == 0 { box = rast.narrow(book.edges[it.shape.to_u64()], box) }
+                    if !shared { box = rast.narrow(book.edges[book.own(it.shape)], box) } else if !book.is_letter(it.shape) { box = rast.narrow(w.spare, box) }
                     if box.is_empty() { w.mask = move m; continue }
                 }
                 if it.op is .Dabs { dabs_mask(book, book.dabs[it.shape.to_u64()], box, mut w.bits, mut m) }
                 else if it.shape != NONE && !(it.op is .Chain | .Strips) {
                     let rule = if it.even_odd { rast.Rule.EvenOdd } else { rast.Rule.NonZero }
-                    if book.cast(it.shape, mut w.spare) { rast.fill(w.spare, rule, box, it.smooth, mut w.scratch, mut m) }
-                    else { rast.fill(book.edges[it.shape.to_u64()], rule, box, it.smooth, mut w.scratch, mut m) }
+                    if shared { rast.fill(w.spare, rule, box, it.smooth, mut w.scratch, mut m) }
+                    else { rast.fill(book.edges[book.own(it.shape)], rule, box, it.smooth, mut w.scratch, mut m) }
                     if w.shares.len() > 0 { own_shape(scene, w.shares, mut m) }
                 } else { solid_mask(box, mut m) }
                 let form = if careful(layers[top]) { shape_of(it, stack, m) } else { rast.Mask.new() }

@@ -160,10 +160,12 @@ fn Ctx.find_strips(mut c: Ctx, mut items: Vec<Item>, w: u32, h: u32) -> u64 {
             if nx < 0.0 || (nx == 0.0 && ny < 0.0) { nx = -nx; ny = -ny }
             let all: Vec<Reach> = []
             let dashed: u64 = 0
+            let spare = rast.Edges.new()
             let last = j
             j = i
             while j < last {
-                if c.book.edges[items[j].shape.to_u64()].cast != 0 || !stretches(c.book.edges[items[j].shape.to_u64()], items[j].even_odd, box, nx, ny, items[j], mut all) { break }
+                if c.book.is_letter(items[j].shape) { break }
+                if !(if c.book.cast(items[j].shape, mut spare) { stretches(spare, items[j].even_odd, box, nx, ny, items[j], mut all) } else { stretches(c.book.edges[c.book.own(items[j].shape)], items[j].even_odd, box, nx, ny, items[j], mut all) }) { break }
                 if c.faint.contains(items[j].shape) { dashed += 1 }
                 j += 1
             }
@@ -192,9 +194,12 @@ fn Ctx.find_strips(mut c: Ctx, mut items: Vec<Item>, w: u32, h: u32) -> u64 {
 }
 /// The item's shape from `box`, unless its own box cuts it further.
 fn Ctx.look_at(c: Ctx, it: Item, box: geo.IRect) -> Look {
-    let e: view rast.Edges = c.book.edges[it.shape.to_u64()]
+    if c.book.is_letter(it.shape) { return .Other }
+    let spare = rast.Edges.new()
+    if c.book.cast(it.shape, mut spare) { let b = spare.box.meet(box); return if !b.is_empty() && b.meet(it.box) != b { .Other } else { look(spare, box) } }
+    let e: view rast.Edges = c.book.edges[c.book.own(it.shape)]
     let b = e.box.meet(box)
-    if e.cast != 0 || e.sharded() || (!b.is_empty() && b.meet(it.box) != b) { return .Other }
+    if e.sharded() || (!b.is_empty() && b.meet(it.box) != b) { return .Other }
     look(e, box)
 }
 

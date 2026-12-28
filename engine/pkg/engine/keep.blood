@@ -138,7 +138,7 @@ fn Ctx.frieze(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s: State, de
 /// Notes a form that was drawn the ordinary way, with the shapes from number `from` on.
 fn Ctx.frieze_note(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s: State, depth: u32, from: u32) {
     if depth != 0 || !c.keeping || c.stopped || c.keep.fresh.len() >= FRIEZE_SEEN { return }
-    if c.frieze_key(mut d, res, f, s) is .Some(key) { c.keep.fresh.push((key, from, c.book.edges.len().to_u32())) }
+    if c.frieze_key(mut d, res, f, s) is .Some(key) { c.keep.fresh.push((key, from, c.book.spots.len().to_u32())) }
 }
 
 /// Draws the films that this page makes: every shape has to be flat already.
@@ -280,7 +280,9 @@ fn backdrop_of(book: Book, scene: u32, i: u32, box: geo.IRect) -> Option<Backdro
     if i.to_u64() >= items.len() { return .None }
     let it = items[i.to_u64()]
     if !(it.op is .Fill) || it.source != NONE || it.clip != NONE || it.smask != NONE || it.alpha < 1.0 || !(it.blend is .Normal) || !it.smooth || it.box.meet(box) != box { return .None }
-    let e: view rast.Edges = book.edges[it.shape.to_u64()]
+    let own = rast.Edges.new()
+    let shared = book.cast(it.shape, mut own)
+    let e: view rast.Edges = if shared { own } else { book.edges[book.own(it.shape)] }
     if !e.rect || e.lines.len() != 16 { return .None }
     let (x0, y0, x1, y1) = (e.lines[0], e.lines[1], e.lines[0], e.lines[1])
     for k in 0..8u64 { let x = e.lines[k * 2]; let y = e.lines[k * 2 + 1]; x0 = std.f32.min(x0, x); x1 = std.f32.max(x1, x); y0 = std.f32.min(y0, y); y1 = std.f32.max(y1, y) }

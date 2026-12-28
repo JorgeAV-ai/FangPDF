@@ -147,8 +147,16 @@ priv fn push_be(mut out: Vec<u8>, v: u32, bytes: u64) {
 @overflow(wrap)
 pub fn run_length(input: [u8], max_out: u64, mut out: Vec<u8>) -> bool {
     let left = cap_of(max_out)
-    let i: u64 = 0
     let n = input.len()
+    // Just the room it takes: this is what files that unpack to a lot nest.
+    let all: u64 = 0
+    let at: u64 = 0
+    while at < n && input[at] != 128 && all < left {
+        let c = input[at].to_u64()
+        if c < 128 { all += c + 1; at += c + 2 } else { all += 257 - c; at += 2 }
+    }
+    out.reserve(std.num.min(all, left))
+    let i: u64 = 0
     while i < n {
         let c = input[i].to_u64()
         i += 1

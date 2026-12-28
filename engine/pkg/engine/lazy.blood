@@ -1,7 +1,7 @@
 /// Shapes are noted down while the content runs and flattened by every worker just before drawing.
 namespace engine
 
-/// A shape still to be flattened into `edges[at]`. `glyph` points into the fonts instead of carrying a path.
+/// Shape number `at`, still to be flattened. `glyph` points into the fonts instead of carrying a path.
 struct Pending {
     at: u32,
     path: geo.Path,
@@ -14,6 +14,8 @@ struct Pending {
     pen: Option<rast.Stroke> = .None,
     /// A fill by the nonzero rule.
     wind: bool = false,
+    /// A clip: its lines are looked at more than once, so they do not go into a pool.
+    clip: bool = false,
 }
 
 /// Pixel box that surely holds the shape: control points, plus the reach of the pen.
@@ -31,8 +33,9 @@ fn reach(p: geo.Path, m: geo.Mat, pen: Option<rast.Stroke>) -> geo.IRect {
 fn flat(p: geo.Path, q: Pending) -> rast.Edges {
     if q.pen is .Some(k) { ink(p, q, k, 0).edges } else { rast.flatten_in(p, q.m, TOL, q.view) }
 }
-/// The edges and the opacity they carry: dashes far smaller than a pixel are a solid line of partial coverage.
-struct Flat { edges: rast.Edges, alpha: f32 }
+/// The edges and the opacity they carry: dashes far smaller than a pixel are a solid line of partial coverage. `letter`: they are
+/// those of its mold, and only the box is here.
+struct Flat { edges: rast.Edges, alpha: f32, letter: bool = false }
 fn flat_ink(p: geo.Path, q: Pending, wide: u64) -> Flat {
     if q.pen is .Some(k) { let i = ink(p, q, k, wide); return Flat { edges: std.mem.replace(mut i.edges, rast.Edges { lines: [], box: geo.IRect {} }), alpha: i.alpha.to_f32() } }
     Flat { edges: rast.flatten_in(p, q.m, TOL, q.view), alpha: 1.0 }
@@ -68,6 +71,8 @@ fn molds_of(fonts: [Font], mut todo: Vec<Pending>) -> Vec<Option<rast.Mold>> nee
     std.tasks.par_map_dynamic(used, 8) { k => rast.Mold.of(fonts[k.font.to_u64()].paths[k.glyph.to_u64()], geo.Mat { a: k.a, b: k.b, c: k.c, d: k.d }, TOL) }
 }
 
+/// Shapes of a crowd flattened at a time: until they are packed together each one takes room of its own.
+const CROWD_STEP: u64 = 1 << 15
 /// Fewer shapes than this are not worth waking the workers for.
 const LAZY_MIN: u64 = 48
 
@@ -86,7 +91,7 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
             // Those that look at a clip want its edges.
             let clip = false
             for q in c.book.clips { if q.shape == todo[i].at { clip = true } }
-            c.place(todo[i].at, Flat { edges: flat_heap(todo[i].path, todo[i].m, todo[i].view, todo[i].wind, !clip), alpha: 1.0 })
+            c.book.place(todo[i].at, flat_heap(todo[i].path, todo[i].m, todo[i].view, todo[i].wind, !clip), false)
             // Nothing left to do for it below.
             todo[i].path = geo.Path.new()
             todo[i].at = NONE
@@ -95,46 +100,63 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
     }
     // A curve takes a fifth of a microsecond or more; a few paths of many are worth sharing out too.
     if todo.len() < LAZY_MIN && work < 4096 && !(many >= 4 && work >= 512) {
-        for q in todo { if c.settle_by.late() || c.edge_bytes > c.most_edges { c.stopped = true; break }; let r = if q.font == NONE { flat_ink(q.path, q, wide) } else { flat_ink(c.fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }; c.edge_bytes += r.edges.lines.len() * 4; c.place(q.at, move r) }
+        for q in todo { if c.settle_by.late() || c.edge_bytes > c.most_edges { c.stopped = true; break }; let r = if q.font == NONE { flat_ink(q.path, q, wide) } else { flat_ink(c.fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }; c.edge_bytes += r.edges.lines.len() * 4; c.place(q.at, mut r) }
         return
     }
     let fonts = c.fonts.view_of()
     let deadline = c.settle_by
     let molds = molds_of(fonts, mut todo)
     let base = c.book.molds.len().to_u32()
+    // A page with letters like these does not have thousands: they are the dots of a picture.
+    let crowd = todo.len() >= EARLY / 2
+    let most = if crowd { CROWD_STEP } else { EARLY }
     let from: u64 = 0
     while from < todo.len() {
         // Usually everything goes in one step.
         let to = from
         let bytes: u64 = 0
-        while to < todo.len() && to - from < EARLY && (bytes < EDGE_STEP || to == from) {
+        while to < todo.len() && to - from < most && (bytes < EDGE_STEP || to == from) {
             bytes += if todo[to].font == NONE { weight(todo[to].path, todo[to]) } else { 4096 }
             to += 1
         }
         let part = todo.view_of()[from..to]
-        // A page with letters like these does not have thousands: they are the dots of a picture.
-        let crowd = part.len() >= EARLY / 2
         let done = std.tasks.par_map_dynamic(part, std.num.clamp(part.len() / 256, 1, 64)) { q =>
             // Late: what is not ready stays empty.
             if deadline.late() { return Flat { edges: rast.Edges { lines: [], box: geo.IRect {} }, alpha: 1.0 } }
-            if q.mold != NONE { if molds[q.mold.to_u64()] is .Some(k) { if k.at(base + q.mold + 1, q.m.e, q.m.f, q.view) is .Some(e) {
-                let o = move e
+            if q.mold != NONE { if molds[q.mold.to_u64()] is .Some(k) { if k.at(q.m.e, q.m.f, q.view) is .Some(box) {
                 // Each has its own lines, unless there are so many that they take more room than the page.
-                if !crowd { let own = rast.Edges { lines: Vec.with_capacity(k.size()), box: o.box }; k.fill_in(o, mut own); o = move own }
-                return Flat { edges: move o, alpha: 1.0 }
+                if crowd { return Flat { edges: rast.Edges { lines: [], box: box }, alpha: 1.0, letter: true } }
+                let own = rast.Edges { lines: Vec.with_capacity(k.size()), box: box }
+                k.fill_in(box, q.m.e.to_f32(), q.m.f.to_f32(), mut own)
+                return Flat { edges: move own, alpha: 1.0 }
             } } }
-            if q.font == NONE { flat_ink(q.path, q, wide) } else { let f = flat_ink(fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide); if crowd { f.edges.slim() }; f }
+            if q.font == NONE { flat_ink(q.path, q, wide) } else { flat_ink(fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }
         }
         let i = from
-        for e in move done { c.edge_bytes += e.edges.lines.len() * 4; c.place(todo[i].at, move e); todo[i].path = geo.Path.new(); i += 1 }
+        if crowd {
+            let room: u64 = 0
+            for e in done { if e.edges.bins.is_empty() { room += e.edges.lines.len() + if e.edges.safe { 0 } else { e.edges.keys.len() } } }
+            c.book.pools.push(Vec.with_capacity(std.num.min(room, 0x7000_0000)))
+        }
+        for e in move done {
+            c.edge_bytes += e.edges.lines.len() * 4
+            let q = todo[i].at
+            if e.letter { c.book.place_letter(q, base + todo[i].mold, todo[i].m.e.to_f32(), todo[i].m.f.to_f32(), e.edges.box) }
+            else {
+                if e.alpha < 1.0 { c.faint.insert(q, e.alpha) }
+                c.book.place(q, std.mem.replace(mut e.edges, rast.Edges.new()), crowd && !todo[i].clip)
+            }
+            todo[i].path = geo.Path.new()
+            i += 1
+        }
         if c.edge_bytes > c.most_edges { c.stopped = true; break }
         from = to
     }
     if todo.len() >= EARLY / 2 { for k in move molds { c.book.molds.push(move k) } }
 }
-fn Ctx.place(mut c: Ctx, at: u32, move f: Flat) {
+fn Ctx.place(mut c: Ctx, at: u32, mut f: Flat) {
     if f.alpha < 1.0 { c.faint.insert(at, f.alpha) }
-    c.book.edges[at.to_u64()] = move f.edges
+    c.book.place(at, std.mem.replace(mut f.edges, rast.Edges.new()), false)
 }
 
 /// Shapes that wait before some are flattened ahead of time: a million of them take more memory than what they become.
@@ -142,14 +164,16 @@ const EARLY: u64 = 1 << 16
 /// Flattens what waits when it is a lot. Not when looking at all of it together may say something: how fine the dashes can
 /// be, what the wide pens may cost, or which clips follow one another (chain.blood).
 fn Ctx.settle_early(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
-    if c.pending.len() < EARLY || c.pending.len() % EARLY != 0 || c.book.clips.len() * 64 > c.pending.len() || wide_ops(c.pending) > 0 { return }
+    if c.pending.len() < EARLY || c.pending.len() % EARLY != 0 { return }
+    // Letters that are filled say nothing about any of that.
+    let letters = c.book.clips.len() * 64 > c.pending.len() || wide_ops(c.pending) > 0
     // Those with dashes keep waiting.
     let later: Vec<Pending> = []
     let now: Vec<Pending> = []
     let all = std.mem.take(mut c.pending)
     for q in move all {
         let dashed = if q.pen is .Some(k) { !k.dash.is_empty() } else { false }
-        if dashed { later.push(move q) } else { now.push(move q) }
+        if dashed || (letters && (q.font == NONE || !(q.pen is .None))) { later.push(move q) } else { now.push(move q) }
     }
     if now.len() * 4 < EARLY { for q in move now { later.push(move q) }; c.pending = move later; return }
     c.pending = move now
@@ -160,8 +184,8 @@ fn Ctx.settle_early(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
 
 /// Notes a shape down; answers its index. The box is only an upper bound until [[Ctx.settle]].
 fn Ctx.later(mut c: Ctx, move q: Pending) -> u32 {
-    c.book.edges.push(rast.Edges { lines: [], box: geo.IRect {} })
-    q.at = (c.book.edges.len() - 1).to_u32()
+    q.at = c.book.spots.len().to_u32()
+    c.book.spots.push(Spot {})
     let at = q.at
     c.pending.push(move q)
     at
@@ -302,6 +326,29 @@ fn Ctx.shading(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, inv: geo.Ma
     if g.geometry is .Mesh(_) { return .Some(move g) }
     c.share_ramp(mut d, res, o, mut g, fwd)
     // The colors of one used only once are left for [[ready_shadings]], which fills many tables at a time.
-    if key != 0 && c.shadings.len() < 4096 { c.shadings.insert(key, g.clone()) }
+    let big = g.space.is_big()
+    if key != 0 && c.shadings.len() < 4096 {
+        if !big || c.once.contains(key) { c.shadings.insert(key, g.clone()) } else { let _ = c.once.insert(key) }
+    }
+    if big { c.big += 1; if c.big > BIG_MOST { c.lighten() } }
     .Some(move g)
+}
+/// Shadings with big tables that wait for their colors.
+const BIG_MOST: u64 = 64
+/// Works out the colors of the shadings that wait with big tables, which they can then let go of.
+fn Ctx.lighten(mut c: Ctx) needs { std.tasks.Tasks } {
+    let book: view Book = c.book
+    let todo: Vec<u64> = []
+    for k in c.big_from..book.sources.len() { if book.sources[k] is .Shade(u) { if u.view().shading.ready is .None && u.view().shading.space.is_big() { todo.push(k) } } }
+    let ramps: Vec<Option<color.Ramp>> = std.tasks.par_map_dynamic(todo, 1) { k => if book.sources[k] is .Shade(u) { u.view().shading.make_ramp() } else { .None } }
+    c.big = 0
+    c.big_from = c.book.sources.len()
+    let i: u64 = 0
+    for r in move ramps {
+        let k = todo[i]
+        i += 1
+        let .Some(ramp) = move r else { continue }
+        let s = std.mem.replace(mut c.book.sources[k], Source.Tile(TileUse { texture: 0, inv: geo.Mat.identity(), taps: 1 }))
+        c.book.sources[k] = match move s { .Shade(q) => { let h = move q; let u = h.take(); let to = u.fwd; u.shading.share(ramp, to); .Shade(Box.new(move u)) }, x => x }
+    }
 }
