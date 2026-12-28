@@ -231,6 +231,31 @@ test "color spaces written in the resources themselves keep apart" {
     }
 }
 
+test "a picture in pieces, each under a clip of its own, is that picture" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let image = std.bytes.of_str("5 0 obj<</Type/XObject/Subtype/Image/Width 200/Height 180/BitsPerComponent 8/ColorSpace/DeviceGray/Length 36000>>stream\n")
+        for y in 0..180u64 { for x in 0..200u64 { image.push(((x * 7 + y * 13) % 251).to_u8()) } }
+        image.push_bytes(b"\nendstream endobj\n")
+        let draw = "90.3 0 0 80.7 4.4 7.2 cm /I Do Q"
+        let shots: Vec<Vec<u8>> = []
+        for c in ["q $draw", "q 0 0 100 30 re W n $draw q 0 30 40 70 re W n $draw q 40 30 60 40 re W n $draw q 40 70 60 30 re W n $draw", "q 0 0 100 30 re W n $draw q 0 30 100 70 re W n $draw q 9 0 0 8 0 92 cm /I Do Q q 1 1 1 rg 0 92 9 8 re f Q q 0 80 50 20 re W n $draw q 50 0 50 100 re W n $draw"] {
+            let s = std.bytes.of_str("%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<</XObject<</I 5 0 R>>>>>>endobj\n4 0 obj<</Length ${c.len()}>>stream\n$c\nendstream endobj\n")
+            s.push_bytes(image)
+            s.push_bytes(b"trailer<</Root 1 0 R>>\n%%EOF")
+            let d = cos.Doc.open(s)?
+            let m = render(mut d, 1, 100)?
+            shots.push(m.rgb.clone())
+        }
+        assert at(shots[0], 50, 50) != [255u8, 255, 255]
+        // The second time it goes somewhere else in between, where white covers it, and what is drawn twice stays inside.
+        for k in 1..3u64 {
+            let most: i32 = 0
+            for y in 13..92u64 { for x in 5..94u64 { for c in 0..3u64 { let i = (y * 100 + x) * 3 + c; most = std.num.max(most, (shots[0][i].to_i32() - shots[k][i].to_i32()).abs()) } } }
+            assert most <= 1
+        }
+    }
+}
+
 test "a big picture drawn again and again looks the same every time" {
     provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
         // 2000 x 2001 grays, one per quarter, in runs of 125: read by rows when deflated, held in memory when not.

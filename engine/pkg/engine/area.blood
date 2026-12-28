@@ -1027,6 +1027,12 @@ fn fine_mask(mut d: cos.Doc, o: cos.Obj, dw: f64, dh: f64) -> bool {
     if !(mk is .Stream(_)) { return false }
     image_int(mut d, mk, "Width", "W", 0).to_f64() >= dw * 2.0 && image_int(mut d, mk, "Height", "H", 0).to_f64() >= dh * 2.0
 }
+/// How often an image had an exact picture, and the last one: where it was, and for which pixels.
+@derive(Copy) struct Exact { times: u32 = 0, m: geo.Mat, tint: [f32; 3], box: geo.IRect = geo.IRect {}, source: u32 = NONE }
+/// Do they put things in the same place, but for a hundredth of a pixel?
+fn same_place_of(a: geo.Mat, b: geo.Mat) -> bool {
+    std.f64.abs(a.a - b.a) + std.f64.abs(a.b - b.b) + std.f64.abs(a.c - b.c) + std.f64.abs(a.d - b.d) + std.f64.abs(a.e - b.e) + std.f64.abs(a.f - b.f) < 0.01
+}
 /// The exact picture of an image drawn by `m` under `box`, as a source. NONE for the ordinary way: turned images, and those
 /// drawn again, which are better off with texels that serve every place.
 fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: Option<cos.Decoded>, m: geo.Mat, box: geo.IRect, ink: [f32; 3], id: u64) -> u32 needs { std.tasks.Tasks } {
@@ -1036,14 +1042,35 @@ fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: O
     let dh = (m.c * m.c + m.d * m.d).sqrt()
     let w = std.num.clamp(image_int(mut d, o, "Width", "W", 0), 1, AREA_SPAN.to_i64()).to_f64()
     let h = std.num.clamp(image_int(mut d, o, "Height", "H", 0), 1, AREA_SPAN.to_i64()).to_f64()
-    let used = if id == 0 { 0 } else { c.exact.get_cloned(id) ?? 0 }
+    let tint = if is_stencil(mut d, o) { ink } else { [0.0f32, 0.0, 0.0] }
+    let used: u32 = 0
+    let same = false
+    if id != 0 { if c.exact.get_cloned(id) is .Some(q) {
+        used = q.times
+        same = q.tint == tint && same_place_of(q.m, m)
+        if same && q.source != NONE && q.box.meet(box) == box { return q.source }
+    } }
+    // Backgrounds come in pieces, each the whole image under a clip of its own: all that is on the page serves the rest of them.
+    let all = geo.Rect { x1: 1.0, y1: 1.0 }.transform(m)
+    let reach = geo.IRect { x1: c.size[0].to_i32(), y1: c.size[1].to_i32() }.meet(geo.IRect { x0: std.f64.clamp(all.x0.floor(), 0.0, 1.0e6).to_i32(), y0: std.f64.clamp(all.y0.floor(), 0.0, 1.0e6).to_i32(), x1: std.f64.clamp(all.x1.ceil(), 0.0, 1.0e6).to_i32(), y1: std.f64.clamp(all.y1.ceil(), 0.0, 1.0e6).to_i32() })
+    let room = reach.w().to_u64() * reach.h().to_u64()
+    if id != 0 && same && reach.meet(box) == box && reach != box && room <= AREA_CELLS && room.to_f64() * 4.0 <= w * h {
+        let none = Again {}
+        if area_raster(mut d, res, o, if data is .Some(x) { .Some(x.clone()) } else { .None }, Place { m: m, box: reach }, ink, dw, dh, is_stencil(mut d, o), mut none) is .Some(p) {
+            c.exact_bytes += room * (p.v.n + (if p.a.rows.is_empty() { 0 } else { 1 })) * 4
+            c.book.sources.push(.Picture(move p))
+            let at = (c.book.sources.len() - 1).to_u32()
+            c.exact.insert(id, Exact { times: used + 1, m: m, tint: tint, box: reach, source: at })
+            return at
+        }
+    }
     if used >= (if w * h < STREAM_MIN.to_f64() { 1 } else { EXACT_TIMES }) { return NONE }
     // Smooth enlargement is for the sampler.
     let iv = image_key(mut d, o, "Interpolate", "I")
     if iv is .Bool(true) && w < dw && h < dh && !fine_mask(mut d, o, dw, dh) { return NONE }
     let src: Option<cos.Decoded> = if data is .Some(x) { .Some(x.clone()) } else { .None }
     if grid_of(Place { m: m, box: box }, w.to_u64(), h.to_u64(), w, h, 0.0) is .None { return NONE }
-    if id != 0 { c.exact.insert(id, used + 1) }
+    if id != 0 { c.exact.insert(id, Exact { times: used + 1, m: m, tint: tint }) }
     // Once it has come twice, it may well come again.
     let keep = Again { id: if used > 0 { id } else { 0 } }
     let done = area_raster(mut d, res, o, move src, Place { m: m, box: box }, ink, dw, dh, is_stencil(mut d, o), mut keep)
@@ -1051,5 +1078,7 @@ fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: O
     let .Some(p) = move done else { return NONE }
     c.exact_bytes += cells * (p.v.n + (if p.a.rows.is_empty() { 0 } else { 1 })) * 4
     c.book.sources.push(.Picture(move p))
-    (c.book.sources.len() - 1).to_u32()
+    let last = (c.book.sources.len() - 1).to_u32()
+    if id != 0 { c.exact.insert(id, Exact { times: used + 1, m: m, tint: tint, box: box, source: last }) }
+    last
 }

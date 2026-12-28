@@ -87,7 +87,7 @@ pub struct Ctx {
     /// Images that were drawn without their exact picture.
     parted: Set<u64>,
     /// Images with an exact picture, and the page pixels in all of those.
-    exact: Map<u64, u32>,
+    exact: Map<u64, Exact>,
     kept: Again,
     exact_bytes: u64 = 0,
     joining: Joining = Joining {},
