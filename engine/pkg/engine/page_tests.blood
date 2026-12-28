@@ -545,6 +545,24 @@ test "thousands of cells seen once are drawn like any other object" {
     }
 }
 
+fn tiling(n: u64, more: str, c: str) -> str { "$n 0 obj<</PatternType 1/TilingType 1/XStep 10/YStep 10$more/Length ${c.len()}>>stream\n$c\nendstream endobj\n" }
+test "patterns with the same content share their cell only if all else is the same" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let box = "/PaintType 1/BBox[0 0 10 10]"
+        let c = "1 0 0 rg 0 0 5 10 re f"
+        let more = "${tiling(10, "$box/Resources<<>>", c)}${tiling(11, "$box/Resources<<>>/Matrix[1 0 0 1 5 0]", c)}${tiling(12, "/PaintType 1/BBox[0 0 3 10]/Resources<<>>", c)}"
+        let more = "$more${tiling(13, "$box/Resources<</ColorSpace<</DefaultRGB 14 0 R>>>>", c)}14 0 obj[/CalRGB<</WhitePoint[0.95 1 1.09]/Matrix[0 0 1 0.4 0.2 0 0.3 0.7 0.1]>>]endobj\n"
+        let s = "/Pattern cs /A scn 0 0 20 100 re f /B scn 20 0 20 100 re f /C scn 40 0 20 100 re f /D scn 60 0 20 100 re f"
+        let v = shot("", "/Pattern<</A 10 0 R/B 11 0 R/C 12 0 R/D 13 0 R>>", s, more)
+        let red = [255u8, 0, 0]
+        let white = [255u8, 255, 255]
+        assert at(v, 2, 50) == red && at(v, 7, 50) == white
+        assert at(v, 22, 50) == white && at(v, 27, 50) == red
+        assert at(v, 41, 50) == red && at(v, 44, 50) == white
+        assert at(v, 67, 50) == white
+    }
+}
+
 test "a page of groups that each show through a small soft mask" {
     provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
         // Enough of them for every band to have its own list; the black inside each one reaches the whole page.

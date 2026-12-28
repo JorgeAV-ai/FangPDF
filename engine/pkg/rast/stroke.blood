@@ -61,6 +61,8 @@ struct Pen {
     exact: bool = false
     // Longest radius on the page.
     reach: f64
+    // Half the thinnest line.
+    thin: f64
     cap: Cap, join: Join, miter: f64
     // Cosine of the turns so small that a corner point is within tolerance, and the arc step.
     slight: f64, step: f64, tol: f64
@@ -103,7 +105,7 @@ fn Pen.new(s: Stroke, m: geo.Mat, tol: f64, min_px: f64) -> Option<Pen> {
     if !(small > big * 1.0e-9) || !(small > 1.0e-150) || !(big < 1.0e30) || k == 0.0 { return .None }
     let p = Pen {
         a, b, c, d, ia: d / k, ib: -b / k, ic: -c / k, id: a / k,
-        reach: big, cap: s.cap, join: s.join, miter: s.miter, slight: 0.0, step: 0.0, tol,
+        reach: big, thin: small, cap: s.cap, join: s.join, miter: s.miter, slight: 0.0, step: 0.0, tol,
     }
     // A corner point stands out by 1 / cos(turn / 2) - 1 of the radius.
     let over = std.f64.min(tol / big, 0.05)
@@ -163,6 +165,9 @@ fn Stroker.path(mut t: Stroker, p: geo.Path, m: geo.Mat, dash: Dash) {
     } else {
         [t.sink.x0 - far, t.sink.y0 - far, t.sink.x1 + far, t.sink.y1 + far]
     }
+    // Dashes begin where the length says, wherever that is.
+    let nib = Nib { on: !dash.on, far: t.pen.reach * 1.01 + 2.0, near: t.pen.thin * 0.99 - 2.0, view: [t.sink.x0, t.sink.y0, t.sink.x1, t.sink.y1] }
+    if nib.near < 0.0 { nib.near = 0.0 }
     let stack: Vec<f64> = []
     for op in p.ops {
         if op == geo.MOVE || (op == geo.LINE && !open) {
@@ -203,7 +208,7 @@ fn Stroker.path(mut t: Stroker, p: geo.Path, m: geo.Mat, dash: Dash) {
                 t.add(cx, cy, false)
                 open = true
             }
-            add_cubic(mut t.pts, mut stack, [cx, cy, x1, y1, x2, y2, x3, y3], t.pen.tol * 0.5, seen)
+            add_cubic(mut t.pts, mut stack, [cx, cy, x1, y1, x2, y2, x3, y3], t.pen.tol * 0.5, seen, nib)
             while t.soft.len() * 2 + 2 < t.pts.len() { t.soft.push(true) }
             t.soft.push(false)
             cx = x3
@@ -226,8 +231,99 @@ fn Stroker.path(mut t: Stroker, p: geo.Path, m: geo.Mat, dash: Dash) {
     t.soft.push(soft)
 }
 
+/// Does a line through the points of `v` go on past point `k` without a join that shows?
+@inline(always)
+@overflow(wrap)
+fn Pen.straight(p: Pen, v: [f64], k: u64) -> bool {
+    let (ax, ay) = (v[k * 2] - v[k * 2 - 2], v[k * 2 + 1] - v[k * 2 - 1])
+    let (bx, by) = (v[k * 2 + 2] - v[k * 2], v[k * 2 + 3] - v[k * 2 + 1])
+    let dot = ax * bx + ay * by
+    dot > 0.0 && dot * dot >= p.slight * p.slight * (ax * ax + ay * ay) * (bx * bx + by * by)
+}
+
+/// Drops the points of the subpath that the line passes by all the same: maps have thousands within a pixel. Every point
+/// dropped is within half the tolerance of the segment that takes its place, and goes forward along it, so the pen sweeps the
+/// same but for that.
+@overflow(wrap)
+fn Stroker.thin_out(mut t: Stroker) {
+    let n = t.soft.len()
+    let tol = t.pen.tol * 0.5
+    let v = t.pts.slice_mut(0, n * 2)
+    let soft = t.soft.slice_mut(0, n)
+    // Without round caps the first and the last segment give them their direction; the one that closes the line has two joins.
+    let ends = t.pen.cap != .Round
+    // Other joins stick out as much as the line turns.
+    let sharp = t.pen.join != .Round
+    let to: u64 = 1
+    let i: u64 = 1
+    if ends { to = 2; i = 2 }
+    let last = if ends { n - 2 } else { n - 1 }
+    // Is the last point kept a corner? The segments at both sides of one stay, as they say where it sticks out to.
+    let corner = sharp
+    while i < last {
+        if corner {
+            corner = !t.pen.straight(v, i)
+            v[to * 2] = v[i * 2]
+            v[to * 2 + 1] = v[i * 2 + 1]
+            soft[to] = soft[i]
+            to += 1
+            i += 1
+            continue
+        }
+        // From the last point kept: the directions that pass within `tol` of all those dropped so far, as two borders.
+        let (ax, ay) = (v[to * 2 - 2], v[to * 2 - 1])
+        let (lx, ly, rx, ry) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+        let far: f64 = 0.0
+        let some = false
+        let k = i
+        while k < last && !soft[k] && !soft[k + 1] {
+            let (x, y) = (v[k * 2] - ax, v[k * 2 + 1] - ay)
+            let q = x * x + y * y
+            if !(q >= far) { break }
+            let (nx, ny) = (v[k * 2 + 2] - ax, v[k * 2 + 3] - ay)
+            let e = nx * nx + ny * ny
+            // Forward only, and straight on where the joins would show it.
+            if !(e >= q) { break }
+            if sharp && !t.pen.straight(v, k) { break }
+            if q > tol * tol {
+                // The tangents from the start to the disc of radius `tol` around the point.
+                let c = (q - tol * tol).sqrt()
+                let (bx, by) = (x * c - y * tol, x * tol + y * c)
+                let (dx, dy) = (x * c + y * tol, y * c - x * tol)
+                if !some { lx = bx; ly = by; rx = dx; ry = dy; some = true } else {
+                    if bx * ly - by * lx > 0.0 { lx = bx; ly = by }
+                    if dx * ry - dy * rx < 0.0 { rx = dx; ry = dy }
+                }
+            }
+            if some && (nx * ly - ny * lx < 0.0 || nx * ry - ny * rx > 0.0 || nx * x + ny * y < 0.0) { break }
+            far = q
+            k += 1
+        }
+        corner = sharp && (k == last || !t.pen.straight(v, k))
+        if corner && k > i {
+            k -= 1
+            corner = false
+        }
+        v[to * 2] = v[k * 2]
+        v[to * 2 + 1] = v[k * 2 + 1]
+        soft[to] = soft[k]
+        to += 1
+        i = k + 1
+    }
+    while i < n {
+        v[to * 2] = v[i * 2]
+        v[to * 2 + 1] = v[i * 2 + 1]
+        soft[to] = soft[i]
+        to += 1
+        i += 1
+    }
+    t.pts.truncate(to * 2)
+    t.soft.truncate(to)
+}
+
 /// Strokes the subpath read so far.
 priv fn Stroker.subpath(mut t: Stroker, closed: bool, m: geo.Mat, dash: Dash) {
+    if !dash.on && t.soft.len() > 3 { t.thin_out() }
     let n = t.soft.len()
     if n == 0 || (n == 1 && !closed) {
         // A lone `m` paints nothing.
@@ -285,7 +381,13 @@ priv fn Stroker.subpath(mut t: Stroker, closed: bool, m: geo.Mat, dash: Dash) {
         t.dashes(closed, dash)
     } else {
         let nodes = std.mem.take(mut t.nodes)
-        t.outline(nodes, closed)
+        if closed && nodes.len() == 2 && t.pen.join == .Round {
+            // There and back: what a line with round caps paints, once and not twice.
+            let cap = t.pen.cap
+            t.pen.cap = .Round
+            t.outline(nodes, false)
+            t.pen.cap = cap
+        } else { t.outline(nodes, closed) }
         t.nodes = nodes
     }
 }
@@ -417,6 +519,35 @@ fn leg(p: Node, q: Node) -> Leg {
     if len > 0.0 { Leg { dx: dx / len, dy: dy / len, len } } else { Leg { dx: 1.0, dy: 0.0, len: 0.0 } }
 }
 
+/// Which way a closed convex line turns, 1 to the left, if the pen covers all that is inside it: its outer border is then all
+/// there is to paint. 0 for the rest.
+fn solid_turn(nodes: [Node]) -> i32 {
+    let n = nodes.len
+    if n < 3 { return 0 }
+    let (left, right) = (false, false)
+    let (area, long) = (0.0f64, 0.0f64)
+    // Turning always to the same side, a line goes round once if it goes up and comes down once.
+    let bends: u32 = 0
+    let p = nodes[n - 1]
+    let (ax, ay) = (p.x - nodes[n - 2].x, p.y - nodes[n - 2].y)
+    let o = nodes[0]
+    for q in nodes {
+        let (bx, by) = (q.x - p.x, q.y - p.y)
+        let cross = ax * by - ay * bx
+        if cross > 0.0 { left = true } else if cross < 0.0 { right = true } else { return 0 }
+        if left && right { return 0 }
+        if (ay < 0.0) != (by < 0.0) { bends += 1 }
+        area += (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x)
+        long += (bx * bx + by * by).sqrt()
+        ax = bx
+        ay = by
+        p = q
+    }
+    // The widest circle inside has a radius of at most twice the area over the length, and that of the pen is 1.
+    if bends != 2 || !(std.f64.abs(area) < long * 0.999) { return 0 }
+    if left { 1 } else { -1 }
+}
+
 /// Builds the contour of a line through `nodes` (two or more), or its two contours when closed.
 fn Stroker.outline(mut t: Stroker, nodes: [Node], closed: bool) {
     let n = nodes.len
@@ -435,18 +566,23 @@ fn Stroker.outline(mut t: Stroker, nodes: [Node], closed: bool) {
             join(mut left, mut right, nodes[i], prev, mut next, t.pen)
             prev = next
         }
+        let turn = solid_turn(nodes)
         let k: u64 = 0
-        while k < left.len() {
-            t.put(left[k], left[k + 1])
-            k += 2
+        if turn <= 0 {
+            while k < left.len() {
+                t.put(left[k], left[k + 1])
+                k += 2
+            }
+            t.sink.end()
         }
-        t.sink.end()
-        k = right.len()
-        while k >= 2 {
-            t.put(right[k - 2], right[k - 1])
-            k -= 2
+        if turn >= 0 {
+            k = right.len()
+            while k >= 2 {
+                t.put(right[k - 2], right[k - 1])
+                k -= 2
+            }
+            t.sink.end()
         }
-        t.sink.end()
     } else {
         let cap = t.pen.cap
         let prev = leg(nodes[0], nodes[1])

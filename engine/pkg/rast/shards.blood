@@ -103,7 +103,7 @@ pub fn splinters_in(p: geo.Path, m: geo.Mat, tol: f64, view: geo.IRect, all: u64
             i += 6
             for v in [ax, ay, bx, by, ex, ey] { if !(v > -1.0e6 && v < 1.0e6) { return .None } }
             bent.clear()
-            add_cubic(mut bent, mut stack, [cx, cy, ax, ay, bx, by, ex, ey], t, [x0, y0, x1, y1])
+            add_cubic(mut bent, mut stack, [cx, cy, ax, ay, bx, by, ex, ey], t, [x0, y0, x1, y1], Nib {})
             cx = ex
             cy = ey
         } else {

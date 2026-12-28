@@ -256,3 +256,118 @@ test "a round pen that goes straight back is round at the turn" {
         compare(stroke(p, st, geo.Mat.identity(), 0.01, 0.0), pile.lines, 5.0, 0.12, "back $back")
     }
 }
+
+/// The mask of a stroke and how many lines it took.
+fn traced(p: geo.Path, st: Stroke, m: geo.Mat, view: geo.IRect) -> (Mask, u64) {
+    let k = stroke_ink(p, st, m, 0.05, 0.0, view)
+    let n = k.edges.lines.len() / 4
+    (mask_of(k.edges, .NonZero, view), n)
+}
+/// The greatest difference between two masks of the same box.
+fn apart_most(a: Mask, b: Mask, view: geo.IRect) -> i32 {
+    let most: i32 = 0
+    for y in view.y0..view.y1 { for x in view.x0..view.x1 { let d = byte_at(a, x, y) - byte_at(b, x, y); if d < 0 { d = -d }; if d > most { most = d } } }
+    most
+}
+fn byte_at(m: Mask, x: i32, y: i32) -> i32 {
+    if x < m.box.x0 || x >= m.box.x1 || y < m.box.y0 || y >= m.box.y1 { return 0 }
+    m.data[(y - m.box.y0).to_u64() * m.box.w().to_u64() + (x - m.box.x0).to_u64()].to_i32()
+}
+
+test "a line with thousands of points within a pixel takes few edges and looks the same" {
+    let view = geo.IRect { x1: 60, y1: 40 }
+    for cap in [Cap.Butt, Cap.Round, Cap.Square] { for join in [Join.Miter, Join.Round, Join.Bevel] {
+        let few = geo.Path.new()
+        let many = geo.Path.new()
+        let corners = [5.0f64, 5.0, 50.0, 12.0, 20.0, 33.0, 12.0, 18.0]
+        few.move_to(5.0, 5.0)
+        many.move_to(5.0, 5.0)
+        for i in 1..4u64 {
+            few.line_to(corners[i * 2], corners[i * 2 + 1])
+            for k in 1..401u64 {
+                let t = k.to_f64() / 400.0
+                many.line_to(corners[i * 2 - 2] * (1.0 - t) + corners[i * 2] * t, corners[i * 2 - 1] * (1.0 - t) + corners[i * 2 + 1] * t)
+            }
+        }
+        let st = Stroke { width: 3.0, cap: cap, join: join }
+        let (a, _) = traced(few, st, geo.Mat.identity(), view)
+        let (b, n) = traced(many, st, geo.Mat.identity(), view)
+        assert n < 100
+        assert apart_most(a, b, view) <= 3
+    } }
+}
+
+test "a line that goes back on itself or wanders keeps its shape when thinned out" (seed: u64) {
+    let s = seed * 77 + 5
+    let p = geo.Path.new()
+    let (x, y) = (20.0f64, 20.0f64)
+    let st = Stroke { width: 1.5, cap: .Round, join: .Round }
+    let pile = Pile { lines: [], m: geo.Mat.identity() }
+    p.move_to(x, y)
+    let v: Vec<f64> = [x, y]
+    for _ in 0..200 {
+        x = std.f64.clamp(x + (rnd(mut s) - 0.5) * 0.4, 2.0, 38.0)
+        y = std.f64.clamp(y + (rnd(mut s) - 0.5) * 0.4, 2.0, 38.0)
+        p.line_to(x, y)
+        v.push(x)
+        v.push(y)
+    }
+    pile.line(v, st, false)
+    compare(stroke(p, st, geo.Mat.identity(), 0.01, 0.0), pile.lines, 6.0, 0.15, "wander")
+}
+
+test "small closed shapes under a wide pen are one outline without a hole" {
+    let view = geo.IRect { x1: 40, y1: 40 }
+    for join in [Join.Miter, Join.Round, Join.Bevel] { for back in [false, true] {
+        // The second one is too big to be covered.
+        for (k, solid) in [(1.0f64, true), (12.0f64, false)] {
+            let p = geo.Path.new()
+            p.move_to(18.0, 18.0)
+            if back { p.line_to(18.0 + k, 18.0 + k * 0.3); p.line_to(18.0 + k * 0.2, 18.0 + k) } else { p.line_to(18.0 + k * 0.2, 18.0 + k); p.line_to(18.0 + k, 18.0 + k * 0.3) }
+            p.close()
+            let st = Stroke { width: 2.0, cap: .Butt, join: join }
+            let (a, n) = traced(p, st, geo.Mat.identity(), view)
+            let hole = byte_at(a, (18.0 + k * 0.4).to_i32(), (18.0 + k * 0.4).to_i32())
+            assert solid == (hole > 200)
+            assert n > 2
+        }
+    } }
+    // There and back is a line with round ends.
+    let p = geo.Path.new()
+    p.move_to(10.0, 10.0)
+    p.line_to(25.0, 18.0)
+    let line = traced(p, Stroke { width: 3.0, cap: .Round, join: .Round }, geo.Mat.identity(), view)
+    p.close()
+    let shut = traced(p, Stroke { width: 3.0, cap: .Butt, join: .Round }, geo.Mat.identity(), view)
+    assert apart_most(line.0, shut.0, view) == 0 && line.1 == shut.1
+}
+
+test "a curve far bigger than the page under a pen as big takes few points" {
+    let view = geo.IRect { x1: 50, y1: 50 }
+    let p = geo.Path.new()
+    p.move_to(-100.0, 60.0)
+    p.cubic_to(-60.0, -40.0, 60.0, -40.0, 100.0, 60.0)
+    // The middle of the curve is 15e8 above its frame. First it crosses the view, then the top border of the pen does.
+    for down in [0.0f64, 4.0e8] {
+        let m = geo.Mat { a: 1.0e8, d: 1.0e8, e: 25.0, f: 1.5e9 + 25.0 + down }
+        let (a, n) = traced(p, Stroke { width: 8.0, cap: .Round, join: .Round }, m, view)
+        assert n < 4000
+        assert byte_at(a, 25, 40) == 255 && byte_at(a, 5, 30) == 255
+        assert byte_at(a, 25, 10) == (if down == 0.0 { 255 } else { 0 })
+    }
+}
+
+test "points dropped near a corner do not move its tip" {
+    let view = geo.IRect { x1: 90, y1: 40 }
+    let p = geo.Path.new()
+    p.move_to(5.0, 10.0)
+    p.line_to(39.4, 17.0)
+    // Off the line to the corner by a fiftieth of a pixel, and half a pixel from it.
+    p.line_to(39.7, 17.081)
+    p.line_to(40.0, 17.122)
+    p.line_to(5.0, 21.0)
+    let st = Stroke { width: 3.0, cap: .Butt, join: .Miter, miter: 30.0 }
+    let (a, _) = traced(p, st, geo.Mat.identity(), view)
+    let fine = stroke_ink(p, st, geo.Mat.identity(), 0.0001, 0.0, view)
+    assert apart_most(a, mask_of(fine.edges, .NonZero, view), view) <= 4
+}

@@ -199,7 +199,10 @@ fn stir(v: [f64]) -> u64 { let h: u64 = 14695981039346656037; for x in v { h = (
 
 /// Fills `it` with a pattern whose steps are `dw` x `dh` pixels; `inv` takes pixels to pattern space.
 fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: f64, dh: f64) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
-    let id = ref_key(ink_ref(g.ink))
+    let own_id = ref_key(ink_ref(g.ink))
+    // One pattern may fill a million shapes.
+    if own_id == 0 || c.twin[0] != own_id { c.twin = [own_id, twin_key(mut d, g, own_id)] }
+    let id = c.twin[1]
     // An uncolored cell is drawn in white and takes its color as it is used, unless what it does inside depends on the color.
     let tint = if g.colored { [1.0f32, 1.0, 1.0] } else { g.ink.rgb }
     let dust = dw * c.grain < DUST && dh * c.grain < DUST
@@ -269,12 +272,25 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
         c.forget_drawn()
     }
     let use = TileUse { texture: k, inv: texels.then(geo.Mat.translate(-p.0, -p.1)), taps: 1, tint: tint }
-    // One pattern may fill a million shapes, one after another.
+    // One after another, all with the same.
     let last = c.last_cell.to_u64()
     if last < c.book.sources.len() { if c.book.sources[last] is .Cell(u) && u.texture == use.texture && u.inv == use.inv && u.tint == use.tint { c.push(Item { source: c.last_cell, ..it }); return } }
     c.book.sources.push(.Cell(use))
     c.last_cell = (c.book.sources.len() - 1).to_u32()
     c.push(Item { source: c.last_cell, ..it })
+}
+/// What tells a cell from others: what it draws, if it is short and names nothing, and else its object. Maps have hundreds of
+/// patterns that only differ in where they start.
+@overflow(wrap)
+fn twin_key(mut d: cos.Doc, g: Motif, id: u64) -> u64 {
+    if id == 0 || g.data.len() > 4096 { return id }
+    let h: u64 = 14695981039346656037
+    for b in g.data { if b == 47 { return id }; h = (h ^ b.to_u64()) * 1099511628211 }
+    // The resources may still say what the device colors are.
+    if !(d.get(g.res, "ColorSpace") is .Null) { return id }
+    h = h ^ stir([g.cell.x0, g.cell.y0, g.cell.x1, g.cell.y1, g.xs, g.ys, if g.colored { 1.0 } else { 0.0 }, g.data.len().to_f64()])
+    // No object has a key this big.
+    (h & ~(1u64 << 59)) | (1u64 << 62)
 }
 /// Pixels of cells as they were drawn that are kept.
 const DRAWN_POOL: u64 = 1_000_000

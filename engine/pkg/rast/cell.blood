@@ -21,9 +21,6 @@ struct Cell {
     side: Vec<Piece> = []
     top: Vec<Jump> = []
     cuts: Vec<f32> = []
-    // Pieces alive in a slab, sorted: position and winding step.
-    us: Vec<f32> = []
-    ws: Vec<i32> = []
     grid: Vec<i32> = []
     lu: Vec<f32> = []
     lw: Vec<i32> = []
@@ -160,7 +157,7 @@ fn Cell.solve(mut c: Cell, area: f32, rule: Rule) -> f32 {
         let e = c.cuts[k]
         let h = e - v
         if h > 1.0e-7 {
-            total += h * c.width((v + e) * 0.5, base, rule)
+            total += h * width(ps, js, (v + e) * 0.5, base, rule)
             v = e
         }
     }
@@ -286,41 +283,37 @@ priv fn Cell.scan(mut c: Cell, area: f32, base: i32, rule: Rule) -> f32 {
     mend(got * 0.0625, area, seen * 0.0625, rule)
 }
 
-/// Covered width along the line `v`.
+/// Covered width along the line `v`, for up to [[EXACT_MAX]] pieces.
 @overflow(wrap)
-priv fn Cell.width(mut c: Cell, v: f32, base: i32, rule: Rule) -> f32 {
-    c.us.clear()
-    c.ws.clear()
+priv fn width(ps: [Piece], js: [Jump], v: f32, base: i32, rule: Rule) -> f32 {
     let w = base
-    for j in c.jumps {
-        if j.v < v { w += j.w }
-    }
-    for p in c.pieces {
+    for j in js { if j.v < v { w += j.w } }
+    // On the stack and through a mask: there are few, and this runs for every slab.
+    let us = [0.0f32; 16]
+    let ws = [0i32; 16]
+    let n: u64 = 0
+    for p in ps {
         if p.v0 < v && v < p.v1 {
             let u = p.u0 + (v - p.v0) * p.slope
-            let i = c.us.len()
-            c.us.push(u)
-            c.ws.push(p.w)
-            let us = c.us.slice_mut(0, i + 1)
-            let ws = c.ws.slice_mut(0, i + 1)
-            while i > 0 && us[i - 1] > u {
-                us[i] = us[i - 1]
-                ws[i] = ws[i - 1]
+            let i = n
+            while i > 0 && us[(i - 1) & 15] > u {
+                us[i & 15] = us[(i - 1) & 15]
+                ws[i & 15] = ws[(i - 1) & 15]
                 i -= 1
             }
-            us[i] = u
-            ws[i] = p.w
+            us[i & 15] = u
+            ws[i & 15] = p.w
+            n += 1
         }
     }
     let got: f32 = 0.0
     let at: f32 = 0.0
-    let us: [f32] = c.us
-    let ws: [i32] = c.ws
-    for i in 0..us.len {
-        let u = if us[i] < 0.0 { 0.0 } else if us[i] > 1.0 { 1.0 } else { us[i] }
+    for i in 0..n {
+        let u = us[i & 15]
+        u = if u < 0.0 { 0.0 } else if u > 1.0 { 1.0 } else { u }
         if inside(w, rule) { got += u - at }
         at = u
-        w += ws[i]
+        w += ws[i & 15]
     }
     if inside(w, rule) { got += 1.0 - at }
     got

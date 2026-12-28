@@ -61,7 +61,7 @@ pub fn flatten_in(p: geo.Path, m: geo.Mat, tol: f64, view: geo.IRect) -> Edges {
                 s.pt(cx, cy)
                 open = true
             }
-            add_cubic(mut s.pts, mut stack, [cx, cy, x1, y1, x2, y2, x3, y3], t, seen)
+            add_cubic(mut s.pts, mut stack, [cx, cy, x1, y1, x2, y2, x3, y3], t, seen, Nib {})
             cx = x3
             cy = y3
         } else if op == geo.CLOSE {
@@ -114,7 +114,7 @@ const MAX_STEPS: f64 = 64.0
 
 /// Adds the points of the cubic `c` after its first one. Long curves are halved first, and halves out of
 /// `view` become chords, so the work depends on what is visible and not on the coordinates.
-fn add_cubic(mut out: Vec<f64>, mut stack: Vec<f64>, c: [f64; 8], tol: f64, view: [f64; 4]) {
+fn add_cubic(mut out: Vec<f64>, mut stack: Vec<f64>, c: [f64; 8], tol: f64, view: [f64; 4], nib: Nib) {
     if cubic_is_line(c, tol * 0.05) {
         out.push(c[6])
         out.push(c[7])
@@ -132,7 +132,7 @@ fn add_cubic(mut out: Vec<f64>, mut stack: Vec<f64>, c: [f64; 8], tol: f64, view
         let k = stack.len() - 8
         let q: [f64; 8] = [stack[k], stack[k + 1], stack[k + 2], stack[k + 3], stack[k + 4], stack[k + 5], stack[k + 6], stack[k + 7]]
         stack.truncate(k)
-        if budget == 0 || hidden(q, view) || cubic_is_line(q, tol * 0.05) {
+        if budget == 0 || hidden(q, view) || (nib.on && nib.misses(q, (q[0] == c[0] && q[1] == c[1]) || (q[6] == c[6] && q[7] == c[7]))) || cubic_is_line(q, tol * 0.05) {
             out.push(q[6])
             out.push(q[7])
             continue
@@ -157,6 +157,28 @@ fn add_cubic(mut out: Vec<f64>, mut stack: Vec<f64>, c: [f64; 8], tol: f64, view
         let hy = (my + ny) * 0.5
         for v in [hx, hy, nx, ny, cdx, cdy, q[6], q[7], q[0], q[1], abx, aby, mx, my, hx, hy] { stack.push(v) }
     }
+}
+
+/// The pen that will follow a curve, by its longest and shortest radius, and the view. All that counts then is where its border
+/// may be seen: neither where it does not reach nor where it covers everything.
+@derive(Copy) struct Nib { on: bool = false, far: f64 = 0.0, near: f64 = 0.0, view: [f64; 4] = [0.0, 0.0, 0.0, 0.0] }
+/// `end`: the curve begins or ends in `c`, where its direction shapes the join.
+fn Nib.misses(g: Nib, c: [f64; 8], end: bool) -> bool {
+    let (x0, y0, x1, y1) = (c[0], c[1], c[0], c[1])
+    for i in 1..4u64 {
+        x0 = std.f64.min(x0, c[i * 2])
+        x1 = std.f64.max(x1, c[i * 2])
+        y0 = std.f64.min(y0, c[i * 2 + 1])
+        y1 = std.f64.max(y1, c[i * 2 + 1])
+    }
+    // From the farthest point of the curve to the farthest one of the view.
+    let ax = std.f64.max(g.view[2] - x0, x1 - g.view[0])
+    let ay = std.f64.max(g.view[3] - y0, y1 - g.view[1])
+    if ax * ax + ay * ay < g.near * g.near { return true }
+    if end { return false }
+    let bx = std.f64.max(0.0, std.f64.max(x0 - g.view[2], g.view[0] - x1))
+    let by = std.f64.max(0.0, std.f64.max(y0 - g.view[3], g.view[1] - y1))
+    bx * bx + by * by > g.far * g.far
 }
 
 /// Is the whole curve beyond one side of `view` (left, top, right, bottom)?
