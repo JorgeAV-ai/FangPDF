@@ -324,3 +324,10 @@ test "streams that expand a lot come out whole, and in smaller pieces" {
         assert whole && m == 560_000_000 && t.n == m && t.odd == 0
     }
 }
+test "a stream with a plain beginning is not taken for one that expands a lot" {
+    let r = Lcg { s: 9 }
+    let d: Vec<u8> = Vec.zeroed_u8(6_000_000)
+    for i in 1_000_000..d.len() { d[i] = 48 + (roll(mut r) % 10).to_u8() }
+    let z = std.compress.deflate.deflate_zlib_level(d, 6)
+    assert growth(z, 16) < GROWS
+}

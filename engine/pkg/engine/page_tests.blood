@@ -717,3 +717,14 @@ test "a fax far wider than its data is not drawn" {
         assert samples(mut d, .Null, o, move data, true, 1) is .None
     }
 }
+
+test "/Decode moves the numbers of an indexed image" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // Red, green, blue and white; the samples are 0 and 1.
+        for (decode, first, second) in [("", [255u8, 0, 0], [0u8, 255, 0]), ("/Decode[2 257]", [0u8, 0, 255], [255u8, 255, 255]), ("/Decode[3 -252]", [255u8, 255, 255], [0u8, 0, 255])] {
+            let im = "10 0 obj<</Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace[/Indexed/DeviceRGB 3<FF000000FF000000FFFFFFFF>]$decode/Filter/ASCIIHexDecode/Length 5>>stream\n0001>\nendstream endobj\n"
+            let v = shot("", "/XObject<</I 10 0 R>>", "q 100 0 0 100 0 0 cm /I Do Q", im)
+            assert at(v, 25, 50) == first && at(v, 75, 50) == second
+        }
+    }
+}

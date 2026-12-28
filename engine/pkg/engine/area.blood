@@ -69,7 +69,7 @@ fn even_grid(w: u64, h: u64, tw: u64, th: u64) -> Option<SampleGrid> {
 
 /// What a row of samples is: one bit each, `n` bytes each, or something that has to be turned into RGB bytes first.
 enum Form { Bits, Bytes, Other(Paints) }
-struct Paints { space: color.Space, comps: u64, bpc: u64, decode: Vec<f64>, invert: bool, lut: Vec<u8> }
+struct Paints { space: color.Space, comps: u64, bpc: u64, decode: Vec<f64>, lut: Vec<u8> }
 
 /// Averages of `n` components under each page pixel, for some consecutive rows of the image. It can be cut anywhere: two
 /// halves of a pixel add up to the whole. Only the page rows at both ends are kept as sums, because the parts before and after
@@ -258,7 +258,7 @@ fn Area.add(mut s: Area, from: u64, to: u64, data: [u8]) {
             let raw: Vec<u8> = []
             let w = data.len() * 8 / (p.comps * p.bpc)
             unpack(data, w, 1, p.comps, p.bpc, p.decode, p.space is .Indexed { .. }, mut raw)
-            if p.invert { let m = ((1u64 << std.num.min(p.bpc, 8).to_u32()) - 1).to_u8(); for i in 0..raw.len() { raw[i] = m - raw[i] } }
+            if p.space is .Indexed { .. } { reindex(p.decode, p.bpc, mut raw) }
             p.space.rgb8_with(p.lut, raw, w, mut s.rgb)
             s.last.clear()
             s.last.push_bytes(data)
@@ -660,8 +660,7 @@ fn area_stream(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, g: SampleGrid, kind: u3
         n = 3
         // The colors have been through /Decode already.
         lo_hi = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]
-        let invert = space is .Indexed { .. } && decode.len() >= 2 && decode[0] > decode[1]
-        form = .Other(Paints { space: space.clone(), comps: comps, bpc: bpc, decode: decode.clone(), invert: invert, lut: space.lut8() })
+        form = .Other(Paints { space: space.clone(), comps: comps, bpc: bpc, decode: decode.clone(), lut: space.lut8() })
     }
     let (a, seen, _) = codec.inflate_rows(d.data[from..from + len], plan, Area.of(g, move form, n, lo_hi))
     let all = move a

@@ -240,3 +240,19 @@ test "a round pen that covers the view takes one box" {
     let j = stroke_ink(q, Stroke { width: 600.0, cap: .Round, join: .Round }, geo.Mat.identity(), 0.05, 0.0, view)
     assert j.edges.lines.len() > 16
 }
+
+test "a round pen that goes straight back is round at the turn" {
+    let st = Stroke { width: 12.0, join: .Round }
+    for back in [false, true] {
+        // Closed, it turns at both ends; drawn there and back, only at the far one.
+        let p = geo.Path.new()
+        p.move_to(16.0, 28.0)
+        p.line_to(40.0, 28.0)
+        if back { p.line_to(16.0, 28.0) } else { p.close() }
+        let pile = Pile { lines: [], m: geo.Mat.identity() }
+        pile.add([16.0, 22.0, 40.0, 22.0, 40.0, 34.0, 16.0, 34.0])
+        pile.disc(40.0, 28.0, 6.0)
+        if !back { pile.disc(16.0, 28.0, 6.0) }
+        compare(stroke(p, st, geo.Mat.identity(), 0.01, 0.0), pile.lines, 5.0, 0.12, "back $back")
+    }
+}

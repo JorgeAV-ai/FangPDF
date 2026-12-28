@@ -18,6 +18,8 @@ priv const CHUNK_LEAST: u64 = 16u64 << 10
 priv const GROWS: u64 = 32
 /// From this growth on it is little more than one byte repeated: following it takes one worker less than guessing takes many.
 priv const RUNS: u64 = 400
+/// Bytes that are unpacked to know it: enough to get past the plain top of a photograph or of a scan.
+priv const SAMPLE: u64 = 4u64 << 20
 /// Most bytes in one piece (in cells, twice the memory), so that a small input that expands a lot cannot fill it.
 priv const PIECE_MAX: u64 = 12u64 << 20
 /// Slots only a gap may take, so the frontier can always move.
@@ -446,7 +448,7 @@ priv fn growth(input: [u8], from: u64) -> u64 {
     flate_start(mut z, input, from)
     let out: Vec<u8> = []
     let pos: u64 = 0
-    run_bytes(input, mut z, mut out, mut pos, 0, 0, 65_536, NOWHERE)
+    run_bytes(input, mut z, mut out, mut pos, 0, 0, SAMPLE, NOWHERE)
     pos / (z.bits.at - from / 8 + 1) + 1
 }
 

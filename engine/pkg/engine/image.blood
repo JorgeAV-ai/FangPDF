@@ -302,7 +302,7 @@ fn to_pixels(mut d: cos.Doc, o: cos.Obj, move s: Samples) -> Pixels {
     // Bytes that are already what they should be are not copied: big photographs would take twice the room.
     if s.bpc == 8 && (plain || indexed) && !(keyed is .Arr(_)) { bytes = std.mem.take(mut s.data); bytes.resize_u8(n * s.comps, 0) }
     else { unpack(s.data, s.w, s.h, s.comps, s.bpc, decode, indexed, mut bytes) }
-    if indexed && decode.len() >= 2 && decode[0] > decode[1] { let m = ((1u64 << std.num.min(s.bpc, 8).to_u32()) - 1).to_u8(); for i in 0..bytes.len() { bytes[i] = m - bytes[i] } }
+    if indexed { reindex(decode, s.bpc, mut bytes) }
     let mk = d.get(o, "Mask")
     if mk is .Arr(_) {
         let range = d.nums(mk)
@@ -325,6 +325,18 @@ fn to_pixels(mut d: cos.Doc, o: cos.Obj, move s: Samples) -> Pixels {
     let want = if p.gray { n } else { n * 3 }
     if p.rgb.len() < want { p.rgb.resize_u8(want, 0) }
     p
+}
+
+/// Samples of an indexed image to the numbers of their colors, where /Decode says other than themselves (ISO 32000-1, 8.9.5.2).
+fn reindex(decode: [f64], bpc: u64, mut bytes: Vec<u8>) {
+    let most = ((1u64 << std.num.min(bpc, 8).to_u32()) - 1).to_f64()
+    if decode.len() < 2 || (decode[0] == 0.0 && decode[1] == most) { return }
+    let (lo, hi) = (decode[0], decode[1])
+    // [0 1] is what other spaces have by default, and some write it here too without meaning it.
+    if lo == 0.0 && hi == 1.0 { return }
+    let to: Vec<u8> = []
+    for v in 0..256u64 { to.push(if lo == 1.0 && hi == 0.0 { std.f64.max(most - v.to_f64(), 0.0) } else { std.f64.clamp(lo + v.to_f64() * (hi - lo) / most + 0.5, 0.0, 255.0) }.to_u8()) }
+    for i in 0..bytes.len() { bytes[i] = to[bytes[i].to_u64()] }
 }
 
 /// One 8-bit plane (soft masks and stencils): the image's own gray values.

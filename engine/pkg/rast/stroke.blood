@@ -545,6 +545,7 @@ priv fn outer(
         return
     }
     out.push(p.x + ax); out.push(p.y + ay)
-    if round { arc(mut out, p.x, p.y, ax, ay, if cross > 0.0 { std.f64.atan2(cross, dot) } else { -std.f64.atan2(-cross, dot) }, pen) }
+    // Straight back, `cross` is a zero whose sign must not choose the side.
+    if round { arc(mut out, p.x, p.y, ax, ay, if cross > 0.0 { std.f64.atan2(cross, dot) } else { -std.f64.atan2(std.f64.abs(cross), dot) }, pen) }
     out.push(p.x + bx); out.push(p.y + by)
 }
