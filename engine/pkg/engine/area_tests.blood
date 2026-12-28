@@ -31,7 +31,7 @@ test "area averages are exact however the rows are shared" {
     let m = geo.Mat { a: 20.3, d: -10.4, e: 2.4, f: 13.7 }
     for n in [1u64, 3] {
         let d = area_noise(w * h * n)
-        let .Some(g) = grid_of(Place { m: m, box: box }, w, h, w.to_f64(), h.to_f64()) else { assert false; return }
+        let .Some(g) = grid_of(Place { m: m, box: box }, w, h, w.to_f64(), h.to_f64(), 0.0) else { assert false; return }
         provide { std.tasks.PoolTasks } {
             let to = [0.0f64, 1.0, 0.0, 1.0, 0.0, 1.0]
             let all = Area.of(g, .Bytes, n, to)
@@ -58,7 +58,7 @@ test "bits are counted like bytes" {
     let box = geo.IRect { x0: 0, y0: 0, x1: 9, y1: 30 }
     // Turned a quarter and against the axes.
     let m = geo.Mat { a: 0.0, b: -29.1, c: 8.2, d: 0.0, e: 0.3, f: 29.6 }
-    let .Some(g) = grid_of(Place { m: m, box: box }, w, h, w.to_f64(), h.to_f64()) else { assert false; return }
+    let .Some(g) = grid_of(Place { m: m, box: box }, w, h, w.to_f64(), h.to_f64(), 0.0) else { assert false; return }
     provide { std.tasks.PoolTasks } {
         let a = area_means(Area.of(g, .Bits, 1, [0.0, 1.0]), g, packed, 26, 0).flat()
         let b = area_means(Area.of(g, .Bytes, 1, [0.0, 1.0]), g, bytes, w, 0).flat()
@@ -72,10 +72,10 @@ test "impossible places have no grid" {
     let turned = geo.Mat { a: 7.0, b: 7.0, c: -7.0, d: 7.0 }
     let flat = geo.Mat { a: 0.0, d: 0.0 }
     let wild = geo.Mat { a: std.f64.NAN, d: std.f64.INFINITY }
-    assert grid_of(Place { m: turned, box: box }, 5, 5, 5.0, 5.0) is .None
-    assert grid_of(Place { m: flat, box: box }, 5, 5, 5.0, 5.0) is .None
-    assert grid_of(Place { m: wild, box: box }, 5, 5, 5.0, 5.0) is .None
-    assert grid_of(Place { m: geo.Mat { a: 5.0, d: 5.0 }, box: geo.IRect {} }, 5, 5, 5.0, 5.0) is .None
+    assert grid_of(Place { m: turned, box: box }, 5, 5, 5.0, 5.0, 0.0) is .None
+    assert grid_of(Place { m: flat, box: box }, 5, 5, 5.0, 5.0, 0.0) is .None
+    assert grid_of(Place { m: wild, box: box }, 5, 5, 5.0, 5.0, 0.0) is .None
+    assert grid_of(Place { m: geo.Mat { a: 5.0, d: 5.0 }, box: geo.IRect {} }, 5, 5, 5.0, 5.0, 0.0) is .None
     assert even_grid(10, 10, 11, 1) is .None
 }
 test "averages go through a profile color by color, not plane by plane" {
@@ -187,7 +187,7 @@ test "a big fax read row by row gives the averages of the whole image" {
     assert whole.len() == 801 * 500
     whole.resize_u8(500 * h, 255)
     let m = geo.Mat { a: 101.3, d: -77.4, e: 2.4, f: 80.7 }
-    let .Some(g) = grid_of(Place { m: m, box: geo.IRect { x0: 1, y0: 2, x1: 105, y1: 82 } }, w, h, w.to_f64(), h.to_f64()) else { assert false; return }
+    let .Some(g) = grid_of(Place { m: m, box: geo.IRect { x0: 1, y0: 2, x1: 105, y1: 82 } }, w, h, w.to_f64(), h.to_f64(), 0.0) else { assert false; return }
     provide { std.tasks.PoolTasks } {
         let b = std.bytes.of_str("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>\nendobj\ntrailer<</Root 1 0 R>>\n")
         let opened = try cos.Doc.open(b)
@@ -229,4 +229,30 @@ test "upright pictures are sampled as pixel by pixel" {
             for c in 0..4u64 { assert std.f32.abs(got[(y * 41 + x) * 4 + c] - want[c]) < 1.0e-5 }
         } }
     } } }
+}
+
+test "a halved picture that begins late has the means of the whole one" {
+    // A slope, of which halving leaves every other sample.
+    let (w, h) = (80u64, 60u64)
+    let (full, half): (Vec<u8>, Vec<u8>) = ([], [])
+    for y in 0..h { for x in 0..w { full.push((x * 2 + y).to_u8()) } }
+    for y in 0..h / 2 { for x in 0..w / 2 { half.push((x * 4 + y * 2).to_u8()) } }
+    for back in [false, true] {
+        let m = if back { geo.Mat { a: -33.0, d: 25.0, e: 35.5, f: 1.25 } } else { geo.Mat { a: 33.0, d: -25.0, e: 2.5, f: 26.25 } }
+        let at = Place { m: m, box: geo.IRect { x0: 4, y0: 3, x1: 33, y1: 25 } }
+        let .Some(a) = grid_of(at, w, h, w.to_f64(), h.to_f64(), 0.0) else { assert false; return }
+        let .Some(b) = grid_of(at, w / 2, h / 2, w.to_f64() / 2.0, h.to_f64() / 2.0, 0.25) else { assert false; return }
+        provide { std.tasks.PoolTasks } {
+            let u = area_means(Area.of(a, .Bytes, 1, [0.0, 1.0]), a, full, w, 0).flat()
+            let v = area_means(Area.of(b, .Bytes, 1, [0.0, 1.0]), b, half, w / 2, 0).flat()
+            assert u.len() == v.len()
+            for i in 0..u.len() { assert std.f32.abs(u[i] - v[i]) < 1.2 / 255.0 }
+        }
+    }
+}
+
+test "only palettes that go little by little can be averaged by their indexes" {
+    let (ramp, jump): (Vec<u8>, Vec<u8>) = ([], [])
+    for i in 0..256u64 { for _ in 0..3u64 { ramp.push(i.to_u8()); jump.push((i * 77 % 256).to_u8()) } }
+    assert is_ramp(ramp) && !is_ramp(jump)
 }

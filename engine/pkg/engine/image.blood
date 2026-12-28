@@ -136,8 +136,9 @@ fn reduce(p: Pixels, fx: u64, fy: u64, mut out: Vec<f32>) -> (u64, u64) needs { 
 }
 
 /// Decoded samples of an image dictionary's data, before color conversion. `rw` x `rh`: the size of the whole image in these
-/// samples, which is not a whole number when the decoder left out detail and the last ones are only partly there.
-struct Samples { w: u64, h: u64, comps: u64, bpc: u64, data: Vec<u8>, space: Option<color.Space>, alpha: Vec<u8>, rw: f64, rh: f64 }
+/// samples, which is not a whole number when the decoder left out detail and the last ones are only partly there. The image
+/// begins `lead` samples into them.
+struct Samples { w: u64, h: u64, comps: u64, bpc: u64, data: Vec<u8>, space: Option<color.Space>, alpha: Vec<u8>, rw: f64, rh: f64, lead: f64 = 0.0 }
 /// The samples of the last image that was decoded twice, `spare` to a texel, for when it is drawn again.
 struct Again { id: u64 = 0, spare: u64 = 0, s: Option<Samples> = .None }
 /// Those samples if there are any, or else freshly decoded ones.
@@ -169,6 +170,17 @@ fn lower(mut v: Vec<u8>, h: u64) -> bool {
         i += 2 + v[i + 2].to_u64() * 256 + v[i + 3].to_u64()
     }
     false
+}
+
+/// Does every color of a palette follow from the one before it?
+fn is_ramp(lut: [u8]) -> bool {
+    let i: u64 = 3
+    while i < lut.len {
+        let (a, b) = (lut[i], lut[i - 3])
+        if (if a > b { a - b } else { b - a }) > 32 { return false }
+        i += 1
+    }
+    true
 }
 
 /// `spare` is how many samples per axis would be averaged into one texel anyway: codecs that can leave detail out do.
@@ -212,11 +224,18 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
             // `fit_comps` drops the components beyond those of the space, and without a space more than five are RGB and something else.
             let head = try jpx.probe(src.data)
             let .Ok(info) = head else { return .None }
+            // The mean of two indexes says nothing when the colors between them have nothing to do with theirs.
+            if out.space is .Some(.Indexed { .. }) && halves > 0 { if out.space is .Some(q) { if !is_ramp(q.lut8()) { halves = 0 } } }
+            // And what is left of samples of a few bits has no more bits than they: more of them make up for it.
+            if info.bits < 3 { halves = 0 } else if info.bits < 8 && halves > 0 { halves -= 1 }
             let colours: u64 = if out.space is .Some(s) { s.comps().to_u64() } else if info.comps > 5 { 3 } else { 0 }
             let r = try jpx.decode_with(src.data, jpx.Options { max_pixels: MAX_JPX, reduce: halves, colours: colours, indexed: out.space is .Some(.Indexed { .. }) })
             let .Ok(im) = move r else { return .None }
             out.w = im.w; out.h = im.h; out.bpc = 8; out.comps = im.comps
-            out.rw = real_size(w, 1u64 << halves.to_u32(), im.w); out.rh = real_size(h, 1u64 << halves.to_u32(), im.h)
+            let part = 1u64 << halves.to_u32()
+            out.rw = real_size(w, part, im.w); out.rh = real_size(h, part, im.h)
+            // What halving leaves is not in the middle of the samples it stands for, but at the first of them.
+            if (w + part - 1) / part == im.w && (h + part - 1) / part == im.h { out.lead = 0.5 - 0.5 / part.to_f64() }
             if im.alpha && im.comps > 1 {
                 let n = im.w * im.h
                 let c = im.comps

@@ -15,23 +15,23 @@ struct SampleGrid { xs: Vec<u64>, ys: Vec<u64>, bits: u32, swap: bool, flip_x: b
 const AREA_CELLS: u64 = 1 << 22
 const AREA_SPAN: u64 = 1 << 20
 
-/// Sample `n * (p - o) / k` for every page pixel edge `p` from `from` to `to`, in the order of the samples.
-fn cuts(o: f64, k: f64, real: f64, n: u64, from: i32, to: i32, bits: u32) -> Vec<u64> {
+/// Sample `real * (p - o) / k + lead` for every page pixel edge `p` from `from` to `to`, in the order of the samples.
+fn cuts(o: f64, k: f64, real: f64, lead: f64, n: u64, from: i32, to: i32, bits: u32) -> Vec<u64> {
     let count = (to - from).to_u64()
     let v: Vec<u64> = Vec.with_capacity(count + 1)
     let one = (1u64 << bits).to_f64()
     let most = n << bits
     for i in 0..count + 1 {
         let p = if k > 0.0 { from.to_f64() + i.to_f64() } else { to.to_f64() - i.to_f64() }
-        let t = std.f64.clamp((p - o) * real / k * one + 0.5, 0.0, most.to_f64()).to_u64()
+        let t = std.f64.clamp(((p - o) * real / k + lead) * one + 0.5, 0.0, most.to_f64()).to_u64()
         v.push(std.num.min(t, most))
     }
     v
 }
 
 /// None unless the image's sides run along those of the page. The picture has `w` x `h` samples, which stand for
-/// `rw` x `rh` (a decoder that leaves out detail rounds up).
-fn grid_of(at: Place, w: u64, h: u64, rw: f64, rh: f64) -> Option<SampleGrid> {
+/// `rw` x `rh` (a decoder that leaves out detail rounds up) and begin `lead` samples late.
+fn grid_of(at: Place, w: u64, h: u64, rw: f64, rh: f64, lead: f64) -> Option<SampleGrid> {
     let m = at.m
     let nx = at.box.w().to_u64()
     let ny = at.box.h().to_u64()
@@ -50,7 +50,7 @@ fn grid_of(at: Place, w: u64, h: u64, rw: f64, rh: f64) -> Option<SampleGrid> {
     let (y0, y1) = if straight { (b.y0, b.y1) } else { (b.x0, b.x1) }
     // A row of one pixel, 255 times the samples in it, has to fit 32 bits.
     let bits: u32 = if w.to_f64() / std.f64.abs(kx) < 4000.0 { 12 } else { 4 }
-    .Some(SampleGrid { xs: cuts(ox, kx, rw, w, x0, x1, bits), ys: cuts(oy, ky, rh, h, y0, y1, bits), bits: bits, swap: turned, flip_x: kx < 0.0, flip_y: ky < 0.0, w: w, h: h, out_w: nx, out_h: ny })
+    .Some(SampleGrid { xs: cuts(ox, kx, rw, lead, w, x0, x1, bits), ys: cuts(oy, ky, rh, lead, h, y0, y1, bits), bits: bits, swap: turned, flip_x: kx < 0.0, flip_y: ky < 0.0, w: w, h: h, out_w: nx, out_h: ny })
 }
 
 /// Texels for `n` samples across `px` pixels: from three to three and a half per pixel, in steps, so that sizes that are
@@ -699,7 +699,7 @@ const PROFILED_STEP: u64 = 1 << 14
 /// `real`: how many samples of the image the picture's sides stand for, in samples of the picture.
 fn area_memory(mut d: cos.Doc, o: cos.Obj, mut s: Samples, at: Place, kind: u32) -> Option<Plane> needs { std.tasks.Tasks } {
     if !s.alpha.is_empty() { return .None }
-    let .Some(g) = grid_of(at, s.w, s.h, s.rw, s.rh) else { return .None }
+    let .Some(g) = grid_of(at, s.w, s.h, s.rw, s.rh, s.lead) else { return .None }
     let dv = image_key(mut d, o, "Decode", "D")
     let decode = d.nums(dv)
     if kind == 2 {
@@ -872,12 +872,12 @@ fn area_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
 fn area_plane(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Decoded>, at: Place, kind: u32, dw: f64, dh: f64, mut keep: Again) -> Option<Plane> needs { std.tasks.Tasks } {
     let w = std.num.max(1, image_int(mut d, o, "Width", "W", 0)).to_u64()
     let h = std.num.max(1, image_int(mut d, o, "Height", "H", 0)).to_u64()
-    let .Some(g) = grid_of(at, w, h, w.to_f64(), h.to_f64()) else { return .None }
+    let .Some(g) = grid_of(at, w, h, w.to_f64(), h.to_f64(), 0.0) else { return .None }
     if src is .None { if area_stream(mut d, res, o, g, kind) is .Some(v) { return .Some(move v) } }
     let q = match move src { .Some(x) => move x, .None => image_data(mut d, o) }
     if q.codec is .Fax(p) && keep.id == 0 { if area_fax(mut d, res, o, q.data, p, g, kind) is .Some(v) { return .Some(move v) } }
-    // Wavelets leave detail out well: two samples per pixel are enough for the average. Blocks of cosines need more.
-    let spare = if q.codec is .Jpx { std.f64.max(1.0, std.f64.min(w.to_f64() / std.f64.max(1.0, dw), h.to_f64() / std.f64.max(1.0, dh)) / 2.0).to_u64() } else { std.num.min(block(w, dw), block(h, dh)) }
+    // Wavelets leave detail out well: one sample per pixel is enough, as each is already an average. Blocks of cosines need more.
+    let spare = if q.codec is .Jpx { std.f64.max(1.0, std.f64.min(w.to_f64() / std.f64.max(1.0, dw), h.to_f64() / std.f64.max(1.0, dh))).to_u64() } else { std.num.min(block(w, dw), block(h, dh)) }
     let .Some(s) = samples(mut d, if kind == 1 { .Null } else { res }, o, move q, kind == 2, spare) else { return .None }
     if keep.id != 0 { keep.spare = spare; keep.s = .Some(s.clone()) }
     area_memory(mut d, o, mut s, at, kind)
@@ -941,7 +941,7 @@ fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: O
     let iv = image_key(mut d, o, "Interpolate", "I")
     if iv is .Bool(true) && w < dw && h < dh && !fine_mask(mut d, o, dw, dh) { return NONE }
     let src: Option<cos.Decoded> = if data is .Some(x) { .Some(x.clone()) } else { .None }
-    if grid_of(Place { m: m, box: box }, w.to_u64(), h.to_u64(), w, h) is .None { return NONE }
+    if grid_of(Place { m: m, box: box }, w.to_u64(), h.to_u64(), w, h, 0.0) is .None { return NONE }
     if id != 0 { c.exact.insert(id, used + 1) }
     // Once it has come twice, it may well come again.
     let keep = Again { id: if used > 0 { id } else { 0 } }

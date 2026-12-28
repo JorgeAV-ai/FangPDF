@@ -121,3 +121,26 @@ test "sYCC with a fourth channel that is not opacity becomes RGB too" {
     assert im.comps == 4 && !im.alpha
     assert im.data == [161u8, 243, 80, 220, 40, 53, 0, 170, 0, 165, 248, 128, 255, 0, 147, 0]
 }
+
+test "samples of a halved picture stand where every other one did, not between two" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let d = named("plain")
+        let full = decode_with(d, Options {})?
+        let half = decode_with(d, Options { reduce: 1 })?
+        let on: i64 = 0
+        let between: i64 = 0
+        for y in 1..half.h - 1 { for x in 1..half.w - 1 {
+            // Means of 3 x 3 samples around that one, and of 2 x 2 from it, times 36.
+            let (a, b) = (0i64, 0i64)
+            for j in 0..3u64 { for i in 0..3u64 {
+                let v = full.data[(y * 2 + j - 1) * full.w + x * 2 + i - 1].to_i64()
+                a += v * 4
+                if i > 0 && j > 0 { b += v * 9 }
+            } }
+            let h = half.data[y * half.w + x].to_i64() * 36
+            on += (h - a) * (h - a)
+            between += (h - b) * (h - b)
+        } }
+        assert on < between
+    }
+}
