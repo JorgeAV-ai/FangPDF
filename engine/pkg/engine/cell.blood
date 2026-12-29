@@ -406,7 +406,7 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
         if !shared { let (again, _) = c.draw_cell(mut d, g, g.ink, to, tw, th, grain); px = again.clone(); if id == 0 { tint = [1.0, 1.0, 1.0] } }
         if dust { px = mean(px) }
         c.cell_px += px.len() / 4
-        c.book.sources.push(.Texture(Texture { w: if dust { 1 } else { tw }, h: if dust { 1 } else { th }, thin: if dust { [] } else { halved(px) }, px: if dust { px.clone() } else { [] }, inv: geo.Mat.identity(), wrap: true }))
+        c.book.sources.push(.Texture(Box.new(Texture { w: if dust { 1 } else { tw }, h: if dust { 1 } else { th }, thin: if dust { [] } else { halved(px) }, px: if dust { px.clone() } else { [] }, inv: geo.Mat.identity(), wrap: true })))
         at = (c.book.sources.len() - 1).to_u32()
         fresh = move px
         if id != 0 {
@@ -419,7 +419,7 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
     if id != 0 && !c.cells.contains((name, sides, 0)) { tint = [1.0, 1.0, 1.0] }
     if dust {
         let q: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
-        if c.book.sources[at.to_u64()] is .Texture(t) { q = [t.px[0], t.px[1], t.px[2], t.px[3]] }
+        if c.book.sources[at.to_u64()] is .Texture(tb) { let t = tb.view(); q = [t.px[0], t.px[1], t.px[2], t.px[3]] }
         if q[3] > 0.0 { c.push(Item { rgb: [tint[0] * q[0] / q[3], tint[1] * q[1] / q[3], tint[2] * q[2] / q[3]], alpha: it.alpha * q[3], ..it }) }
         return
     }
@@ -438,26 +438,26 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
     let k = c.softened.get_cloned(soft) ?? NONE
     if k == NONE {
         // Let go of, and now wanted for pixels of another size: again from the start.
-        if c.book.sources[at.to_u64()] is .Texture(t) && t.px.is_empty() && t.thin.is_empty() {
+        if c.book.sources[at.to_u64()] is .Texture(tb) && tb.view().px.is_empty() && tb.view().thin.is_empty() {
             let _ = c.cells.remove(if c.cells.contains((name, sides, 0)) { (name, sides, 0u64) } else { own })
             c.repeat(mut d, it, g, inv, dw, dh)
             return
         }
         if c.cell_px > CELL_POOL * 2 {
             // The sampler wants floats.
-            if c.book.sources[at.to_u64()] is .Texture(t) && t.px.is_empty() {
-                let all = if fresh.is_empty() { widened(t.thin) } else { move fresh }
-                c.book.sources[at.to_u64()] = .Texture(Texture { w: tw, h: th, px: move all, inv: geo.Mat.identity(), wrap: true })
+            if c.book.sources[at.to_u64()] is .Texture(tb) && tb.view().px.is_empty() {
+                let all = if fresh.is_empty() { widened(tb.view().thin) } else { move fresh }
+                c.book.sources[at.to_u64()] = .Texture(Box.new(Texture { w: tw, h: th, px: move all, inv: geo.Mat.identity(), wrap: true }))
             }
             c.book.sources.push(.Tile(TileUse { texture: at, inv: texels, taps: 4, tint: tint }))
             c.push(Item { source: (c.book.sources.len() - 1).to_u32(), ..it })
             return
         }
-        if fresh.is_empty() { if c.book.sources[at.to_u64()] is .Texture(t) { fresh = if t.px.is_empty() { widened(t.thin) } else { t.px.clone() } } }
+        if fresh.is_empty() { if c.book.sources[at.to_u64()] is .Texture(tb) { let t = tb.view(); fresh = if t.px.is_empty() { widened(t.thin) } else { t.px.clone() } } }
         let px: Vec<f32> = []
         if !fresh.is_empty() { px = soften(fresh, tw.to_u64(), th.to_u64(), ex, ey, p, exact) }
         c.cell_px += px.len() / 4
-        c.book.sources.push(.Texture(Texture { w: tw, h: th, px: [], thin: halved(px), inv: geo.Mat.identity(), wrap: true }))
+        c.book.sources.push(.Texture(Box.new(Texture { w: tw, h: th, px: [], thin: halved(px), inv: geo.Mat.identity(), wrap: true })))
         k = (c.book.sources.len() - 1).to_u32()
         c.softened.insert(soft, k)
         c.forget_drawn()
@@ -491,10 +491,10 @@ fn Ctx.forget_drawn(mut c: Ctx) {
     let n: u64 = 0
     while n + 1 < c.drawn.len() && c.drawn_px > DRAWN_POOL {
         let k = c.drawn[n].to_u64()
-        if c.book.sources[k] is .Texture(t) {
+        if c.book.sources[k] is .Texture(tb) { let t = tb.view();
             let (w, h) = (t.w, t.h)
             c.drawn_px -= w.to_u64() * h.to_u64()
-            c.book.sources[k] = .Texture(Texture { w: w, h: h, px: [], inv: geo.Mat.identity(), wrap: true })
+            c.book.sources[k] = .Texture(Box.new(Texture { w: w, h: h, px: [], inv: geo.Mat.identity(), wrap: true }))
         }
         n += 1
     }

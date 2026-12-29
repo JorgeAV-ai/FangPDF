@@ -748,3 +748,28 @@ test "a picture is read where it is in the file, unless something else packs it"
         }
     }
 }
+
+test "what was read last is forgotten, and its numbers are not given again" {
+    let d = new_doc(b"")
+    let src = b"/W 10 /CS [/I /RGB 1 <00FF>] /A 1 /B 2 /C 3 /D 4 /E 5 /F 6 /G 7 /H 8 /J 9 /K 10 /L 11 /M 12 ID x"
+    let (first, _) = d.parse_image_dict(src, 0)
+    let before = d.mark()
+    let (a, _) = d.parse_image_dict(src, 0)
+    let read = d.mark()
+    let list = d.get(a, "CS")
+    d.forget(before, read)
+    assert d.ar.entries.len() == before.entries && d.ar.items.len() == before.items && d.ar.bytes.len() == before.bytes
+    assert d.get(a, "W") == Obj.Null && d.arr_len(list) == 0 && d.dict_len(a) == 0
+    let (b, _) = d.parse_image_dict(src, 0)
+    assert a != b && first != b && d.get(b, "CS") != list
+    assert d.get(first, "M") == Obj.Int(12) && d.get(b, "M") == Obj.Int(12)
+    let other = d.get(b, "CS")
+    assert d.arr_len(other) == 4
+    // With something read after, all of it stays.
+    let from = d.mark()
+    let (c, _) = d.parse_image_dict(src, 0)
+    let to = d.mark()
+    let _ = d.parse_inline(b"[1 2]", 0)
+    d.forget(from, to)
+    assert d.get(c, "M") == Obj.Int(12)
+}

@@ -10,7 +10,7 @@ const PEN_POINTS: f64 = 4.0e6
 /// How many operators the shapes with wide pens have together: what they cost is shared out among all.
 fn wide_ops(todo: [Pending]) -> u64 {
     let n: u64 = 0
-    for q in todo { if q.pen is .Some(k) { let m = q.m; if (std.f64.abs(m.a) + std.f64.abs(m.b) + std.f64.abs(m.c) + std.f64.abs(m.d)) * k.width * 0.5 > WIDE_PEN { n += if q.font == NONE { q.path.ops.len() } else { 64 } } } }
+    for q in todo { if q.pen is .Some(k) { let m = q.m; if (std.f64.abs(m.a) + std.f64.abs(m.b) + std.f64.abs(m.c) + std.f64.abs(m.d)) * k.view().width * 0.5 > WIDE_PEN { n += if q.font == NONE { q.ops() } else { 64 } } } }
     n
 }
 
@@ -93,24 +93,26 @@ const ENOUGH_DASHES: f64 = 2.0e6
 /// or up to sixteen times that when there are too many dashes in all. A blurred pixel is off by half a period at most.
 fn tame_dashes(mut todo: Vec<Pending>, zoom: f64) {
     let any = false
-    for q in todo { if q.pen is .Some(k) { if !k.dash.is_empty() { any = true } } }
+    for q in todo { if q.pen is .Some(k) { if !k.view().dash.is_empty() { any = true } } }
     if !any { return }
     let fine = 0.0078125 * zoom
     for _ in 0..5u64 {
         let sum = 0.0
         for i in 0..todo.len() {
-            if todo[i].pen is .Some(k) {
+            if todo[i].pen is .Some(kb) {
+                let k = kb.view()
                 if k.dash.is_empty() { continue }
-                let pen = k.clone()
-                pen.fine = std.f64.max(fine, unseen(k, todo[i].m))
-                if todo[i].font == NONE { sum += dash_count(todo[i].path, todo[i], pen) }
-                todo[i].pen = .Some(move pen)
+                let pen = finer(k, std.f64.max(fine, unseen(k, todo[i].m)))
+                if todo[i].path is .Some(p) { sum += dash_count(p.view(), todo[i], pen) }
+                todo[i].pen = .Some(Box.new(move pen))
             }
         }
         if !(sum > ENOUGH_DASHES) { return }
         fine *= 2.0
     }
 }
+
+fn finer(k: rast.Stroke, fine: f64) -> rast.Stroke { rast.Stroke { fine: fine, ..k.clone() } }
 
 /// The period in pixels of the dashes of a hairline whose gaps nobody can tell from a paler line, or 0: along the line a pixel gets
 /// at most one dash more or less than its share, less what that share of the dash is, times the width.
@@ -136,7 +138,8 @@ const MOST_WIDE_DASHES: f64 = 1.0e5
 /// Rough size in bytes of a shape once flattened, dashes included.
 fn weight(p: geo.Path, q: Pending) -> u64 {
     let n = (p.ops.len() + 1) * 128
-    if q.pen is .Some(k) {
+    if q.pen is .Some(kb) {
+        let k = kb.view()
         if !k.dash.is_empty() { n += std.f64.min(dash_count(p, q, k), MOST_DASHES).to_u64() * 96 }
         let m = q.m
         let far = (std.f64.abs(m.a) + std.f64.abs(m.b) + std.f64.abs(m.c) + std.f64.abs(m.d)) * k.width * 0.5 > WIDE_PEN
@@ -147,6 +150,7 @@ fn weight(p: geo.Path, q: Pending) -> u64 {
     }
     n
 }
+fn Pending.weight(q: Pending) -> u64 { if q.path is .Some(p) { weight(p.view(), q) } else { 128 } }
 /// Flattened shapes of one page may take this much memory, and more in proportion to the content; those that do not fit stay out.
 const MOST_EDGES: u64 = 2_000_000_000
 /// And this much is worked out before looking at what it took.

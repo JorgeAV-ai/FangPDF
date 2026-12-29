@@ -311,7 +311,7 @@ fn lay_direct(book: Book, it: Item, box: geo.IRect, mut layer: Layer) -> bool {
     // Only images have a source here: chains and strips say 0 for "not a plain color".
     if !(it.op is .Image) || it.source == NONE || it.clip != NONE || it.smask != NONE || !(it.blend is .Normal) || careful(layer) || !layer.alone.is_empty() { return false }
     match book.sources[it.source.to_u64()] {
-        .Film(g, tint) => film_over(g, if tint { .Some(it.rgb) } else { .None }, box, mut layer),
+        .Film(g, tint) => film_over(g.view(), if tint { .Some(it.rgb) } else { .None }, box, mut layer),
         .Web(w) => web_over(w, it.rgb, it.alpha, box, mut layer),
         .Frieze(g) => frieze_over(g, box, mut layer),
         _ => return false,

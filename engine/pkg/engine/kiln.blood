@@ -9,7 +9,7 @@ const KILN_WIDE: u32 = 384
 
 /// Notes a texture down and answers its source.
 fn Ctx.kiln(mut c: Ctx, k: Kiln) -> u32 {
-    c.book.sources.push(.Texture(Texture { w: k.side, h: k.side, px: [], inv: geo.Mat.identity() }))
+    c.book.sources.push(.Texture(Box.new(Texture { w: k.side, h: k.side, px: [], inv: geo.Mat.identity() })))
     let at = (c.book.sources.len() - 1).to_u32()
     c.kilns.push(Kiln { source: at, ..k })
     c.levels.insert(at, k.level)
@@ -73,7 +73,7 @@ fn Ctx.fire(mut c: Ctx, todo: Vec<Kiln>, level: u32) -> u64 needs { std.tasks.Ta
 @derive(Copy) struct KilnJob { k: Kiln, y: u32, rows: u32 }
 const KILN_ROWS: u32 = 16
 fn Ctx.kiln_done(mut c: Ctx, k: Kiln, move v: Vec<f16>) {
-    c.book.sources[k.source.to_u64()] = .Texture(Texture { w: k.side, h: k.side, px: [], thin: move v, inv: geo.Mat.identity() })
+    c.book.sources[k.source.to_u64()] = .Texture(Box.new(Texture { w: k.side, h: k.side, px: [], thin: move v, inv: geo.Mat.identity() }))
 }
 /// Rows from `y0` on of a texture, over clear texels.
 @overflow(wrap)
@@ -85,7 +85,8 @@ fn kiln_rows(book: Book, k: Kiln, y0: u64, mut part: [f16]) needs { color.Jit } 
         if thin_scene(book, k.scene) { let wk = Worker.new(); thin_replay(book, k.scene, box, mut part, mut wk) } else { thin_of(rasterize_part(book, k.scene, box), mut part) }
         return
     }
-    let .Texture(t) = book.sources[k.from.to_u64()] else { return }
+    let .Texture(tb) = book.sources[k.from.to_u64()] else { return }
+    let t = tb.view()
     let n = w - 2
     let row = (n * 2 + 2) * 4
     if t.thin.len() < row * (n * 2 + 2) { return }

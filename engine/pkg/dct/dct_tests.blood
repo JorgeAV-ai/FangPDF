@@ -459,3 +459,22 @@ test "refined scans decode the same on one worker and on many" {
     let many = provide { std.tasks.PoolTasks } { hash_all(files)? }
     for i in 0..one.len() { assert "$i ${one[i]}" == "$i ${many[i]}" }
 }
+
+test "a big image put together as its rows come is the one made from its planes" {
+    let files: Vec<Vec<u8>> = [noise(2560, 1700, 3, 0x22, false, 0), noise(1700, 2560, 3, 0x21, false, 40)]
+    let cut = files[0].clone()
+    cut.truncate(cut.len() / 3)
+    files.push(move cut)
+    provide { std.tasks.PoolTasks } {
+        for f in files {
+            let dec = parse_header(f)?
+            layout(mut dec, 8)?
+            assert dec.w * dec.h >= GATHER_MIN && grows(dec, 1)
+            let planes = decode_scans(f, mut dec, 1)?
+            let old = render(dec, move planes, -1, 1)
+            let im = decode_scaled(f, -1, 100000000, 1)?
+            assert im.w == old.w && im.h == old.h && im.comps == old.comps && im.adobe == old.adobe
+            assert im.data == old.data
+        }
+    }
+}

@@ -4,7 +4,8 @@ namespace engine
 /// Shape number `at`, still to be flattened. `glyph` points into the fonts instead of carrying a path.
 struct Pending {
     at: u32,
-    path: geo.Path,
+    /// Apart, like the pen: most shapes are letters, which have neither.
+    path: Option<Box<geo.Path>> = .None,
     font: u32 = NONE,
     glyph: u32 = 0,
     /// Which of the outlines of [[molds_of]] it is.
@@ -13,7 +14,7 @@ struct Pending {
     twin: u32 = NONE,
     m: geo.Mat,
     view: geo.IRect,
-    pen: Option<rast.Stroke> = .None,
+    pen: Option<Box<rast.Stroke>> = .None,
     /// A fill by the nonzero rule.
     wind: bool = false,
     /// A fill by the even-odd rule.
@@ -21,6 +22,13 @@ struct Pending {
     /// A clip: its lines are looked at more than once, so they do not go into a pool.
     clip: bool = false,
 }
+
+fn pen_of(move k: Option<rast.Stroke>) -> Option<Box<rast.Stroke>> { match move k { .Some(x) => .Some(Box.new(move x)), .None => .None } }
+/// Operators of its own path.
+fn Pending.ops(q: Pending) -> u64 { if q.path is .Some(p) { p.view().ops.len() } else { 0 } }
+/// The lines of its own path.
+fn Pending.flat(q: Pending) -> rast.Edges { if q.path is .Some(p) { flat(p.view(), q) } else { rast.Edges.new() } }
+fn Pending.flat_ink(q: Pending, mut kit: rast.Kit, wide: u64) -> Flat { if q.path is .Some(p) { flat_ink(mut kit, p.view(), q, wide) } else { Flat { edges: rast.Edges.new(), alpha: 1.0 } } }
 
 /// Pixel box that surely holds the shape: control points, plus the reach of the pen.
 fn reach(p: geo.Path, m: geo.Mat, pen: Option<rast.Stroke>) -> geo.IRect {
@@ -38,7 +46,7 @@ fn flat_odd(p: geo.Path, m: geo.Mat, view: geo.IRect) -> rast.Edges {
     if rast.unseam(p) is .Some(q) { rast.flatten_in(q, m, TOL, view) } else { rast.flatten_in(p, m, TOL, view) }
 }
 fn flat(p: geo.Path, q: Pending) -> rast.Edges {
-    if q.pen is .Some(k) { ink(p, q, k, 0).edges } else if q.odd { flat_odd(p, q.m, q.view) } else { rast.flatten_in(p, q.m, TOL, q.view) }
+    if q.pen is .Some(k) { ink(p, q, k.view(), 0).edges } else if q.odd { flat_odd(p, q.m, q.view) } else { rast.flatten_in(p, q.m, TOL, q.view) }
 }
 /// The edges and the opacity they carry: dashes far smaller than a pixel are a solid line of partial coverage. `letter`: they are
 /// those of its mold, and only the box is here.
@@ -46,7 +54,7 @@ struct Flat { edges: rast.Edges, alpha: f32 }
 /// What comes of a handful of shapes: where each is in `pool`, or that it is the next one of `rest`.
 struct Hand { pool: Vec<f32>, spots: Vec<(Spot, f32)>, rest: Vec<rast.Edges> }
 fn flat_ink(mut kit: rast.Kit, p: geo.Path, q: Pending, wide: u64) -> Flat {
-    if q.pen is .Some(k) { let i = ink_by(mut kit, p, q, k, wide); return Flat { edges: std.mem.replace(mut i.edges, rast.Edges { lines: [], box: geo.IRect {} }), alpha: i.alpha.to_f32() } }
+    if q.pen is .Some(k) { let i = ink_by(mut kit, p, q, k.view(), wide); return Flat { edges: std.mem.replace(mut i.edges, rast.Edges { lines: [], box: geo.IRect {} }), alpha: i.alpha.to_f32() } }
     Flat { edges: if q.odd { flat_odd(p, q.m, q.view) } else { rast.flatten_by(mut kit, p, q.m, TOL, q.view) }, alpha: 1.0 }
 }
 
@@ -117,17 +125,17 @@ fn Ctx.settle_some(mut c: Ctx, early: bool) needs { std.tasks.Tasks, color.Jit }
     let wide = wide_ops(todo)
     let work: u64 = 0
     let many: u64 = 0
-    for q in todo { let w = if q.font == NONE { q.path.ops.len() + 8 } else { 32 }; work += w; if w >= 64 { many += 1 } }
+    for q in todo { let w = if q.font == NONE { q.ops() + 8 } else { 32 }; work += w; if w >= 64 { many += 1 } }
     // Huge paths one by one, each by all the workers.
     if work >= HEAP_MIN && todo.len() < 256 {
         for i in 0..todo.len() {
-            if todo[i].font != NONE || !(todo[i].pen is .None) || todo[i].path.ops.len() < HEAP_MIN { continue }
+            if todo[i].font != NONE || !(todo[i].pen is .None) || todo[i].ops() < HEAP_MIN { continue }
             // Those that look at a clip want its edges.
             let clip = false
             for q in c.book.clips { if q.shape == todo[i].at { clip = true } }
-            c.book.place(todo[i].at, flat_heap(todo[i].path, todo[i].m, todo[i].view, todo[i].wind, !clip), false)
+            if todo[i].path is .Some(p) { c.book.place(todo[i].at, flat_heap(p.view(), todo[i].m, todo[i].view, todo[i].wind, !clip), false) }
             // Nothing left to do for it below.
-            todo[i].path = geo.Path.new()
+            todo[i].path = .None
             todo[i].at = NONE
         }
         todo.retain { q => q.at != NONE }
@@ -135,7 +143,7 @@ fn Ctx.settle_some(mut c: Ctx, early: bool) needs { std.tasks.Tasks, color.Jit }
     // A curve takes a fifth of a microsecond or more; a few paths of many are worth sharing out too.
     if todo.len() < LAZY_MIN && work < 4096 && !(many >= 4 && work >= 512) {
         let kit = rast.Kit.new()
-        for q in todo { if c.settle_by.late() || c.edge_bytes > c.most_edges { c.stopped = true; break }; if place_found(mut c.found, mut c.book, mut c.edge_bytes, q.at) { continue }; let r = if q.font == NONE { flat_ink(mut kit, q.path, q, wide) } else { flat_ink(mut kit, c.fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }; c.edge_bytes += r.edges.lines.len() * 4; c.place(q.at, mut r) }
+        for q in todo { if c.settle_by.late() || c.edge_bytes > c.most_edges { c.stopped = true; break }; if place_found(mut c.found, mut c.book, mut c.edge_bytes, q.at) { continue }; let r = if q.font == NONE { q.flat_ink(mut kit, wide) } else { flat_ink(mut kit, c.fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }; c.edge_bytes += r.edges.lines.len() * 4; c.place(q.at, mut r) }
         c.found.clear()
         return
     }
@@ -154,7 +162,7 @@ fn Ctx.settle_some(mut c: Ctx, early: bool) needs { std.tasks.Tasks, color.Jit }
         let to = from
         let bytes: u64 = 0
         while to < todo.len() && to - from < most && (bytes < EDGE_STEP || to == from) {
-            bytes += if todo[to].twin != NONE { 0 } else if todo[to].font == NONE { weight(todo[to].path, todo[to]) } else { 4096 }
+            bytes += if todo[to].twin != NONE { 0 } else if todo[to].font == NONE { todo[to].weight() } else { 4096 }
             to += 1
         }
         // The lines of a letter are those of all like it, moved when it is drawn: of its own they would take more room than the
@@ -185,7 +193,7 @@ fn Ctx.settle_some(mut c: Ctx, early: bool) needs { std.tasks.Tasks, color.Jit }
                 // Late: what is not ready stays empty.
                 if deadline.late() { out.spots.push((Spot {}, 1.0)); out.rest.push(rast.Edges { lines: [], box: geo.IRect {} }); continue }
                 let q: view Pending = all[k.to_u64()]
-                let f = if q.font == NONE { flat_ink(mut kit, q.path, q, wide) } else { flat_ink(mut kit, fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }
+                let f = if q.font == NONE { q.flat_ink(mut kit, wide) } else { flat_ink(mut kit, fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }
                 // Crowds go together, or each would have its own piece of memory.
                 if crowd && !q.clip { if pack(f.edges, mut out.pool) is .Some(s) { out.spots.push((s, f.alpha)); continue } }
                 out.spots.push((Spot {}, f.alpha))
@@ -218,7 +226,7 @@ fn Ctx.settle_some(mut c: Ctx, early: bool) needs { std.tasks.Tasks, color.Jit }
                     c.edge_bytes += e.lines.len() * 4
                     c.book.place(todo[i].at, move e, false)
                 }
-                todo[i].path = geo.Path.new()
+                todo[i].path = .None
                 j += 1
             }
         }
@@ -239,7 +247,7 @@ fn Ctx.place(mut c: Ctx, at: u32, mut f: Flat) {
 /// Shapes that wait before some are flattened ahead of time: a million of them take more memory than what they become.
 const EARLY: u64 = 1 << 15
 fn waits(q: Pending, letters: bool) -> bool {
-    if q.pen is .Some(k) { letters || !k.dash.is_empty() } else { letters && q.font == NONE }
+    if q.pen is .Some(k) { letters || !k.view().dash.is_empty() } else { letters && q.font == NONE }
 }
 /// Flattens what waits when it is a lot. Not when looking at all of it together may say something: how fine the dashes can
 /// be, what the wide pens may cost, or which clips follow one another (chain.blood).
@@ -332,7 +340,7 @@ fn Ctx.bake(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
             i += 1
             if strips[i - 1].1 == 0 { px = move part; px.reserve(o.w.to_u64() * o.h.to_u64() * 4 - px.len()) } else { px.append_copy(part) }
             if i == strips.len() || strips[i].1 == 0 {
-                c.book.sources[o.source.to_u64()] = .Texture(Texture { w: o.w, h: o.h, px: std.mem.take(mut px), inv: geo.Mat.identity() })
+                c.book.sources[o.source.to_u64()] = .Texture(Box.new(Texture { w: o.w, h: o.h, px: std.mem.take(mut px), inv: geo.Mat.identity() }))
             }
         }
         left -= now.len() + c.fire(kilns, level)

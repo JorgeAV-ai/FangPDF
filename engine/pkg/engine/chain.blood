@@ -78,11 +78,11 @@ fn Ctx.fills_clip(mut c: Ctx, it: Item) -> bool {
         return if c.book.cast(it.shape, mut e) { relate(e, it.even_odd, box) is .Covers } else { relate(c.book.edges[c.book.own(it.shape)], it.even_odd, box) is .Covers }
     }
     if c.pending[k].font != NONE || c.pending[k].pen is .Some(_) { return false }
-    if covers_box(c.pending[k].path, c.pending[k].m, box) { return true }
-    if c.pending[k].path.ops.len() > 64 { return false }
+    if c.pending[k].path is .Some(p) { if covers_box(p.view(), c.pending[k].m, box) { return true } }
+    if c.pending[k].ops() > 64 { return false }
     let i = found_at(c.found, it.shape)
     if i == c.found.len() || c.found[i].at != it.shape {
-        c.found.insert(i, Found { at: it.shape, edges: flat(c.pending[k].path, c.pending[k]) }) catch { std.NotFound { .. } => { return false } }
+        c.found.insert(i, Found { at: it.shape, edges: c.pending[k].flat() }) catch { std.NotFound { .. } => { return false } }
     }
     relate(c.found[i].edges, it.even_odd, box) is .Covers
 }
@@ -244,12 +244,13 @@ fn Ctx.tidy(mut c: Ctx, mut items: Vec<Item>) {
     c.pending.retain { q => shapes[q.at.to_u64()] }
 }
 
+fn Pending.ring(q: Pending, even_odd: bool, mut out: Vec<f32>) -> Ring { if q.path is .Some(p) { ring_of(p.view(), q.m, even_odd, q.view, mut out) } else { ring_of(geo.Path.new(), q.m, even_odd, q.view, mut out) } }
 fn part_of(book: Book, pending: [Pending], steps: [Step]) -> ChainPart {
     let out = ChainPart { rings: Vec.with_capacity(steps.len()), steps: Vec.with_capacity(steps.len()), edges: [], cores: [], drift: [], tables: [], cuts: [] }
     for s in steps {
         let cl = book.clips[s.clip.to_u64()]
         let k = waiting(pending, cl.shape)
-        out.rings.push(if k < pending.len() && pending[k].font == NONE && pending[k].pen is .None { ring_of(pending[k].path, pending[k].m, cl.even_odd, pending[k].view, mut out.edges) }
+        out.rings.push(if k < pending.len() && pending[k].font == NONE && pending[k].pen is .None { pending[k].ring(cl.even_odd, mut out.edges) }
             else { ring_of_edges(book.edges[book.own(cl.shape)].lines, cl.even_odd, mut out.edges) })
         out.steps.push(s)
         out.cuts.push(if cl.cut { cl.box } else { geo.IRect {} })

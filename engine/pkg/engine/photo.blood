@@ -19,13 +19,14 @@ fn photo_band(book: Book, scene: u32, order: [u32], some: bool, w: u32, box: geo
         }
         let first = ((box.y0.to_u64() % BAND) * w.to_u64() + box.x0.to_u64()) * 3
         match book.sources[it.source.to_u64()] {
-            .Texture(t) => return near_bytes(t, t.inv, t.taps, t.bilinear, box, w.to_u64() * 3, mut rows[first..]),
+            .Texture(t) => return near_bytes(t.view(), t.view().inv, t.view().taps, t.view().bilinear, box, w.to_u64() * 3, mut rows[first..]),
             .Tile(u) => {
                 if u.tint[0] * u.tint[1] * u.tint[2] != 1.0 { return false }
-                if book.sources[u.texture.to_u64()] is .Texture(t) { return near_bytes(t, u.inv, u.taps, u.bilinear, box, w.to_u64() * 3, mut rows[first..]) }
+                if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); return near_bytes(t, u.inv, u.taps, u.bilinear, box, w.to_u64() * 3, mut rows[first..]) }
                 return false
             },
-            .Picture(p) => {
+            .Picture(pb) => {
+                let p = pb.view()
                 if p.box.meet(box) != box || !(p.ink is .None) || !p.a.rows.is_empty() || (p.v.n != 3 && p.v.n != 1) || !p.v.raw.is_empty() { return false }
                 let wide = box.w().to_u64()
                 for y in 0..box.h().to_u64() {

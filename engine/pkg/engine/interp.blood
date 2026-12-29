@@ -162,6 +162,9 @@ pub struct Ctx {
     /// Memory the flattened shapes take.
     edge_bytes: u64 = 0,
     most_edges: u64 = MOST_EDGES,
+    /// The text being read goes on in another; and it ended inside an image, which was left for then.
+    more: bool = false,
+    torn: bool = false,
     /// Visible box of the open pile of dabs, and how many piles already have their boxes.
     /// What other pages left, and whether this one may use it.
     keep: Keep,
@@ -285,7 +288,7 @@ fn Ctx.paint_shape(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move q: P
     let box = bounds.meet(s.clip_box)
     if box.is_empty() || ink.none || c.hidden > 0 { return }
     if !(ink.pattern is .Null) {
-        let e = if q.font == NONE { flat(q.path, q) } else { flat(c.fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q) }
+        let e = if q.font == NONE { q.flat() } else { flat(c.fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q) }
         c.paint_edges(mut d, res, s, move e, even_odd, ink, alpha, depth)
         return
     }
@@ -301,10 +304,12 @@ fn Ctx.paint_shape(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move q: P
 
 /// Clips to a path; curved or long ones are flattened later.
 fn Ctx.clip_path(mut c: Ctx, mut s: State, move p: geo.Path, m: geo.Mat, even_odd: bool) {
-    let q = Pending { at: 0, path: move p, m: m, view: roomy(s.clip_box), clip: true }
-    if q.path.ops.len() <= 12 && q.path.pts.len() <= 24 { let e = flat(q.path, q); c.add_clip(mut s, move e, even_odd); return }
+    let short = p.ops.len() <= 12 && p.pts.len() <= 24
+    let near = if short { geo.IRect {} } else { reach(p, m, .None) }
+    let q = Pending { at: 0, path: .Some(Box.new(move p)), m: m, view: roomy(s.clip_box), clip: true }
+    if short { let e = q.flat(); c.add_clip(mut s, move e, even_odd); return }
     let was = s.clip_box
-    s.clip_box = s.clip_box.meet(reach(q.path, m, .None))
+    s.clip_box = s.clip_box.meet(near)
     if s.clip_box.is_empty() { return }
     let shape = c.later(move q)
     c.clip_node(mut s, shape, even_odd, was)
@@ -772,7 +777,7 @@ fn Ctx.tile(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
         }
         let sc = c.seal_soon(move saved, std.num.max(sw, sh))
         c.blended = blended
-        c.book.sources.push(.Texture(Texture { w: sw, h: sh, px: [], inv: geo.Mat.identity() }))
+        c.book.sources.push(.Texture(Box.new(Texture { w: sw, h: sh, px: [], inv: geo.Mat.identity() })))
         at = (c.book.sources.len() - 1).to_u32()
         c.ovens.push(Oven { source: at, scene: sc, w: sw, h: sh, level: c.deep + 1 })
         c.levels.insert(at, c.deep + 1)
@@ -854,7 +859,7 @@ fn Ctx.echo(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
         if box.is_empty() { old.source = BLANK; c.items = move saved } else {
             c.echo_px += area
             let sc = c.seal_soon(move saved, std.num.max(c.size[0], c.size[1]))
-            c.book.sources.push(.Texture(Texture { w: box.w().to_u32(), h: box.h().to_u32(), px: [], inv: geo.Mat.identity() }))
+            c.book.sources.push(.Texture(Box.new(Texture { w: box.w().to_u32(), h: box.h().to_u32(), px: [], inv: geo.Mat.identity() })))
             old.source = (c.book.sources.len() - 1).to_u32()
             old.x = box.x0 + room.x0
             old.y = box.y0 + room.y0
@@ -935,7 +940,7 @@ fn Ctx.form(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
         let work = u.work
         let area = u.area
         if u.uses < ECHO_USES && c.pending.len() >= waiting && before <= c.items.len() {
-            for q in c.pending.view_of()[waiting..c.pending.len()] { work += (if q.font == NONE { q.path.ops.len() } else { 32 }) }
+            for q in c.pending.view_of()[waiting..c.pending.len()] { work += (if q.font == NONE { q.ops() } else { 32 }) }
             let box = geo.IRect {}
             for it in c.items.view_of()[before..c.items.len()] { if !it.box.is_empty() { box = if box.is_empty() { it.box } else { join_box(box, it.box) } } }
             area += box.w().to_u64() * box.h().to_u64()
@@ -1002,12 +1007,12 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
             let .Some(r) = move done else { return }
             let (x0, y0, x1, y1) = (r.part[0], r.part[1], r.part[2], r.part[3])
             if x1 > 0 && (x1 - x0) * (y1 - y0) < r.w * r.h {
-                c.book.sources.push(.Texture(Texture { w: (x1 - x0).to_u32(), h: (y1 - y0).to_u32(), px: [], raw: std.mem.take(mut r.raw), tone: std.mem.take(mut r.tone), inv: geo.Mat.identity(), bilinear: r.smooth }))
+                c.book.sources.push(.Texture(Box.new(Texture { w: (x1 - x0).to_u32(), h: (y1 - y0).to_u32(), px: [], raw: std.mem.take(mut r.raw), tone: std.mem.take(mut r.tone), inv: geo.Mat.identity(), bilinear: r.smooth })))
                 let to = texels(m, r.real[0], r.real[1]).then(geo.Mat.translate(-x0.to_f64(), -y0.to_f64()))
                 c.book.sources.push(.Tile(TileUse { texture: (c.book.sources.len() - 1).to_u32(), inv: to, taps: taps_for(r.ratio), bilinear: r.smooth && r.ratio < 1.0 }))
                 source = (c.book.sources.len() - 1).to_u32()
             } else {
-                c.book.sources.push(.Texture(Texture { w: r.w.to_u32(), h: r.h.to_u32(), px: std.mem.take(mut r.px), raw: std.mem.take(mut r.raw), bits: std.mem.take(mut r.bits), worth: r.worth, tone: std.mem.take(mut r.tone), inv: geo.Mat.identity(), bilinear: r.smooth, real: r.real }))
+                c.book.sources.push(.Texture(Box.new(Texture { w: r.w.to_u32(), h: r.h.to_u32(), px: std.mem.take(mut r.px), raw: std.mem.take(mut r.raw), bits: std.mem.take(mut r.bits), worth: r.worth, tone: std.mem.take(mut r.tone), inv: geo.Mat.identity(), bilinear: r.smooth, real: r.real })))
                 at = (c.book.sources.len() - 1).to_u32()
                 if id != 0 { c.rasters.insert(key, at) }
             }
@@ -1017,7 +1022,7 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
             let th: u64 = 1
             let smooth = false
             let real = [1.0f64, 1.0]
-            if c.book.sources[at.to_u64()] is .Texture(t) { tw = t.w.to_u64(); th = t.h.to_u64(); smooth = t.bilinear; real = if t.real[0] > 0.0 && t.real[1] > 0.0 { t.real } else { [tw.to_f64(), th.to_f64()] } }
+            if c.book.sources[at.to_u64()] is .Texture(tb) { let t = tb.view(); tw = t.w.to_u64(); th = t.h.to_u64(); smooth = t.bilinear; real = if t.real[0] > 0.0 && t.real[1] > 0.0 { t.real } else { [tw.to_f64(), th.to_f64()] } }
             let ratio = std.f64.max(tw.to_f64() / std.f64.max(1.0, dw), th.to_f64() / std.f64.max(1.0, dh))
             c.book.sources.push(.Tile(TileUse { texture: at, inv: texels(m, real[0], real[1]), taps: taps_for(ratio), bilinear: smooth && ratio < 1.0 }))
             source = (c.book.sources.len() - 1).to_u32()
@@ -1165,7 +1170,7 @@ fn Ctx.show(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut s: State, mut t: TextS
                     let p = (k / 2).to_u64()
                     if !c.fonts[fi].paths[p].is_empty() {
                         let b = c.fonts[fi].bounds(p, q.ctm).cover()
-                        c.paint_shape(mut d, res, q, Pending { at: 0, path: geo.Path.new(), font: fi.to_u32(), glyph: p.to_u32(), m: q.ctm, view: roomy(q.clip_box) }, b, k % 2 == 1, q.fill, q.fill_alpha, depth)
+                        c.paint_shape(mut d, res, q, Pending { at: 0, font: fi.to_u32(), glyph: p.to_u32(), m: q.ctm, view: roomy(q.clip_box) }, b, k % 2 == 1, q.fill, q.fill_alpha, depth)
                     }
                     let (x, _) = fm.vec(w, 0.0)
                     let extra = s.char_space + if code == 32 { s.word_space } else { 0.0 }
@@ -1209,12 +1214,12 @@ fn Ctx.draw_glyph(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, mut t: Tex
         let v = roomy(s.clip_box)
         let g = c.fonts[fi].bounds(k, m)
         if mode == 0 && !bold && g.x1 - g.x0 < NOTHING && g.y1 - g.y0 < NOTHING { return }
-        let q = Pending { at: 0, path: geo.Path.new(), font: fi.to_u32(), glyph: k.to_u32(), m: m, view: v }
+        let q = Pending { at: 0, font: fi.to_u32(), glyph: k.to_u32(), m: m, view: v }
         c.paint_shape(mut d, res, s, move q, g.cover(), false, s.fill, s.fill_alpha, depth)
         if bold {
             let pen: Option<rast.Stroke> = .Some(rast.Stroke { width: 0.03, join: .Round })
             let b = reach(c.fonts[fi].paths[k], m, pen)
-            c.paint_shape(mut d, res, s, Pending { at: 0, path: geo.Path.new(), font: fi.to_u32(), glyph: k.to_u32(), m: m, view: v, pen: move pen }, b, false, s.fill, s.fill_alpha, depth)
+            c.paint_shape(mut d, res, s, Pending { at: 0, font: fi.to_u32(), glyph: k.to_u32(), m: m, view: v, pen: pen_of(move pen) }, b, false, s.fill, s.fill_alpha, depth)
         }
     }
     if lines {
@@ -1240,7 +1245,7 @@ fn Ctx.stroke_path(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move p: g
     let pen: Option<rast.Stroke> = .Some(rast.Stroke { width: s.width, cap: s.cap, join: s.join, miter: s.miter, dash: c.dash_of(s), phase: s.phase })
     if s.cap is .Square { p = drop_points(move p); if p.is_empty() { return } }
     let b = reach(p, s.ctm, pen)
-    c.paint_shape(mut d, res, s, Pending { at: 0, path: move p, m: s.ctm, view: roomy(s.clip_box), pen: move pen }, b, false, s.line, s.line_alpha, depth)
+    c.paint_shape(mut d, res, s, Pending { at: 0, path: .Some(Box.new(move p)), m: s.ctm, view: roomy(s.clip_box), pen: pen_of(move pen) }, b, false, s.line, s.line_alpha, depth)
 }
 
 // ---- the operator loop ----
@@ -1333,6 +1338,9 @@ struct Frame {
     pending: u8 = 0,
     t: TextState,
     marks: Vec<bool> = [],
+    /// The text ended before the operator of what begins at `left`, or inside an image.
+    loose: bool = false,
+    left: u64 = 0,
 }
 fn Frame.new(s: State) -> Frame {
     Frame { name: (0, 0), str_: (0, 0), s: s, path: geo.Path.new(), t: TextState { tm: geo.Mat.identity(), lm: geo.Mat.identity(), clip: [], clip_box: geo.IRect {}, clipping: false } }
@@ -1346,8 +1354,11 @@ fn Ctx.run(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], s0: State, depth
     if depth > MAX_DEPTH + 4 || c.stopped { return }
     let f = Frame.new(s0)
     let hidden0 = c.hidden
+    let more0 = c.more
+    c.more = false
     let device0 = c.take_defaults(mut d, res)
     c.read_on(mut d, res, src, mut f, depth)
+    c.more = more0
     c.device = device0
     c.hidden = hidden0
 }
@@ -1374,6 +1385,7 @@ fn Ctx.play_all(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Fram
             on = c.play(mut d, res, t.text, mut f, t, id.to_u32(), depth)
             f.name = (0, 0)
         }
+        if t.dangling && i + 1 == all.len() && !f.loose { f.loose = true; f.left = t.left }
         if !t.runs.is_empty() || !t.marches.is_empty() || !t.peels.is_empty() { t.text = []; c.book.tapes[id] = move t }
         i += 1
     }
@@ -1492,7 +1504,10 @@ fn Ctx.play(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, t
             let at = a
             // Each stretch of damaged contents may go on far past its end, up to that of the page, after something never closed.
             let most = if c.beyond > BEYOND_MAX { std.num.min(src.len(), b + 4096) } else { src.len() }
-            while at < b { if !c.step(mut d, res, src[0..most], mut f, mut at, depth) { if c.stopped { return false }; break } }
+            let more = c.more
+            if most < src.len() { c.more = false }
+            while at < b { if !c.step(mut d, res, src[0..most], mut f, mut at, depth) { if c.stopped || (c.more && f.loose) { return false }; break } }
+            c.more = more
             c.beyond += at.saturating_sub(b)
         }
     }
@@ -1546,10 +1561,11 @@ fn Ctx.step(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, m
     f.str_ = (0, 0)
     let inside = false
     let named = false
+    let begin = at
     loop {
         let tok = next(mut d, src, mut at, mut f.text)
         match tok {
-            .End => return false,
+            .End => { if c.more { f.loose = true; f.left = begin }; return false },
             .Num(x) => { if inside { f.list.push(tok) } else { if f.num.len() >= STACK { f.num.clear() }; f.num.push(x) } },
             .Name { a, b } => { f.name = (a, b); named = true },
             .Str { a, b } => { if inside { f.list.push(tok) } else { f.str_ = (a, b) } },
@@ -1564,7 +1580,10 @@ fn Ctx.step(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, m
                 }
                 // In damaged contents, one without a name is not one more of the last shading, which may fill the page.
                 if v is .Shade && !named { return c.tick() }
-                if v is .Inline { at = c.inline_image(mut d, res, src, at, f.s, depth) } else { c.exec(mut d, res, src, mut f, v, at, depth) }
+                if v is .Inline {
+                    at = c.inline_image(mut d, res, src, at, f.s, depth)
+                    if c.torn { c.torn = false; f.loose = true; f.left = begin; return false }
+                } else { c.exec(mut d, res, src, mut f, v, at, depth) }
                 return c.tick()
             },
         }
@@ -1631,7 +1650,7 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
                         let b = reach(f.path, q.ctm, .None)
                         if !b.meet(q.clip_box).is_empty() {
                             let p = if last && !lines { std.mem.replace(mut f.path, geo.Path.new()) } else { f.path.clone() }
-                            c.paint_shape(mut d, res, q, Pending { at: 0, path: move p, m: q.ctm, view: roomy(q.clip_box) }, b, eo, q.fill, q.fill_alpha, depth)
+                            c.paint_shape(mut d, res, q, Pending { at: 0, path: .Some(Box.new(move p)), m: q.ctm, view: roomy(q.clip_box) }, b, eo, q.fill, q.fill_alpha, depth)
                         }
                     }
                     if lines {
@@ -1743,9 +1762,14 @@ fn Ctx.inline_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], at: u64
         c.image(mut d, res, q.o, .Some(std.mem.replace(mut q.data, cos.Decoded { data: [], codec: .None, complete: true })), s, depth)
         return q.after
     } }
+    let before = d.mark()
     let (o, p) = d.parse_image_dict(src, at)
+    let read = d.mark()
+    let kept = false
+    if c.more && p >= src.len() { c.torn = true; return at }
     if !is_dict(o) { return std.num.max(p, at) }
     let (begin, end, after) = inline_span(mut d, res, src, p, o)
+    if c.more && end == src.len() { c.torn = true; return at }
     let q = d.decode_with(o, src[begin..end], MAX_STREAM)
     if again && c.inline_bytes < INLINES_MOST && is_stencil(mut d, o) && (q.codec is .None | .Fax(_)) {
         let w = std.num.max(0, image_int(mut d, o, "Width", "W", 0)).to_u64()
@@ -1755,10 +1779,13 @@ fn Ctx.inline_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], at: u64
                 c.inline_bytes += v.data.len() + 256
                 q = cos.Decoded { data: std.mem.take(mut v.data), codec: .None, complete: true }
                 c.inlines.insert(key, Inline { o: o, after: after, data: q.clone() })
+                kept = true
             } }
         }
     }
     c.image(mut d, res, o, .Some(move q), s, depth)
+    // There may be a hundred thousand in a page, and nobody asks for its keys again.
+    if !kept { d.forget(before, read) }
     after
 }
 

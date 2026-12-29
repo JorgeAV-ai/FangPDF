@@ -1242,3 +1242,36 @@ test "what surrounds thousands of arrays that never end is painted" {
         assert at(v, 75, 50) == [255u8, 0, 0] && at(v, 25, 50) == [0u8, 0, 255]
     }
 }
+
+/// A page of 100 x 100 whose contents are all of `parts`, read the ordinary way.
+fn in_parts(parts: Vec<str>) -> Vec<u8> needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    let s = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+    s.push("3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ExtGState<</G0<</ca 0.5>>>>>>/Contents[")
+    for i in 0..parts.len() { s.push(" ${10 + i} 0 R") }
+    s.push("]>>endobj\n")
+    for i in 0..parts.len() { s.push("${10 + i} 0 obj<</Length ${parts[i].len()}>>stream\n${parts[i]}\nendstream endobj\n") }
+    s.push("trailer<</Root 1 0 R>>\n%%EOF")
+    let b = std.bytes.of_str(s)
+    let r = try cos.Doc.open(b)
+    let .Ok(d) = move r else { return [] }
+    let p = try render_as(mut d, 1, 100, true)
+    let .Ok(m) = move p else { return [] }
+    std.mem.take(mut m.rgb)
+}
+
+test "contents cut in streams draw as if they were one, wherever they are cut" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // Enough for a piece of its own: what matters is at the end of each stream.
+        let long = "0.5 g 1 1 2 2 re f\n".repeat(60_000)
+        assert long.len() > PIECE
+        let a = "$long q 1 0 0 1 10 10 cm /G0"
+        let b = "gs 1 0 0 rg 0 0 20 20 re f $long 40"
+        let c = "40 20 20 re f $long q 30 0 0 30 50 50 cm BI /W 8 /H 8 /BPC 1 /CS /G ID ABC"
+        let e = "DEFGH\nEI Q Q 0 0 1 rg 5 80 15 15 re f"
+        let one = in_parts(["$a\n$b\n$c\n$e"])
+        let cut = in_parts([a, b, c, e])
+        assert at(one, 20, 80) == [255u8, 128, 128]
+        assert at(one, 10, 10) == [0u8, 0, 255]
+        assert one == cut
+    }
+}

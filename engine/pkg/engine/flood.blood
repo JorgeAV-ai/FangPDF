@@ -260,7 +260,7 @@ fn Ctx.follow(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, move parts: Vec<Part>, s
                 if see_through(f.s) || (tint != 0 && !(ink.pattern is .Null)) { ok = false; continue }
                 if c.hidden > 0 || (tint != 0 && ink.none) { continue }
                 let box = g.box().meet(f.s.clip_box)
-                c.book.sources.push(.Film(move g, tint != 0))
+                c.book.sources.push(.Film(Box.new(move g), tint != 0))
                 c.push(Item { op: .Image, clip: f.s.clip, rgb: ink.rgb, source: (c.book.sources.len() - 1).to_u32(), box: box })
             },
             .Dots(g) => {

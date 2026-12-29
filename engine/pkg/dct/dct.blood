@@ -28,6 +28,10 @@ pub fn decode_scaled(data: [u8], transform: i64, max_pixels: u64, denom: u64) ->
     if dec.w == 0 || dec.h == 0 { fail .Malformed }
     if dec.w * dec.h > max_pixels { fail .TooBig }
     layout(mut dec, 8 / denom)?
+    if !dec.progressive && dec.w * dec.h / (denom * denom) >= GATHER_MIN && grows(dec, denom) { if Flow.open(data, max_pixels, denom) is .Some(f) {
+        let got = f.run(transform, Gather { room: f.w * f.h * f.comps })
+        return Image { w: f.w, h: f.h, comps: f.comps, adobe: dec.adobe, data: std.mem.take(mut got.data) }
+    } }
     let planes = decode_scans(data, mut dec, denom)?
     render(dec, move planes, transform, denom)
 }

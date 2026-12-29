@@ -212,6 +212,20 @@ pub fn Doc.parse_inline(mut d: Doc, src: [u8], at: u64) -> (Obj, u64) {
     if end >= src.len() && end - p >= LOST_LEAST { d.lost += end - p }
     (o, if end > at { end } else { at + 1 })
 }
+/// What there is read of objects, for [[Doc.forget]].
+pub fn Doc.mark(d: Doc) -> Mark { mark(d.ar) }
+/// Gives back the room of what was read from `from` to `to`, if nothing came after. Those objects are empty from now on, but
+/// their numbers are not used again: they may be the key of something.
+pub fn Doc.forget(mut d: Doc, from: Mark, to: Mark) {
+    if mark(d.ar) != to || from.streams != to.streams { return }
+    for i in from.arrs..to.arrs { d.ar.arrs[i] = Run { at: 0, len: 0 } }
+    for i in from.dicts..to.dicts { d.ar.dicts[i] = DictRec { at: 0, len: 0, index: 0 } }
+    for i in from.strs..to.strs { d.ar.strs[i] = Run { at: 0, len: 0 } }
+    d.ar.items.truncate(from.items)
+    d.ar.entries.truncate(from.entries)
+    d.ar.index.truncate(from.index)
+    d.ar.bytes.truncate(from.bytes)
+}
 /// The keys and values between `BI` and `ID`, for a caller that already read `BI`.
 pub fn Doc.parse_image_dict(mut d: Doc, src: [u8], at: u64) -> (Obj, u64) {
     if d.lost > LOST_MAX { return (.Null, std.num.max(src.len(), at)) }

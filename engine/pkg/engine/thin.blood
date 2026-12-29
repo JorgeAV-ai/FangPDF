@@ -10,7 +10,8 @@ fn thin_scene(book: Book, scene: u32) -> bool {
         if it.op is .Skip { continue }
         if !(it.op is .Image) || it.source == NONE || it.shape != NONE || !(quick(it.blend) || (it.blend is .Normal)) { return false }
         let .Still(u) = book.sources[it.source.to_u64()] else { return false }
-        let .Texture(t) = book.sources[u.texture.to_u64()] else { return false }
+        let .Texture(tb) = book.sources[u.texture.to_u64()] else { return false }
+        let t = tb.view()
         if t.thin.len() < t.w.to_u64() * t.h.to_u64() * 4 || t.w < 3 || t.h < 3 || !tame(u.inv) { return false }
     }
     true
@@ -172,7 +173,8 @@ fn thin_replay(book: Book, scene: u32, box: geo.IRect, mut px: [f16], mut w: Wor
         if b.is_empty() || (it.clip != NONE && !clip_mask(book, scene, it.clip, i, box, mut stack, [], mut w.scratch)) { continue }
         if book.deadline.late() { break }
         let .Still(u) = book.sources[it.source.to_u64()] else { continue }
-        let .Texture(t) = book.sources[u.texture.to_u64()] else { continue }
+        let .Texture(tb) = book.sources[u.texture.to_u64()] else { continue }
+        let t = tb.view()
         let masked = it.clip != NONE || it.smask != NONE
         if masked { solid_mask(b, mut m); limit(book, it, stack, box, mut m, mut w); b = m.box; if b.is_empty() { continue } }
         let n = b.w().to_u64()

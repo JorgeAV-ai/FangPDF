@@ -1228,7 +1228,7 @@ fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: O
         let none = Again {}
         if area_raster(mut d, res, o, if data is .Some(x) { .Some(x.clone()) } else { .None }, Place { m: m, box: reach }, ink, dw, dh, is_stencil(mut d, o), mut none) is .Some(p) {
             c.exact_bytes += room * (p.v.n + (if p.a.rows.is_empty() { 0 } else { 1 }))
-            c.book.sources.push(.Picture(move p))
+            c.book.sources.push(.Picture(Box.new(move p)))
             let at = (c.book.sources.len() - 1).to_u32()
             c.exact.insert(id, Exact { times: used + 1, m: m, tint: tint, box: reach, source: at })
             return at
@@ -1253,7 +1253,7 @@ fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: O
         let first = c.book.marks.len()
         for y in 0..p.v.rows.len() { c.book.marks.push_bytes(p.v.row(y)) }
         c.book.sources.push(.Mark(Mark { box: area, at: first, ink: q }))
-    } else { c.book.sources.push(.Picture(move p)) }
+    } else { c.book.sources.push(.Picture(Box.new(move p))) }
     let last = (c.book.sources.len() - 1).to_u32()
     if id != 0 { c.exact.insert(id, Exact { times: used + 1, m: m, tint: tint, box: box, source: last }) }
     last

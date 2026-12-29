@@ -156,3 +156,21 @@ fn scan_whole(ecs: Entropy, dec: Decoder, scan: Scan, mut planes: Vec<u8>) needs
     sequential_scan(ecs, dec, scan, mut win)
     planes = std.mem.take(mut win.planes)
 }
+
+/// Pixels from which an image is put together as its rows come. With less, the rows that wait take more than the planes.
+const GATHER_MIN: u64 = 4 << 20
+/// Has the image more samples than its planes? Then it cannot be made in their room, and both would be there at once.
+fn grows(dec: Decoder, denom: u64) -> bool {
+    for i in 0..dec.comps.len() { if !(plan_up(dec, i, 8 / denom) is .None) { return true } }
+    false
+}
+/// All the rows, one after another: `room` bytes in the end.
+struct Gather { room: u64, data: Vec<u8> = [] }
+impl Rows for Gather {
+    fn fresh(proto: Self) -> Self { Gather { room: 0 } }
+    fn rows(mut s: Self, y: u64, line: u64, data: [u8]) { s.data.push_bytes(data) }
+    fn join(mut s: Self, move next: Self) {
+        if s.data.is_empty() { s.data.reserve(s.room) }
+        s.data.push_bytes(next.data)
+    }
+}

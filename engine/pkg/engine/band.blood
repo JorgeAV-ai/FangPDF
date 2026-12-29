@@ -240,7 +240,8 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
     }
     if it.source != NONE && !slow && !layer.joint && layer.alone.is_empty() && (it.op is .Image) {
         if book.sources[it.source.to_u64()] is .Same(u) {
-            let .Texture(t) = book.sources[u.texture.to_u64()] else { return }
+            let .Texture(tb) = book.sources[u.texture.to_u64()] else { return }
+            let t = tb.view()
             if !u.holds(t, b) { return }
             for y in b.y0..b.y1 {
                 let r = (y - b.y0).to_u64() * w
@@ -262,7 +263,8 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
                 return
             }
         }
-        if book.sources[it.source.to_u64()] is .Picture(p) {
+        if book.sources[it.source.to_u64()] is .Picture(pb) {
+            let p = pb.view()
             if p.box.meet(b) == b {
                 for y in b.y0..b.y1 {
                     let r = (y - b.y0).to_u64() * w
@@ -275,17 +277,17 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
     }
     if it.op is .Chain { chain_rows(book.chains[it.shape.to_u64()], b, mut rows) } else if it.op is .Strips { strips_rows(book.strips[it.shape.to_u64()], b, mut rows) } else if it.source != NONE {
         match book.sources[it.source.to_u64()] {
-            .Texture(t) => sample(t, t.inv, t.taps, t.bilinear, b, mut rows),
-            .Tile(u) => if book.sources[u.texture.to_u64()] is .Texture(t) { sample(t, u.inv, u.taps, u.bilinear, b, mut rows); if u.tint[0] * u.tint[1] * u.tint[2] != 1.0 { dye(mut rows, u.tint) } } else { rows.clear() },
-            .Cell(u) => if book.sources[u.texture.to_u64()] is .Texture(t) { sample_cell(t, u.inv, u.tint, m, mut rows) } else { rows.clear() },
-            .Still(u) => if book.sources[u.texture.to_u64()] is .Texture(t) { sample_still(t, u.inv, m, mut rows) } else { rows.clear() },
-            .Quad(u) => if book.sources[u.texture.to_u64()] is .Texture(t) { sample_quad(t, u.inv, m, mut rows) } else { rows.clear() },
-            .Same(u) => if book.sources[u.texture.to_u64()] is .Texture(t) { same_rows(t, u, b, mut rows) } else { rows.clear() },
+            .Texture(t) => sample(t.view(), t.view().inv, t.view().taps, t.view().bilinear, b, mut rows),
+            .Tile(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); sample(t, u.inv, u.taps, u.bilinear, b, mut rows); if u.tint[0] * u.tint[1] * u.tint[2] != 1.0 { dye(mut rows, u.tint) } } else { rows.clear() },
+            .Cell(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); sample_cell(t, u.inv, u.tint, m, mut rows) } else { rows.clear() },
+            .Still(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); sample_still(t, u.inv, m, mut rows) } else { rows.clear() },
+            .Quad(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); sample_quad(t, u.inv, m, mut rows) } else { rows.clear() },
+            .Same(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); same_rows(t, u, b, mut rows) } else { rows.clear() },
             .Fine(u) => paint_fine(book, u, b, mut rows, mut wk),
-            .Film(g, tint) => film_rows(g, if tint { .Some(it.rgb) } else { .None }, b, mut rows),
+            .Film(g, tint) => film_rows(g.view(), if tint { .Some(it.rgb) } else { .None }, b, mut rows),
             .Web(v) => web_rows(v, it.rgb, b, mut rows),
             .Frieze(g) => frieze_rows(g, b, mut rows),
-            .Picture(p) => p.rows(b, mut rows),
+            .Picture(p) => p.view().rows(b, mut rows),
             .Mark(p) => p.rows(book.marks, b, mut rows),
             .Stamps(v) => stamp_rows(v, it.rgb, b, mut rows),
             .Shade(q) => {

@@ -22,11 +22,11 @@ fn dashed_lines(n: u64, period: f64) -> Vec<Pending> {
     for i in 0..n {
         let p = geo.Path.new()
         p.move_to(0.0, i.to_f64()); p.line_to(1000.0, i.to_f64())
-        out.push(Pending { at: 0, path: move p, m: geo.Mat.identity(), view: geo.IRect { x1: 1000, y1: 1000 }, pen: .Some(rast.Stroke { width: 2.0, dash: [period * 0.5, period * 0.5] }) })
+        out.push(Pending { at: 0, path: .Some(Box.new(move p)), m: geo.Mat.identity(), view: geo.IRect { x1: 1000, y1: 1000 }, pen: .Some(Box.new(rast.Stroke { width: 2.0, dash: [period * 0.5, period * 0.5] })) })
     }
     out
 }
-fn blurred(v: Vec<Pending>) -> bool { let kit = rast.Kit.new(); let f = flat_ink(mut kit, v[0].path, v[0], 0); f.alpha < 1.0 }
+fn blurred(v: Vec<Pending>) -> bool { let kit = rast.Kit.new(); let f = v[0].flat_ink(mut kit, 0); f.alpha < 1.0 }
 
 test "many lines of fine dashes are blurred together, a few are cut, and seen dashes always are" {
     let one = dashed_lines(3, 0.02)

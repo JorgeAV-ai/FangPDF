@@ -88,14 +88,13 @@ fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, due: color.D
         c.size = [wpx, hpx]
         c.zoom = fine.to_f64()
         let all = if plain { [] } else { reels(mut d, p.obj) }
-        let src: Vec<u8> = if all.is_empty() { contents(mut d, p.obj) } else { [] }
-        let size = src.len()
+        let size: u64 = 0
         for t in all { size += t.nums.len() * 8 }
         c.deadline = due.with(time_for(size))
         c.most_edges = MOST_EDGES + size * 24
         c.book.deadline = due.with(MAX_DRAW_NS)
         c.settle_by = due.with(MAX_DRAW_NS - 5_000_000_000)
-        if all.is_empty() { c.run(mut d, p.resources, src, s, 0) } else {
+        if all.is_empty() { c.run_page(mut d, p.obj, p.resources, s, due) } else {
             let f = Frame.new(s)
             let _ = c.take_defaults(mut d, p.resources)
             c.play_all(mut d, p.resources, [], mut f, move all, 0)
@@ -155,24 +154,51 @@ fn ready_shadings(mut b: Book) needs { std.tasks.Tasks, color.Jit } {
     }
 }
 
-fn contents(mut d: cos.Doc, page: cos.Obj) -> Vec<u8> needs { std.tasks.Tasks, std.sys.Fs } {
+/// Bytes of the content read before running them, when there are more streams to come.
+const PIECE: u64 = 1 << 20
+/// With more than this waiting for the end of something, the rest is read all at once.
+const PIECE_MOST: u64 = 8 << 20
+
+/// Runs the content of the page. Its streams are one text cut anywhere between two tokens (ISO 32000-1, 7.8.2), but there is no
+/// need to have all of it at once: what the end of a piece leaves without an operator goes with the next.
+fn Ctx.run_page(mut c: Ctx, mut d: cos.Doc, page: cos.Obj, res: cos.Obj, s0: State, due: color.Due) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let o = d.get(page, "Contents")
-    if o is .Stream(_) { let s = read(mut d, o, MAX_CONTENTS); return std.mem.take(mut s.data) }
-    let all: Vec<u8> = []
+    let n = if o is .Stream(_) { 1u64 } else { std.num.min(d.arr_len(o), 4_000_000) }
+    let f = Frame.new(s0)
+    let hidden0 = c.hidden
+    let device0 = c.take_defaults(mut d, res)
+    let text: Vec<u8> = []
     // The same trust in how much they unpack to as `read`, but for all of them together: one can be there many times.
     let room: u64 = 67_108_864
-    for i in 0..std.num.min(d.arr_len(o), 4_000_000) {
-        let e = d.at(o, i)
-        if !(e is .Stream(_)) { continue }
-        let (_, len, _) = d.stream_raw(e)
-        room += len * 64
-        if all.len() >= std.num.min(room, MAX_CONTENTS) { continue }
-        let s = read(mut d, e, std.num.min(room, MAX_CONTENTS) - all.len())
-        if all.is_empty() { all = std.mem.take(mut s.data) } else { all.push_bytes(s.data) }
-        // Tokens never span streams.
-        all.push(10)
+    let made: u64 = 0
+    for i in 0..n {
+        let e = if o is .Stream(_) { o } else { d.at(o, i) }
+        if e is .Stream(_) {
+            let (_, len, _) = d.stream_raw(e)
+            room += len * 64
+            let most = std.num.min(room, MAX_CONTENTS)
+            if made < most {
+                let s = read(mut d, e, most - made)
+                made += s.data.len() + 1
+                // Tokens never span streams.
+                if text.is_empty() { text = std.mem.take(mut s.data) } else { text.push(10); text.push_bytes(s.data) }
+            }
+        }
+        let last = i + 1 == n
+        if !last && (text.len() < PIECE || text.len() > PIECE_MOST && f.loose) { continue }
+        c.deadline = due.with(time_for(made))
+        c.most_edges = MOST_EDGES + made * 24
+        c.more = !last
+        f.loose = false
+        c.read_on(mut d, res, text, mut f, 0)
+        c.more = false
+        // A name read from another text means nothing in this one.
+        f.name = (0, 0)
+        if c.stopped { break }
+        text = if f.loose && f.left < text.len() { text.slice(f.left, text.len()) } else { [] }
     }
-    all
+    c.device = device0
+    c.hidden = hidden0
 }
 
 /// Normal appearances of the visible annotations, on top of the page.
