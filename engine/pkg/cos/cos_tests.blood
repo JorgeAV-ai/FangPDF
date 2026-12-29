@@ -708,3 +708,25 @@ test "a stream that several want is the same for all, and nothing is kept for la
         pool.close()
     }
 }
+
+test "openings that are never closed are not all read to the end" {
+    let src: Vec<u8> = []
+    for _ in 0..2000u64 { src.push_bytes(b"<</A (some text) /B <0102> /C 12.5\n") }
+    for word in ["<<", "BI"] {
+        let d = new_doc(b"")
+        let took: u64 = 0
+        for k in 0..2000u64 {
+            let at = k * (src.len() / 2000)
+            if word == "BI" { src[at] = 'B'; src[at + 1] = 'I' }
+            let (_, end) = d.parse_inline(src, at)
+            // The same place as if it had been read.
+            assert end == src.len()
+            took = d.ar.bytes.len()
+        }
+        assert took < 8 << 20
+        // Whole objects are still read, however many there are.
+        let e = new_doc(b"")
+        let (o, end) = e.parse_inline(b"<</A 1>> Do", 0)
+        assert o is .Dict(_) && end == 8
+    }
+}

@@ -39,6 +39,8 @@ pub struct Doc {
     pub worked: Map<u64, Vec<u8>>
     /// Room of a stream that nobody needs any longer, for the next one: pages may have thousands of small images.
     pub spare: Vec<u8> = []
+    /// Bytes of contents read as part of objects that never end: see [[LOST_MAX]].
+    priv lost: u64 = 0
     /// One, when others draw pages of the same file at once: see [[Doc.stream_shared]].
     priv pool: Option<view Pool>
 }
@@ -193,22 +195,31 @@ pub fn Doc.string(mut d: Doc, o: Obj) -> Vec<u8> {
     d.ar.bytes[r.at..r.at + r.len].to_vec()
 }
 
+/// Most bytes of content that go into objects without an end. Damaged contents have thousands of openings, and each of them would
+/// be read to the end of the page; past this they are taken to go on until there, unread.
+const LOST_MAX: u64 = 4_194_304
+/// Shorter ones are not counted: whole objects may well be all that there is.
+const LOST_LEAST: u64 = 4096
+
 /// Parses the inline dictionary of BI ... ID or any direct object of a content stream at `at`; returns the new position.
 /// At a `BI` keyword the answer is the dictionary of the image and the position just past `ID` (the byte of white
 /// space before the data comes next); at anything else, the object there and its end. The position always advances.
 pub fn Doc.parse_inline(mut d: Doc, src: [u8], at: u64) -> (Obj, u64) {
     let p = skip_ws(src, at)
     if has_word(src, p, b"BI") && !(p + 2 < src.len() && is_regular(src[p + 2])) { return d.parse_image_dict(src, p + 2) }
+    if d.lost > LOST_MAX { return (.Null, std.num.max(src.len(), at + 1)) }
     let (o, end) = parse_value(src, p, mut d.ar)
+    if end >= src.len() && end - p >= LOST_LEAST { d.lost += end - p }
     (o, if end > at { end } else { at + 1 })
 }
 /// The keys and values between `BI` and `ID`, for a caller that already read `BI`.
 pub fn Doc.parse_image_dict(mut d: Doc, src: [u8], at: u64) -> (Obj, u64) {
+    if d.lost > LOST_MAX { return (.Null, std.num.max(src.len(), at)) }
     let start = d.ar.stack.len()
     let p = at
     loop {
         p = skip_ws(src, p)
-        if p >= src.len() { break }
+        if p >= src.len() { if p - at >= LOST_LEAST { d.lost += p - at }; break }
         if has_word(src, p, b"ID") && !(p + 2 < src.len() && is_regular(src[p + 2])) {
             p += 2
             break

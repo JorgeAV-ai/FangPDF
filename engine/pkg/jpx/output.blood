@@ -290,9 +290,13 @@ priv fn one_color(parts: Vec<Final>, strips: Vec<Strip>, depths: [Depth; 3]) -> 
         if !parts[k].out.is_quiet(parts[k].low, strips) { return .None }
         v[k] = x
     }
+    .Some(color_of(v, parts.len(), depths))
+}
+/// The bytes of one pixel of the 5/3 path, of one component or three.
+priv fn color_of(v: [i32; 3], n: u64, depths: [Depth; 3]) -> [u8; 3] {
     let out = [0u8, 0, 0]
-    if parts.len() == 1 { plain_i(v[0..1], depths[0], mut out[0..1]) } else { mix_i(v[0..1], v[1..2], v[2..3], 1, depths, mut out[0..3]) }
-    .Some(out)
+    if n == 1 { plain_i(v[0..1], depths[0], mut out[0..1]) } else { mix_i(v[0..1], v[1..2], v[2..3], 1, depths, mut out[0..3]) }
+    out
 }
 
 priv fn last_group(parts: Vec<Final>, strips: Vec<Strip>, depths: [Depth; 3], first: u64, mut out: [u8]) {

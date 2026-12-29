@@ -214,3 +214,61 @@ test "coefficients kept in 16 bits come out like the floats" {
         assert a == b
     }
 }
+
+/// The rows one after another, from the first one that came.
+priv struct Heap { from: u64 = 0, next: u64 = 0, data: Vec<u8> = [], whole: bool = true }
+impl RowSink for Heap {
+    fn fresh(proto: Self) -> Self { Heap {} }
+    fn rows(mut s: Self, y: u64, line: u64, data: [u8]) {
+        if s.data.is_empty() { s.from = y } else if s.next != y { s.whole = false }
+        s.data.push_bytes(data)
+        s.next = y + data.len() / line
+    }
+    fn join(mut s: Self, move next: Self) {
+        if s.data.is_empty() { s = move next; return }
+        if next.from != s.next || !next.whole { s.whole = false }
+        s.data.push_bytes(next.data)
+        s.next = next.next
+    }
+}
+
+test "rows handed out as they come are those of the whole picture" {
+    provide { std.tasks.PoolTasks } {
+        let seen: u64 = 0
+        for f in fixtures() { for reduce in [0u64, 1, 2] {
+            let all = decode_with(f.data, Options { reduce })?
+            for step in [0u64, 2, 4, 6] {
+                let .Some(one) = Flow.open(f.data, 1000000, reduce) else { continue }
+                one.step = step
+                assert one.w == all.w && one.h == all.h && one.comps == all.comps
+                let .Some(got) = one.run(Heap {}) else { continue }
+                assert got.whole && got.from == 0 && fnv(got.data) == fnv(all.data)
+                // Only some of them.
+                let .Some(few) = Flow.open(f.data, 1000000, reduce) else { continue }
+                few.step = step
+                let (a, b) = (all.h / 3, all.h * 2 / 3 + 1)
+                few.only(a, b)
+                let .Some(part) = few.run(Heap {}) else { continue }
+                let line = all.w * all.comps
+                assert part.whole && part.from <= a && part.next >= std.num.min(b, all.h)
+                assert fnv(part.data) == fnv(all.data[part.from * line..part.next * line])
+                seen += 1
+            }
+        } }
+        assert seen >= 60
+    }
+}
+
+test "damaged pictures handed out by rows end in rows or in nothing" {
+    provide { std.tasks.PoolTasks } {
+        for name in ["plain", "three components, RCT", "every style"] {
+            let d = named(name)
+            for i in 0..d.len() {
+                let v = d.clone()
+                v[i] = v[i] ^ 0x5b
+                if Flow.open(v, 100000, 0) is .Some(f) { let g = move f; g.step = 2; let _ = g.run(Heap {}) }
+                if Flow.open(d[0..i], 100000, 0) is .Some(f) { let _ = f.run(Heap {}) }
+            }
+        }
+    }
+}

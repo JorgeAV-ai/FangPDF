@@ -217,6 +217,13 @@ fn is_ramp(lut: [u8]) -> bool {
     true
 }
 
+/// Levels of a JPEG 2000 of `bits` bits to leave out when there are `spare` samples to a texel. What is left of samples of a few
+/// bits has no more bits than they: more of them make up for it.
+fn halves_for(spare: u64, bits: u64) -> u64 {
+    let n: u64 = if spare < 2 { 0 } else if spare < 4 { 1 } else if spare < 8 { 2 } else if spare < 16 { 3 } else { 4 }
+    if bits < 3 { 0 } else if bits < 8 && n > 0 { n - 1 } else { n }
+}
+
 /// `spare` is how many samples per axis would be averaged into one texel anyway: codecs that can leave detail out do.
 fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask: bool, spare: u64) -> Option<Samples> needs { std.tasks.Tasks } {
     let w = std.num.max(0, image_int(mut d, o, "Width", "W", 0)).to_u64()
@@ -254,14 +261,12 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
             if im.adobe && im.comps == 4 && !named && image_key(mut d, o, "Decode", "D") is .Null { for i in 0..out.data.len() { out.data[i] = 255 - out.data[i] } }
         },
         .Jpx => {
-            let halves: u64 = if spare < 2 { 0 } else if spare < 4 { 1 } else if spare < 8 { 2 } else if spare < 16 { 3 } else { 4 }
             // `fit_comps` drops the components beyond those of the space, and without a space more than five are RGB and something else.
             let head = try jpx.probe(src.data)
             let .Ok(info) = head else { return .None }
+            let halves = halves_for(spare, info.bits)
             // The mean of two indexes says nothing when the colors between them have nothing to do with theirs.
             if out.space is .Some(.Indexed { .. }) && halves > 0 { if out.space is .Some(q) { if !is_ramp(q.lut8()) { halves = 0 } } }
-            // And what is left of samples of a few bits has no more bits than they: more of them make up for it.
-            if info.bits < 3 { halves = 0 } else if info.bits < 8 && halves > 0 { halves -= 1 }
             let colours: u64 = if out.space is .Some(s) { s.comps().to_u64() } else if info.comps > 5 { 3 } else { 0 }
             let r = try jpx.decode_with(src.data, jpx.Options { max_pixels: MAX_JPX, reduce: halves, colours: colours, indexed: out.space is .Some(.Indexed { .. }) })
             let .Ok(im) = move r else { return .None }
@@ -477,6 +482,45 @@ fn combine(move px: Vec<f32>, w: u64, h: u64, a: [f32], aw: u64, ah: u64, mut si
     out
 }
 
+/// [[reduce]] of gray samples of one bit, or [[reduce_plane]] of the opacities of a stencil that lets `ink` through, without making
+/// a byte of each: `one` and `zero` are what they are worth. What is missing is zeros.
+@overflow(wrap)
+fn reduce_bits(src: [u8], w: u64, h: u64, fx: u64, fy: u64, zero: u8, one: u8, ink: Option<[f32; 3]>, mut out: Vec<f32>) -> (u64, u64) needs { std.tasks.Tasks } {
+    let tw = std.num.max(1, w / fx)
+    let th = std.num.max(1, h / fy)
+    let row = (w + 7) / 8
+    let xs: Vec<u64> = [tx * w / tw for tx in 0..tw + 1]
+    out = Vec.filled(tw * th * 4, 0.0f32)
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw * 4) { ty, mut dst =>
+        let y0 = ty * h / th
+        let y1 = (ty + 1) * h / th
+        let sums: Vec<u32> = Vec.filled(tw, 0u32)
+        let ones: Vec<u32> = Vec.filled(tw, 0u32)
+        let ranks: Vec<u32> = []
+        for y in y0..y1 {
+            if y * row >= src.len() { break }
+            line_bits(src[y * row..std.num.min(src.len(), (y + 1) * row)], xs, 0, mut ones.view_of_mut(), mut ranks)
+            for tx in 0..tw { sums[tx] += ones[tx] }
+        }
+        for tx in 0..tw {
+            let n = (y1 - y0) * (xs[tx + 1] - xs[tx])
+            let a = sums[tx].to_u64() * one.to_u64() + (n - sums[tx].to_u64()) * zero.to_u64()
+            let t = tx * 4
+            if ink is .Some(c) {
+                let k = a.to_f32() / (n * 255).to_f32()
+                for i in 0..3u64 { dst[t + i] = k * c[i] }
+                dst[t + 3] = k
+            } else {
+                let q = 1.0f32 / (n * 255).to_f32()
+                let v = (a * 255).to_f32() * q / 255.0f32
+                for i in 0..3u64 { dst[t + i] = v }
+                dst[t + 3] = (n * 255).to_f32() * q
+            }
+        }
+    }
+    (tw, th)
+}
+
 /// Texels from which an image is held in bytes, whatever is done to it.
 const PACK_MIN: u64 = 1 << 18
 /// Averages in blocks of a plane of `n` bytes a sample, in bytes too. As [[reduce_plane]].
@@ -612,13 +656,42 @@ fn veiled_part(v: [u8], n: u64, w: u64, h: u64, have: [u64; 3], a: [u8], aw: u64
     out
 }
 
+/// Texels that [[unmatted]] copies at a time.
+const UNMATTE_STEP: u64 = 1 << 19
 /// [[unmatte]] in bytes: colors of `n` bytes, `w` to a row, with as many opacities.
 @overflow(wrap)
-fn unmatted(v: [u8], n: u64, w: u64, a: [u8], matte: [f64]) -> Vec<u8> needs { std.tasks.Tasks } {
+fn unmatted(move v: Vec<u8>, n: u64, w: u64, a: [u8], matte: [f64]) -> Vec<u8> needs { std.tasks.Tasks } {
     // What the matte added at each opacity.
     let less: Vec<i32> = []
     for c in 0..3u64 { for k in 0..256u64 { less.push((std.f64.clamp(matte[if matte.len() < 3 { 0 } else { c }], 0.0, 1.0) * (255 - k).to_f64() + 0.5).to_i32()) } }
     let g: u64 = if n == 3 { 1 } else { 0 }
+    if n == 3 {
+        // From the last ones, in the same place: what is written never reaches what is still to be read.
+        let i = a.len()
+        v.resize_u8(i * 4, 0)
+        let some: Vec<u8> = []
+        while i > 0 {
+            let from = i.saturating_sub(UNMATTE_STEP)
+            some.clear()
+            some.push_bytes(v[from * 3..i * 3])
+            // A word is read for the last three bytes.
+            some.push(0)
+            std.tasks.par_for_chunks_mut(mut v.slice_mut(from * 4, i * 4), 65536) { part, mut dst =>
+                let first = part * 16384
+                for j in 0..dst.len() / 4 {
+                    let k = a[from + first + j].to_u64()
+                    // Nearly all is one or the other.
+                    if k == 0 { std.bytes.store_u32_le_slice(mut dst, j * 4, 0); continue }
+                    let q = (first + j) * 3
+                    if k == 255 { std.bytes.store_u32_le_slice(mut dst, j * 4, std.bytes.load_u32_le(some, q) | 0xff000000); continue }
+                    for c in 0..3u64 { dst[j * 4 + c] = std.num.clamp(some[q + c].to_i32() - less[c * 256 + k], 0, k.to_i32()).to_u8() }
+                    dst[j * 4 + 3] = k.to_u8()
+                }
+            }
+            i = from
+        }
+        return v
+    }
     let out: Vec<u8> = Vec.zeroed_u8(a.len() * 4)
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), w * 64) { part, mut dst =>
         let from = part * w * 16
@@ -703,7 +776,7 @@ fn part_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, dw: f
 
 /// Texels of an image, or only those of its `part` (from x and y, to x and y), and where its corner texel sits. The matrix is
 /// worked out for each use.
-struct Raster { w: u64, h: u64, px: Vec<f32>, raw: Vec<u8> = [], tone: Vec<f32> = [], smooth: bool, ratio: f64, real: [f64; 2] = [0.0, 0.0], part: [u64; 4] = [0, 0, 0, 0] }
+struct Raster { w: u64, h: u64, px: Vec<f32>, raw: Vec<u8> = [], bits: Vec<u8> = [], worth: [u8; 2] = [0, 255], tone: Vec<f32> = [], smooth: bool, ratio: f64, real: [f64; 2] = [0.0, 0.0], part: [u64; 4] = [0, 0, 0, 0] }
 
 /// Decodes image `o`, unless `kept` has it, for drawing at about `dw` x `dh` pixels. Stencils take their color from `ink`.
 fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Decoded>, move kept: Again, dw: f64, dh: f64, ink: [f32; 3], seen: geo.Rect) -> Option<Raster> needs { std.tasks.Tasks } {
@@ -727,7 +800,10 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
     let size: (u64, u64) = (0, 0)
     let some: [u64; 4] = [0, 0, 0, 0]
     let (fx, fy) = blocks(w, h, dw, dh)
-    let bits = s.bpc == 1 && s.comps == 1 && s.alpha.is_empty() && fx * fy > 1 && (w / fx) * (h / fy) >= PACK_MIN
+    let bits = s.bpc == 1 && s.comps == 1 && s.alpha.is_empty() && (fx * fy > 1 || w * h >= PACK_MIN)
+    let packed: Vec<u8> = []
+    let worth = [0u8, 255]
+    let many = (w / fx) * (h / fy) >= PACK_MIN
     if bits && !stencil {
         let sm = d.get(o, "SMask")
         let mk = d.get(o, "Mask")
@@ -742,6 +818,28 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
         size = (w, h)
         raw = std.mem.take(mut s.data)
         raw.resize_u8(w * h, 0)
+    } else if bits && (!many || fx * fy == 1) {
+        let dv = image_key(mut d, o, "Decode", "D")
+        let decode = d.nums(dv)
+        let flip = decode.len() >= 2 && decode[0] > decode[1]
+        let want = (w + 7) / 8 * h
+        if stencil && s.data.len() < want { s.data.resize_u8(want, if flip { 0 } else { 255 }) }
+        let (zero, one) = if stencil { if flip { (0u8, 255u8) } else { (255u8, 0u8) } }
+            else if decode.len() >= 2 { (byte_of(std.f64.clamp(decode[0], 0.0, 1.0)), byte_of(std.f64.clamp(decode[1], 0.0, 1.0))) } else { (0u8, 255u8) }
+        // What is missing of an image is black.
+        if !stencil && zero > one && s.data.len() < want { s.data.resize_u8(want, 255) }
+        if fx * fy == 1 {
+            // One texel a sample: they stay as they are.
+            size = (w, h)
+            worth = [zero, one]
+            packed = std.mem.take(mut s.data)
+            packed.resize_u8(want, 0)
+            let q = 1.0f32 / 255.0f32
+            for i in 0..256u64 {
+                if stencil { let k = i.to_f32() / 255.0f32; tone.push(k * ink[0]); tone.push(k * ink[1]); tone.push(k * ink[2]); tone.push(k) }
+                else { let k = (i * 255).to_f32() * q / 255.0f32; tone.push(k); tone.push(k); tone.push(k); tone.push(255.0f32 * q) }
+            }
+        } else { size = reduce_bits(s.data, w, h, fx, fy, zero, one, if stencil { .Some(ink) } else { .None }, mut px) }
     } else if bits {
         let dv = image_key(mut d, o, "Decode", "D")
         let decode = d.nums(dv)
@@ -822,7 +920,7 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
             let n: u64 = if p.gray { 1 } else { 3 }
             let v = thinned(std.mem.take(mut p.rgb), n, w, h, fx, fy)
             size = (std.num.max(1, w / fx), std.num.max(1, h / fy))
-            raw = if mixed.is_empty() { veiled(v, n, size.0, size.1, veil, grid.0, grid.1, seen, mut some, mut size) } else { unmatted(v, n, size.0, veil, mixed) }
+            raw = if mixed.is_empty() { veiled(v, n, size.0, size.1, veil, grid.0, grid.1, seen, mut some, mut size) } else { unmatted(move v, n, size.0, veil, mixed) }
         } else if ((fx == 1 && fy == 1) || (w / fx) * (h / fy) >= PACK_MIN) && a.is_empty() && p.alpha.is_empty() && p.rgb.len() >= w * h * (if p.gray { 1 } else { 3 }) {
             // As [[reduce]] would have them.
             let q = 1.0f32 / 255.0f32
@@ -835,7 +933,7 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
     }
     let iv = image_key(mut d, o, "Interpolate", "I")
     let ratio = std.f64.max(size.0.to_f64() / std.f64.max(1.0, dw), size.1.to_f64() / std.f64.max(1.0, dh))
-    .Some(Raster { w: size.0, h: size.1, px: move px, raw: move raw, tone: move tone, smooth: iv is .Bool(true), ratio: ratio, real: [size.0.to_f64() * part[0], size.1.to_f64() * part[1]], part: some })
+    .Some(Raster { w: size.0, h: size.1, px: move px, raw: move raw, bits: move packed, worth: worth, tone: move tone, smooth: iv is .Bool(true), ratio: ratio, real: [size.0.to_f64() * part[0], size.1.to_f64() * part[1]], part: some })
 }
 
 /// Device pixels to texels for an image on the unit square under `m`; image space has y up and its first row on top.

@@ -1005,7 +1005,7 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
                 c.book.sources.push(.Tile(TileUse { texture: (c.book.sources.len() - 1).to_u32(), inv: to, taps: taps_for(r.ratio), bilinear: r.smooth && r.ratio < 1.0 }))
                 source = (c.book.sources.len() - 1).to_u32()
             } else {
-                c.book.sources.push(.Texture(Texture { w: r.w.to_u32(), h: r.h.to_u32(), px: std.mem.take(mut r.px), raw: std.mem.take(mut r.raw), tone: std.mem.take(mut r.tone), inv: geo.Mat.identity(), bilinear: r.smooth, real: r.real }))
+                c.book.sources.push(.Texture(Texture { w: r.w.to_u32(), h: r.h.to_u32(), px: std.mem.take(mut r.px), raw: std.mem.take(mut r.raw), bits: std.mem.take(mut r.bits), worth: r.worth, tone: std.mem.take(mut r.tone), inv: geo.Mat.identity(), bilinear: r.smooth, real: r.real }))
                 at = (c.book.sources.len() - 1).to_u32()
                 if id != 0 { c.rasters.insert(key, at) }
             }

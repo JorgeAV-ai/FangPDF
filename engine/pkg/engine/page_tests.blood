@@ -867,12 +867,13 @@ test "a shading drawn from many forms takes the names of each, and is the same w
 
 test "taking the matte out of bytes is the same as out of numbers, but for the rounding" {
     provide { std.tasks.PoolTasks } {
-        let (w, h) = (37u64, 41u64)
-        let a: Vec<u8> = [((i * 7919) >> 3).to_u8() for i in 0..w * h]
+        // The second one takes more than one turn.
+        for (w, h) in [(37u64, 41u64), (811, 700)] {
+        let a: Vec<u8> = [if i % 5 == 0 { 255u8 } else if i % 7 == 0 { 0u8 } else { ((i * 7919) >> 3).to_u8() } for i in 0..w * h]
         for n in [1u64, 3] { for m in [[0.0f64, 0.0, 0.0], [1.0, 0.4, 0.75]] {
             let matte: Vec<f64> = [m[c] for c in 0..n]
             let v: Vec<u8> = [((i * 104729) >> 7).to_u8() for i in 0..w * h * n]
-            let got = unmatted(v, n, w, a, matte)
+            let got = unmatted(v.clone(), n, w, a, matte)
             let px: Vec<f32> = []
             for i in 0..w * h { for c in 0..3u64 { px.push(v[i * n + (if n == 3 { c } else { 0 })].to_f32() / 255.0f32) }; px.push(1.0f32) }
             let t: Vec<f32> = [a[i].to_f32() / 255.0f32 for i in 0..w * h]
@@ -880,6 +881,7 @@ test "taking the matte out of bytes is the same as out of numbers, but for the r
             assert got.len() == px.len()
             for i in 0..got.len() { let d = got[i].to_f32() - px[i] * 255.0f32; assert d < 0.51f32 && d > -0.51f32 }
         } }
+        }
     }
 }
 
@@ -1183,4 +1185,50 @@ test "states used again paint like as many states used once" {
             assert v.len() == 30000 && v == shot("", two, b, mask)
         }
     }
+}
+
+test "floats out of bits are those out of bytes" {
+    provide { std.tasks.PoolTasks } {
+        let (w, h) = (61u64, 23u64)
+        let src: Vec<u8> = [((i * 167 + i / 7) % 256).to_u8() for i in 0..8 * h]
+        let ink = [0.25f32, 0.5, 1.0]
+        for fx in [1u64, 2, 5, 9, 40] { for fy in [1u64, 3] { for flip in [false, true] {
+            let v: Vec<u8> = []
+            unpack(src, w, h, 1, 1, if flip { [1.0, 0.0] } else { [0.0, 1.0] }, false, mut v)
+            let (zero, one) = if flip { (255u8, 0u8) } else { (0u8, 255u8) }
+            let a: Vec<f32> = []
+            let b: Vec<f32> = []
+            let size = reduce(Pixels { w, h, gray: true, rgb: v.clone(), alpha: [] }, fx, fy, mut a)
+            assert reduce_bits(src, w, h, fx, fy, zero, one, .None, mut b) == size && a == b
+            let c: Vec<f32> = []
+            assert reduce_plane(v, w, h, fx, fy, mut c) == size
+            let d: Vec<f32> = []
+            for k in c { d.push(k * ink[0]); d.push(k * ink[1]); d.push(k * ink[2]); d.push(k) }
+            assert reduce_bits(src, w, h, fx, fy, zero, one, .Some(ink), mut b) == size && b == d
+        } } }
+    }
+}
+
+test "a texture of bits looks like one of bytes" {
+    let (w, h) = (205u64, 190u64)
+    let row = (w + 7) / 8
+    let src: Vec<u8> = [((i * 7919) >> 4).to_u8() for i in 0..row * h]
+    let tone: Vec<f32> = []
+    for i in 0..256u64 { let k = i.to_f32() / 255.0f32; tone.push(k); tone.push(k); tone.push(k); tone.push(1.0f32) }
+    for flip in [false, true] { for smooth in [false, true] {
+        let v: Vec<u8> = []
+        unpack(src, w, h, 1, 1, if flip { [1.0, 0.0] } else { [0.0, 1.0] }, false, mut v)
+        let a = Texture { w: w.to_u32(), h: h.to_u32(), px: [], raw: move v, tone: tone.clone(), inv: geo.Mat.identity(), bilinear: smooth }
+        let b = Texture { w: w.to_u32(), h: h.to_u32(), px: [], bits: src.clone(), worth: if flip { [255, 0] } else { [0, 255] }, tone: tone.clone(), inv: geo.Mat.identity(), bilinear: smooth }
+        for m in [geo.Mat { a: 3.6, b: 0.07, c: -0.07, d: 3.6, e: -4.3, f: 2.1 }, geo.Mat { a: 0.0, b: 2.5, c: -2.5, d: 0.0, e: 204.0, f: -3.0 }, geo.Mat { a: 0.375, d: -0.375, e: 7.0, f: 180.0 }] {
+            for box in [geo.IRect { x1: 64, y1: 60 }, geo.IRect { x0: 20, y0: 30, x1: 41, y1: 33 }, geo.IRect { x0: 400, y0: 500, x1: 410, y1: 505 }, geo.IRect { x0: -90, y0: -80, x1: -70, y1: -75 }] {
+                let p: Vec<f32> = []
+                let q: Vec<f32> = []
+                sample(a, m, 4, smooth, box, mut p)
+                sample(b, m, 4, smooth, box, mut q)
+                assert p.len() == q.len()
+                for i in 0..p.len() { assert std.f32.abs(p[i] - q[i]) < 1.0e-4f32 }
+            }
+        }
+    } }
 }

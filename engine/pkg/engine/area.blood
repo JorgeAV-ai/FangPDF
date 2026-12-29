@@ -154,6 +154,11 @@ impl dct.Rows for Area {
     fn rows(mut s: Self, y: u64, line: u64, data: [u8]) { for i in 0..data.len() / line { s.add(y + i, y + i + 1, data[i * line..(i + 1) * line]) } }
     fn join(mut s: Self, move next: Self) { codec.RowFold.join(mut s, move next) }
 }
+impl jpx.RowSink for Area {
+    fn fresh(proto: Self) -> Self { codec.RowFold.fresh(proto) }
+    fn rows(mut s: Self, y: u64, line: u64, data: [u8]) { dct.Rows.rows(mut s, y, line, data) }
+    fn join(mut s: Self, move next: Self) { codec.RowFold.join(mut s, move next) }
+}
 impl codec.RowFold for Area {
     fn fresh(proto: Self) -> Self { Area { form: proto.form.clone(), after: proto.after.clone(), n: proto.n, xs: proto.xs.clone(), ys: proto.ys.clone(), bits: proto.bits, low: proto.low.clone(), span: proto.span.clone(), wide: proto.wide.clone(), tall: proto.tall, small: proto.small, many: proto.many, rough: proto.rough } }
     @overflow(wrap)
@@ -1056,6 +1061,7 @@ fn area_plane(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Dec
     let spare = if q.codec is .Jpx { std.f64.max(1.0, std.f64.min(w.to_f64() / std.f64.max(1.0, dw), h.to_f64() / std.f64.max(1.0, dh))).to_u64() } else { std.num.min(block(w, dw), block(h, dh)) }
     // Not even for one that may come again: all of its samples would be in memory until the end of the page.
     if q.codec is .Dct { transform } && kind != 2 { if area_flow(mut d, res, o, q.data, transform, at, kind, spare) is .Some(v) { return .Some(move v) } }
+    if q.codec is .Jpx && kind != 2 { if area_waves(mut d, res, o, q.data, at, kind, spare) is .Some(v) { return .Some(move v) } }
     let .Some(s) = samples(mut d, if kind == 1 { .Null } else { res }, o, move q, kind == 2, spare) else { return .None }
     // They are there afterwards, or their colors are, without a copy: only those that /Decode changed would be changed again.
     let dv = image_key(mut d, o, "Decode", "D")
@@ -1103,6 +1109,46 @@ fn area_flow(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: [u8], transform: i6
     }
     f.only(g.ys[0] >> g.bits, (g.ys[g.ys.len() - 1] >> g.bits) + 1)
     let all = f.run(transform, Area.of(g, move form, n, lo_hi))
+    all.settle()
+    .Some(Area.means(move all, g))
+}
+/// The same for a JPEG 2000 of one tile.
+fn area_waves(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: [u8], at: Place, kind: u32, spare: u64) -> Option<Plane> needs { std.tasks.Tasks } {
+    let w = std.num.max(0, image_int(mut d, o, "Width", "W", 0)).to_u64()
+    let h = std.num.max(0, image_int(mut d, o, "Height", "H", 0)).to_u64()
+    if w == 0 || h == 0 || w > MAX_PIXELS / h || w * h < FLOW_MIN || int_of(mut d, o, "SMaskInData", 0) != 0 { return .None }
+    let key = d.get(o, "Mask")
+    if key is .Arr(_) { return .None }
+    let head = try jpx.probe(data)
+    let .Ok(info) = head else { return .None }
+    let cs = image_key(mut d, o, "ColorSpace", "CS")
+    let space: color.Space = if info.comps == 1 { .Gray } else { .Rgb }
+    if !(cs is .Null) {
+        let .Some(s) = load_space(mut d, if kind == 1 { .Null } else { res }, cs, 0) else { return .None }
+        if s is .Indexed { .. } | .Pattern(_) || s.comps().to_u64() != info.comps { return .None }
+        space = move s
+    }
+    if kind == 1 && !(space is .Gray) { return .None }
+    let halves = halves_for(spare, info.bits)
+    let .Some(f) = jpx.Flow.open(data, MAX_JPX, halves) else { return .None }
+    if f.w * f.h < FLOW_MIN { return .None }
+    let part = 1u64 << halves.to_u32()
+    let lead = if (w + part - 1) / part == f.w && (h + part - 1) / part == f.h { 0.5 - 0.5 / part.to_f64() } else { 0.0 }
+    let .Some(g) = grid_of(at, f.w, f.h, real_size(w, part, f.w), real_size(h, part, f.h), lead) else { return .None }
+    let dv = image_key(mut d, o, "Decode", "D")
+    let decode = d.nums(dv)
+    let n = f.comps
+    let lo_hi: Vec<f64> = []
+    let form: Form = .Bytes
+    if (space is .Gray && n == 1) || (space is .Rgb && n == 3) {
+        for i in 0..n * 2 { lo_hi.push(if decode.len() >= n * 2 { std.f64.clamp(decode[i], 0.0, 1.0) } else { (i % 2).to_f64() }) }
+    } else {
+        n = 3
+        lo_hi = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]
+        form = .Other(Paints { space: space.clone(), comps: f.comps, bpc: 8, decode: move decode, lut: space.ready() })
+    }
+    f.only(g.ys[0] >> g.bits, (g.ys[g.ys.len() - 1] >> g.bits) + 1)
+    let .Some(all) = f.run(Area.of(g, move form, n, lo_hi)) else { return .None }
     all.settle()
     .Some(Area.means(move all, g))
 }

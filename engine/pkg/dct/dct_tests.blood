@@ -401,3 +401,61 @@ test "sixteen pixels at a time have the colors of one by one" {
         assert same
     }
 }
+
+/// A progressive file of one component whose coefficients come first at half precision and then get their last bit, all of it noise.
+@overflow(wrap)
+priv fn refined(w: u64, h: u64, dense: bool) -> Vec<u8> {
+    let v: Vec<u8> = b"\xff\xd8\xff\xdb\x00\x43\x00"
+    for i in 0..64u64 { v.push((1 + i / 16).to_u8()) }
+    let sof: Vec<u8> = [0xff, 0xc2, 0, 11, 8, (h >> 8).to_u8(), h.to_u8(), (w >> 8).to_u8(), w.to_u8(), 1, 1, 0x11, 0]
+    v.push_bytes(sof)
+    let c = Coder { out: v, acc: 0, count: 0 }
+    let blocks = div_up(w, 8) * div_up(h, 8)
+    let x: u64 = 0x9e3779b97f4a7c15
+    for (ss, se, ah) in [(0u8, 0u8, 0u8), (1, 63, 0), (1, 63, 1)] {
+        let sos: Vec<u8> = [0xff, 0xda, 0, 8, 1, 1, 0, ss, se, if ss == 0 { 0u8 } else if ah == 0 { 1u8 } else { 0x10u8 }]
+        c.out.push_bytes(sos)
+        for _ in 0..blocks {
+            if ss == 0 { let (code, len) = code_of(DC_LUMA_COUNTS, DC_SYMBOLS, 0); c.put(code, len); continue }
+            // Runs and signs in the first scan; in the second, corrections are whatever bits follow.
+            for _ in 0..(if ah == 1 { 6u64 } else if dense { 63u64 } else { 9u64 }) {
+                x = x ^ (x << 13); x = x ^ (x >> 7); x = x ^ (x << 17)
+                let run = if dense { 0u64 } else { (x >> 9) % 7 }
+                let (code, len) = code_of(AC_LUMA_COUNTS, AC_LUMA, ((run << 4) | 1).to_u8())
+                c.put(code, len)
+                c.put((x >> 30) & 1, 1)
+                if ah == 1 { c.put(x >> 40, 9) }
+            }
+            if ah == 1 || !dense { let (code, len) = code_of(AC_LUMA_COUNTS, AC_LUMA, 0); c.put(code, len) }
+        }
+        c.align()
+    }
+    c.out.push(0xff)
+    c.out.push(0xd9)
+    c.out
+}
+
+test "corrections read all at once are those read one by one" {
+    // With each number of them, the bits crossing from one word to the next at any place.
+    let d: Vec<u8> = [((i * 97 + i / 7 * 31) % 251).to_u8() for i in 0..64u64]
+    for n in 1..64u64 { for skip in [0u64, 5, 13] {
+        let which = (std.u64.MAX >> (64 - n)) << 1
+        let a = [0i16; 64]
+        for i in 0..64u64 { a[i] = if i % 3 == 0 { -6i16 } else if i % 3 == 1 { 6i16 } else { 5i16 } }
+        let b = a
+        let from = Bits.at_bit(d, skip)
+        let end = correct(d, from, which, 1, mut a)
+        let one = from
+        for k in 0..64u64 { if (which >> k) & 1 != 0 { one = correct(d, one, 1u64 << k, 1, mut b) } }
+        assert a == b
+        assert end.pos() == one.pos() && end.pos() == skip + n
+    } }
+}
+
+test "refined scans decode the same on one worker and on many" {
+    let files: Vec<Vec<u8>> = [refined(900, 800, false), refined(900, 800, true), refined(100, 90, true), refined(280, 270, false)]
+    files.push(files[0][0..files[0].len() * 4 / 5].to_vec())
+    let one = provide { std.tasks.Tasks.Deterministic } { hash_all(files)? }
+    let many = provide { std.tasks.PoolTasks } { hash_all(files)? }
+    for i in 0..one.len() { assert "$i ${one[i]}" == "$i ${many[i]}" }
+}

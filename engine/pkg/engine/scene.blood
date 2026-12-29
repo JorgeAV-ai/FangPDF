@@ -64,6 +64,10 @@ pub struct Texture {
     pub raw: Vec<u8> = [],
     /// The texel of each byte. With three a texel they share out its first number, and all are opaque.
     pub tone: Vec<f32> = [],
+    /// Instead of `raw`, samples of one bit, each row from a new byte, and the bytes that a zero and a one stand for: [[Texture.window]]
+    /// makes bytes of those that are looked at.
+    pub bits: Vec<u8> = [],
+    pub worth: [u8; 2] = [0, 255],
     /// The same in half precision, instead of `px`: textures of groups and pattern cells.
     pub thin: Vec<f16> = [],
     pub inv: geo.Mat,

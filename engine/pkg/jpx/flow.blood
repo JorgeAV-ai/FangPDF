@@ -1,0 +1,163 @@
+/// Images whose rows are done with as soon as they come out: the last wavelet level, as big as all the others together, is never
+/// whole in memory.
+namespace jpx
+
+/// What to do with the rows of an image. A value sees some consecutive rows; values are then joined in order. `fresh` makes
+/// an empty one with the same settings.
+pub trait RowSink {
+    fn fresh(proto: Self) -> Self from {};
+    /// Whole rows, the first of them number `y`.
+    fn rows(mut s: Self, y: u64, line: u64, data: [u8]);
+    /// `next` holds rows right after those of `s`.
+    fn join(mut s: Self, move next: Self);
+}
+
+/// An image that [[Flow.run]] can decode, and its size once it is reduced.
+pub struct Flow { pub w: u64, pub h: u64, pub comps: u64, priv st: Stream, priv from: u64 = 0, priv to: u64 = 0, priv step: u64 = 0 }
+
+/// Only for images of one tile with one component, or with three that are mixed, and nothing to look up or to put in order.
+/// The rest go through [[decode_with]], which also says what is wrong with them.
+pub fn Flow.open(data: [u8], max_pixels: u64, reduce: u64) -> Option<Flow> {
+    let r = try read_boxes(data)
+    let .Ok(file) = move r else { return .None }
+    if file.columns > 0 || !file.maps.is_empty() || !file.channels.is_empty() || file.ycc || file.space is .Lab { return .None }
+    let q = try read_stream(data[file.from..file.to], reduce)
+    let .Ok(st) = move q else { return .None }
+    if file.stated[0] != 0 && (file.stated[0] != st.x1 - st.x0 || file.stated[1] != st.y1 - st.y0) { return .None }
+    let n = st.comps.len()
+    if st.tiles.len() != 1 || st.across * st.down != 1 || (n != 1 && !(n == 3 && st.tiles[0].params.mct)) { return .None }
+    for c in st.comps { if c.dx != 1 || c.dy != 1 { return .None } }
+    let (w, h) = (st.out_w(), st.out_h())
+    if w == 0 || h == 0 || w > max_pixels / h { return .None }
+    .Some(Flow { w, h, comps: n, st: move st, to: h })
+}
+/// Only the rows `from`..`to` will be looked at.
+pub fn Flow.only(mut f: Flow, from: u64, to: u64) { f.from = std.num.min(from, f.h); f.to = std.num.min(to, f.h) }
+
+/// Rows of code-blocks of the last level that are decoded at a time: enough of them to keep every worker busy.
+const AHEAD: u64 = 8
+/// Rows of a band on each side of those that a row of the result seems to need. The filters look at three at most.
+const MARGIN: u64 = 8
+
+/// A tile whose coefficients come when they are needed. `jobs[k]` makes `strips[k]`, which is empty before and after.
+priv struct Tap { open: Vec<Active>, jobs: Vec<Job>, strips: Vec<Strip>, have: Vec<bool>, top: u64 }
+
+/// The rows through copies of `to`, which come back as one. None if it does not let itself be decoded this way.
+pub fn Flow.run<T: RowSink + std.Portable + std.Shareable>(f: Flow, move to: T) -> Option<T> needs { std.tasks.Tasks } {
+    let r = try Tap.open(f.st)
+    let .Ok(q) = move r else { return .None }
+    let tap = move q
+    let n = f.comps
+    let early: Vec<u64> = [k for k in 0..tap.jobs.len() if tap.jobs[k].res < tap.top || tap.top == 0]
+    tap.fill(f.st, early)
+    let parts: Vec<Final> = []
+    for k in 0..n { parts.push(prepare(tap.open[0], k, tap.strips, true)) }
+    for k in early { tap.strips[k] = Strip { s: [], i: [], f: [] } }
+    let l = parts[0].out.clone()
+    if l.w != f.w || l.h != f.h { return .None }
+    for p in parts { if !p.out.matches(l) || p.reversible != parts[0].reversible || p.filtered != parts[0].filtered { return .None } }
+    let depths = [depth_of(f.st.comps[0], false); 3]
+    for k in 1..n { depths[k] = depth_of(f.st.comps[k], false) }
+    let line = f.w * n
+    let step = if f.step > 0 { f.step } else { std.num.max(16, (131072 / line + 1) & ~1u64) }
+    let high: u64 = 1
+    for p in parts { if p.filtered { high = std.num.max(high, 2u64 << p.out.hl.cbh) } }
+    // Whole groups, so that they are the same wherever it begins.
+    let many = if f.step > 0 { 1 } else { std.num.max(1, high * AHEAD / step) }
+    let model = RowSink.fresh(to)
+    let g = f.from / step
+    let end = (f.to + step - 1) / step
+    while g < end {
+        let next = std.num.min(end, g + many)
+        let quiet = if parts[0].filtered { tap.reach(f.st, g * step, std.num.min(f.h, next * step)) } else { false }
+        let flat: Option<[u8; 3]> = if quiet { plain_color(parts, depths) } else { .None }
+        let groups: Vec<u64> = [k for k in g..next]
+        let made = std.tasks.par_map_dynamic(groups, 1) { k =>
+            let one: T = RowSink.fresh(model)
+            let first = k * step
+            let out: Vec<u8> = Vec.zeroed_u8((std.num.min(f.h, first + step) - first) * line)
+            if flat is .Some(c) { for i in 0..out.len() { out[i] = c[i % n] } }
+            else {
+                last_group(parts, tap.strips, depths, first, mut out.view_of_mut())
+                if n == 3 {
+                    let row = Vec.zeroed_u8(line)
+                    for y in 0..out.len() / line {
+                        copy_u8(mut row.slice_mut(0, line), out[y * line..(y + 1) * line])
+                        weave3(row[0..f.w], row[f.w..f.w * 2], row[f.w * 2..line], f.w, mut out.slice_mut(y * line, (y + 1) * line))
+                    }
+                }
+            }
+            RowSink.rows(mut one, first, line, out)
+            one
+        }
+        for one in move made { RowSink.join(mut to, move one) }
+        g = next
+    }
+    .Some(move to)
+}
+
+/// Finds the bytes of every block of the only tile, and decodes none.
+priv fn Tap.open(s: Stream) -> Tap fails { Error } {
+    let one = Active { tile: 0, lay: lay_out(s, s.tiles[0])?, first: [] }
+    read_packets(s, s.tiles[0], mut one.lay)
+    let t = Tap { open: [], jobs: [], strips: [], have: [], top: 0 }
+    for c in 0..s.comps.len() {
+        let marks: Vec<u64> = []
+        let count = one.lay.comps[c].res.len()
+        let levels = count - std.num.min(s.reduce, count - 1)
+        // With as many levels as the others or not at all: `run` looks at that.
+        t.top = if c == 0 { levels - 1 } else { std.num.min(t.top, levels - 1) }
+        for r in 0..levels {
+            for b in 0..3u64 {
+                marks.push(t.jobs.len())
+                if b >= one.lay.comps[c].res[r].bands.len() { continue }
+                for row in 0..one.lay.comps[c].res[r].bands[b].down { t.jobs.push(Job { tile: 0, comp: c, res: r, band: b, row }) }
+            }
+        }
+        one.first.push(marks)
+    }
+    for _ in 0..t.jobs.len() { t.strips.push(Strip { s: [], i: [], f: [] }); t.have.push(false) }
+    t.open.push(move one)
+    t
+}
+
+/// Decodes the strips of a list.
+priv fn Tap.fill(mut t: Tap, s: Stream, list: Vec<u64>) needs { std.tasks.Tasks } {
+    let tile = s.tiles[0]
+    let lay: view Layout = t.open[0].lay
+    let packets = if lay.data.is_empty() { s.data.view_of()[tile.parts[0].from..tile.parts[0].to] } else { lay.data.view_of() }
+    let jobs = t.jobs.view_of()
+    let made = std.tasks.par_map_dynamic(list, 1) { k => decode_row(lay, packets, jobs[k]) }
+    let i: u64 = 0
+    for one in move made { t.strips[list[i]] = move one; t.have[list[i]] = true; i += 1 }
+}
+
+/// Gets what rows `a..b` of the result need of the last level, and lets go of what is behind. Is there nothing in it?
+priv fn Tap.reach(mut t: Tap, s: Stream, a: u64, b: u64) -> bool needs { std.tasks.Tasks } {
+    let list: Vec<u64> = []
+    let quiet = true
+    let near: Vec<(u64, u64)> = []
+    for c in 0..t.open[0].lay.comps.len() {
+        for k in 0..3u64 {
+            let band = t.open[0].lay.comps[c].res[t.top].bands[k]
+            let (w, h) = (band.x1 - band.x0, band.y1 - band.y0)
+            if w == 0 || h == 0 { continue }
+            let rows = Rows.of(band, t.open[0].first[c][t.top * 3 + k])
+            let (from, _) = rows.find(std.num.min(h - 1, (a / 2).saturating_sub(MARGIN)))
+            let (last, _) = rows.find(std.num.min(h - 1, b / 2 + MARGIN))
+            for i in rows.first..from { if !t.strips[i].is_empty() { t.strips[i] = Strip { s: [], i: [], f: [] } } }
+            for i in from..last + 1 { if !t.have[i] { list.push(i) } }
+            near.push((from, last + 1))
+        }
+    }
+    t.fill(s, list)
+    for q in near { for i in q.0..q.1 { if !t.strips[i].is_empty() { quiet = false } } }
+    quiet
+}
+
+/// The color of rows to which the last level adds nothing, if what is below is all the same.
+priv fn plain_color(parts: Vec<Final>, depths: [Depth; 3]) -> Option<[u8; 3]> {
+    let v = [0i32, 0, 0]
+    for k in 0..parts.len() { let .Some(x) = parts[k].low.flat else { return .None }; v[k] = x }
+    .Some(color_of(v, parts.len(), depths))
+}

@@ -233,7 +233,7 @@ fn system_face(list: Vec<font.SystemFont>) -> Option<font.Face> needs { std.sys.
     out
 }
 fn file_face(s: font.SystemFont) -> Option<font.Face> needs { std.sys.Fs } {
-    if !s.name.is_empty() { if far_face(s) is .Some(f) { return .Some(move f) } }
+    if far_face(s) is .Some(f) { return .Some(move f) }
     let one = if s.name.is_empty() { Option<Vec<u8>>.None } else { file_member(s) }
     if one is .None { let r = try std.sys.Fs.read(s.path); one = r.ok() }
     let .Some(b) = move one else { return .None }
@@ -265,6 +265,8 @@ fn far_face(s: font.SystemFont) -> Option<font.Face> needs { std.sys.Fs } {
     let .Ok(fd) = move r else { return .None }
     let out: Option<font.Face> = .None
     let dir = member_dir(fd, s.name)
+    // A file of one font begins with its directory.
+    if dir.is_empty() { dir = file_part(fd, 0, 12 + 64 * 16) }
     let (from, long) = outlines_of(fd, dir)
     if long >= FAR_MIN && long < 0x1000_0000 {
         let (all, parts) = font.lone_font(dir)

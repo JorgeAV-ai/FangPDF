@@ -10,7 +10,7 @@ namespace jpx
 /// are enough, which for the 9/7 path are still to be multiplied by `step`; all are empty when every block was.
 pub struct Strip { pub s: Vec<i16>, pub i: Vec<i32>, pub f: Vec<f32>, pub step: f32 = 0.0 }
 @inline
-priv fn Strip.is_empty(p: Strip) -> bool { p.s.is_empty() && p.i.is_empty() && p.f.is_empty() }
+fn Strip.is_empty(p: Strip) -> bool { p.s.is_empty() && p.i.is_empty() && p.f.is_empty() }
 
 /// A rectangle of samples in resolution coordinates. If they are all `flat`, that is all there is.
 pub struct Plane { pub x0: u64, pub y0: u64, pub w: u64, pub h: u64, pub i: Vec<i32>, pub f: Vec<f32>, pub flat: Option<i32> = .None }
@@ -35,7 +35,7 @@ pub fn Rows.of(b: Band, first: u64) -> Rows { Rows { first, y0: b.y0, w: b.x1 - 
 /// Strip number and first sample of row `y` of the band.
 @inline
 @overflow(wrap)
-priv fn Rows.find(r: Rows, y: u64) -> (u64, u64) {
+fn Rows.find(r: Rows, y: u64) -> (u64, u64) {
     let v = r.y0 + y
     let j = (v >> r.cbh) - r.cy
     let top = std.num.max((r.cy + j) << r.cbh, r.y0)

@@ -68,10 +68,15 @@ priv fn Walk.begin(mut w: Walk) {
     w.run = 0
 }
 
+/// Least data for which more than one worker reads the scans, and data of all of them for each band.
+const SPREAD_MIN: u64 = 32_768
+const BAND_WORK: u64 = 16_384
 /// Decodes every queued scan into the components' coefficients.
 pub fn Jobs.run(js: Jobs, d: [u8], mut dec: Decoder) needs { std.tasks.Tasks } {
-    let small = dec.w * dec.h < 65536
-    let every = if small { dec.mcus_y } else { std.num.max(1, dec.mcus_y / 40) }
+    // Bytes of all the scans, more or less: workers that meet after every band of little work cost more than they save.
+    let work = d.len() - std.num.min(d.len(), if js.jobs.is_empty() { 0 } else { js.jobs[0].at })
+    let small = dec.w * dec.h < 65536 || work < SPREAD_MIN
+    let every = if small { dec.mcus_y } else { div_up(dec.mcus_y, std.num.clamp(work / BAND_WORK, 2, 40)) }
     let count = div_up(dec.mcus_y, every)
     dec.band_rows = every
     // Which jobs make up each component's chain, and how many bands behind the first each one is.
@@ -318,9 +323,13 @@ priv fn ac_refine(dec: Decoder, job: Job, mut w: Walk, row: u64, rows: u64, mut 
                     }
                 }
                 // Stop at the zero after `r` others, correcting what is not zero on the way.
-                let zeros = ~m & band & (std.u64.MAX << k)
-                while r > 0 { zeros &= zeros - 1; r -= 1 }
-                let stop = if zeros == 0 { se + 1 } else { zeros.trailing_zeros() }
+                let stop = k + r
+                if ((m >> k) & ((2u64 << r) - 1)) != 0 {
+                    let zeros = ~m & band & (std.u64.MAX << k)
+                    while r > 0 { zeros &= zeros - 1; r -= 1 }
+                    stop = if zeros == 0 { se + 1 } else { zeros.trailing_zeros() }
+                }
+                if stop > se { stop = se + 1 }
                 b = correct(d, b, m & band & (std.u64.MAX << k) & (if stop > 63 { std.u64.MAX } else { (1u64 << stop) - 1 }), one, mut c)
                 if value != 0 && stop <= se {
                     c[NATURAL[stop & 127].to_u64()] = value.to_i16()
@@ -343,6 +352,25 @@ priv fn ac_refine(dec: Decoder, job: Job, mut w: Walk, row: u64, rows: u64, mut 
 priv fn correct(d: [u8], b_in: Bits, which: u64, one: i32, mut c: [i16]) -> Bits {
     let b = b_in
     let left = which
+    let n = which.popcount()
+    if n == 0 { return b }
+    if n <= 48 {
+        // All their bits at once. Which ones are set is anyone's guess, so there is no branch on them.
+        if b.count < n { b = refill(d, b) }
+        let bits = b.bits
+        if bits >> (64 - n) != 0 {
+            while left != 0 {
+                let at = NATURAL[left.trailing_zeros() & 127].to_u64()
+                left &= left - 1
+                let v = c[at].to_i32()
+                let sign = v >> 31
+                let add = one & ~v & (0 - (bits >> 63).to_i32())
+                c[at] = (v + ((add ^ sign) - sign)).to_i16()
+                bits <<= 1
+            }
+        }
+        return b.skip(n)
+    }
     while left != 0 {
         let at = NATURAL[left.trailing_zeros() & 127].to_u64()
         left &= left - 1
