@@ -1232,3 +1232,13 @@ test "a texture of bits looks like one of bytes" {
         }
     } }
 }
+
+test "what surrounds thousands of arrays that never end is painted" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let c = "1 0 0 rg 0 0 100 100 re f\n"
+        for _ in 0..3000 { c.push("[(m)974(m)974(m) <0001>636 (m)974 (m)974 q) (m)974(m)974\n") }
+        c.push("] TJ 0 0 1 rg 0 0 50 100 re f")
+        let v = shot("", "", c, "")
+        assert at(v, 75, 50) == [255u8, 0, 0] && at(v, 25, 50) == [0u8, 0, 255]
+    }
+}

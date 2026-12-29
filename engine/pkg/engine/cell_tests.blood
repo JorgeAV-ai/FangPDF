@@ -143,3 +143,14 @@ test "a mean that moves is the sum of its copies" {
         }
     }
 }
+
+test "a pixel over a texture a great many times sees all of it alike" {
+    for (w, h) in [(24u64, 17u64), (300, 260)] { for long in [65537.25f64, 1.0e6, 7.2e8, 1.0e15] { for flat in [true, false] {
+        let taps = if flat { taps_along((long, 0.0), (0.3, 0.5), w, h) } else { taps_along((0.0, long), (0.5, 0.3), w, h) }
+        let n = if flat { w } else { h }
+        assert taps.len() == n
+        let sum = 0.0f32
+        for q in taps { sum += q.k; assert near(q.k * n.to_f32(), 1.0, 0.01) }
+        assert near(sum, 1.0, 1.0e-3)
+    } } }
+}

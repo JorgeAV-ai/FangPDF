@@ -15,6 +15,8 @@ fn cell_side(v: f64, inner: bool) -> u32 {
 @derive(Copy)
 struct Tap { x: u64, y: u64, k: f32 }
 
+/// Texels across a pixel from which [[taps_along]] does not go through all of them.
+const TURNS_MIN: f64 = 65536.0
 /// Bilinear samples spread evenly along `e` (texels) around a point `p` texels from the start of its texel, merged by texel.
 fn taps_along(e: (f64, f64), p: (f64, f64), w: u64, h: u64) -> Vec<Tap> {
     let out: Vec<Tap> = []
@@ -27,10 +29,14 @@ fn taps_along(e: (f64, f64), p: (f64, f64), w: u64, h: u64) -> Vec<Tap> {
         let c = if flat { p.0 } else { p.1 }
         let all: Vec<f32> = Vec.filled(m, 0.0f32)
         let first = std.f64.floor(c - long * 0.5 - 0.5)
-        let last = std.f64.ceil(c + long * 0.5 - 0.5)
+        // Of a pixel over the texture thousands of times, the whole turns give the same to each texel.
+        let turns = if long > TURNS_MIN { std.f64.max(std.f64.floor(long / m.to_f64()) - 2.0, 0.0) } else { 0.0 }
+        if turns > 0.0 { std.slice.fill(mut all.view_of_mut(), (turns / long).to_f32()) }
+        let end = c + long * 0.5 - turns * m.to_f64()
+        let last = std.f64.ceil(end - 0.5)
         for i in 0..(last - first).to_u64() + 1 {
             let o = first + i.to_f64() + 0.5
-            let k = (tent(c + long * 0.5 - o) - tent(c - long * 0.5 - o)) / long
+            let k = (tent(end - o) - tent(c - long * 0.5 - o)) / long
             all[around(first + i.to_f64(), m)] += k.to_f32()
         }
         for i in 0..std.num.min((last - first).to_u64() + 1, m) {

@@ -157,6 +157,8 @@ pub struct Ctx {
     nest: u32 = 0,
     direct: u64 = 0,
     stopped: bool = false,
+    /// Bytes read past the ends of the stretches of a tape: see [[BEYOND_MAX]].
+    beyond: u64 = 0,
     /// Memory the flattened shapes take.
     edge_bytes: u64 = 0,
     most_edges: u64 = MOST_EDGES,
@@ -1377,6 +1379,9 @@ fn Ctx.play_all(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Fram
     }
 }
 
+/// Bytes that a page may read past the ends of its stretches before they are cut short.
+const BEYOND_MAX: u64 = 1 << 25
+
 /// Runs a tape; false when the page has to stop.
 fn Ctx.play(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, t: Tape, id: u32, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let k: u64 = 0
@@ -1485,7 +1490,10 @@ fn Ctx.play(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, t
             let (a, b) = t.slow[slow]
             slow += 1
             let at = a
-            while at < b { if !c.step(mut d, res, src, mut f, mut at, depth) { if c.stopped { return false }; break } }
+            // Each stretch of damaged contents may go on far past its end, up to that of the page, after something never closed.
+            let most = if c.beyond > BEYOND_MAX { std.num.min(src.len(), b + 4096) } else { src.len() }
+            while at < b { if !c.step(mut d, res, src[0..most], mut f, mut at, depth) { if c.stopped { return false }; break } }
+            c.beyond += at.saturating_sub(b)
         }
     }
     true
