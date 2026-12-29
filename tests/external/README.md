@@ -51,7 +51,7 @@ De cada PDF se dibujan la primera página, la segunda, la del medio y la última
   Puede salir `good`, `wrong`, `blank`, `missing` o `unjudged`.
 - **Quizá incompletas:** el motor corta las páginas muy lentas sin avisar, así que se anotan los PDF de 15 s o más.
 
-Los tiempos no sirven para comparar velocidad: hay varios procesos a la vez. Los resultados quedan en `results/`.
+Los tiempos no sirven para comparar velocidad: hay varios procesos a la vez. Los resultados quedan en `results/`, fuera de Git.
 
 Los porcentajes de los dos motores no se comparan tal cual, porque cada uno tiene otros jueces y otras páginas juzgadas.
 `wrong` es una señal, no una sentencia: líneas finas y suavizado también cruzan el umbral, así que hay que mirarlas con `show`.
