@@ -186,14 +186,9 @@ pub fn Func.eval_points(f: Func, xs: [f64], n: u64, mut ws: Work, mut out: Vec<f
 }
 /// Results 0..m of `f` go to rows `row`..`row + m` of `out`.
 priv fn point_by_point(f: Func, xs: [f64], n: u64, m: u64, row: u64, mut out: [f32]) {
-    let inputs = xs.len() / n
-    let x: Vec<f64> = Vec.filled(inputs, 0.0)
-    let y: Vec<f64> = []
-    for i in 0..n {
-        for j in 0..inputs { x[j] = xs[j * n + i] }
-        f.eval(x, mut y)
-        for j in 0..std.num.min(m, y.len()) { out[(row + j) * n + i] = y[j].to_f32() }
-    }
+    let all: Vec<f64> = Vec.filled(m * n, 0.0)
+    value_rows(f, xs, n, m, mut all, 0)
+    for i in 0..m * n { out[row * n + i] = all[i].to_f32() }
 }
 priv fn calc_points(domain: [f64], range: [f64], prog: Program, xs: [f64], n: u64, row: u64, mut ws: Work, mut out: [f32]) needs { Jit } {
     let inputs = xs.len() / n

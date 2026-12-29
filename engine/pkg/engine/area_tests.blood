@@ -131,7 +131,7 @@ test "rows turned into RGB add up like the RGB they become" {
     for th in [11u64, 70] {
         let .Some(g) = even_grid(w, h, 13, th) else { assert false; return }
         provide { std.tasks.PoolTasks } {
-            let form: Form = .Other(Paints { space: space.clone(), comps: 1, bpc: 8, decode: [], lut: space.lut8() })
+            let form: Form = .Other(Paints { space: space.clone(), comps: 1, bpc: 8, decode: [], lut: space.ready() })
             let a = area_means(Area.of(g, move form, 3, to), g, raw, w, 0).flat()
             let b = area_means(Area.of(g, .Bytes, 3, to), g, rgb, w * 3, 0).flat()
             assert a.len() == 13 * th * 3
@@ -294,5 +294,71 @@ test "averages that go through a space a row at a time are those of all of them"
             assert got.len() == 9 * 7 * 3 && want.len() == got.len()
             for i in 0..got.len() { assert std.f32.abs(got[i].to_f32() - want[i] * 255.0f32) < 3.0 }
         }
+    }
+}
+
+test "columns of few samples add up as the long way" {
+    let s: u64 = 5
+    let d: Vec<u8> = []
+    for _ in 0..300u64 { d.push((dice(mut s) * 255.9).to_u8()) }
+    for bits in [4u32, 12] { for by in [0.4f64, 1.0, 1.37, 2.0, 2.9] {
+        let xs: Vec<u64> = []
+        let at: f64 = 0.3
+        while at <= 100.0f64 && xs.len() < 60 { xs.push((at * (1u64 << bits).to_f64()).to_u64()); at += by }
+        let how = blends(xs, bits)
+        assert how.len() == xs.len() - 1
+        // Also with rows that end too soon.
+        for len in [300u64, 299, 160, 20, 3, 0] {
+            let a: Vec<u32> = Vec.filled((xs.len() - 1) * 3, 7u32)
+            let b: Vec<u32> = Vec.filled((xs.len() - 1) * 3, 9u32)
+            line_rgb(d[..len], xs, bits, mut a.view_of_mut())
+            line_few(d[..len], how, xs, bits, mut b.view_of_mut())
+            assert a == b
+        }
+    } }
+    assert blends([0, 5 << 12], 12).is_empty()
+}
+
+test "the ones of each column are counted as one by one" {
+    let s: u64 = 9
+    let room: Vec<u32> = []
+    for size in [0u64, 1, 7, 8, 9, 16, 23, 40] { for full in [0u8, 255, 90] {
+        let d: Vec<u8> = []
+        for _ in 0..size { d.push(if full == 90 { (dice(mut s) * 255.9).to_u8() } else { full }) }
+        for bits in [4u32, 12] { for by in [0.3f64, 1.0, 7.77, 64.0, 100.5] {
+            let xs: Vec<u64> = []
+            let at: f64 = 0.0
+            // Some reach past the end of the row.
+            while at <= 330.0f64 { xs.push((at * (1u64 << bits).to_f64()).to_u64()); at += by }
+            let got: Vec<u32> = Vec.filled(xs.len() - 1, 5u32)
+            line_bits(d, xs, bits, mut got.view_of_mut(), mut room)
+            for i in 0..got.len() {
+                let want: u64 = 0
+                for x in xs[i] >> bits..(xs[i + 1] >> bits) + 1 {
+                    if x >= size * 8 || (d[x / 8] >> (7 - (x & 7)).to_u8()) & 1 == 0 { continue }
+                    want += std.num.min(xs[i + 1], (x + 1) << bits) - std.num.max(xs[i], x << bits)
+                }
+                assert got[i].to_u64() == want
+            }
+        } }
+    } }
+}
+
+test "rows that count whole weigh as the others" {
+    // Several hundred in each page row, more than fit sixteen bits, and all of the largest byte in one color.
+    let s: u64 = 3
+    for (h, th) in [(600u64, 1u64), (600, 2), (611, 7), (90, 13)] {
+        let d: Vec<u8> = []
+        for i in 0..20 * h * 3 { d.push(if i % 3 == 0 { 255 } else { (dice(mut s) * 255.9).to_u8() }) }
+        let .Some(g) = even_grid(20, h, 5, th) else { fail std.NotFound {} }
+        let a = Area.of(g, .Bytes, 3, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0])
+        assert a.many
+        let b = Area.of(g, .Bytes, 3, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0])
+        b.many = false
+        for y in 0..h { a.add(y, y + 1, d[y * 60..(y + 1) * 60]); b.add(y, y + 1, d[y * 60..(y + 1) * 60]) }
+        a.settle()
+        b.settle()
+        assert a.first == b.first && a.now == b.now && a.done == b.done && a.dots == b.dots
+        assert a.first[0] == 255 * (4u64 << a.bits) * (a.ys[1] - a.ys[0])
     }
 }

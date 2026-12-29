@@ -99,9 +99,78 @@ fn build_class() -> [u8; 256] {
 }
 const TENTH: [f64; 20] = [1.0, 1.0e-1, 1.0e-2, 1.0e-3, 1.0e-4, 1.0e-5, 1.0e-6, 1.0e-7, 1.0e-8, 1.0e-9, 1.0e-10, 1.0e-11, 1.0e-12, 1.0e-13, 1.0e-14, 1.0e-15, 1.0e-16, 1.0e-17, 1.0e-18, 1.0e-19]
 
-/// Reads a number at `at`, tolerating `--5`, `5-3` and `.`.
-@overflow(wrap)
+/// Reads a number at `at`. Drawings are made of millions, each of its own length, and a loop over the digits ends where nobody
+/// can guess: here the eight bytes that hold nearly all of them are worked on at once. The rest go to [[number_slow]].
+@inline @overflow(wrap)
 fn number(s: [u8], mut at: u64) -> f64 {
+    let i = at
+    if i + 10 > s.len { return number_slow(s, mut at) }
+    // Half of them may be a lone 0 or 1.
+    let c = s[i] - '0'
+    if c <= 9 && s[i + 1] == ' ' { at = i + 1; return c.to_f64() }
+    let neg = s[i] == '-'
+    i += if neg { 1u64 } else { 0 }
+    // Digits are 0 to 9 here, and the high bit of `other` is set in what is not one. Only the bytes after a strange one may be wrong.
+    let x = std.bytes.load_u64_le(s, i) ^ 0x3030303030303030
+    let other = ((x + 0x7676767676767676) | x) & 0x8080808080808080
+    let a = other.trailing_zeros() & 0x78
+    let dot = other != 0 && ((x >> a) & 0xff) == 0x1e
+    let rest = if dot { other & (other - 1) } else { other }
+    let e = if rest == 0 { 8u64 } else { rest.trailing_zeros() >> 3 }
+    let n = e - if dot { 1u64 } else { 0 }
+    if n == 0 || CLASS[s[i + e].to_u64()] == 4 { return number_long(s, mut at) }
+    at = i + e
+    // Without the point, and at the end, with zeros before.
+    let low = (1u64 << (a & 63)) - 1
+    let v = (if dot { (x & low) | ((x >> 8) & ~low) } else { x }) << ((8 - n) * 8)
+    v = ((v * 2561) >> 8) & 0x00ff00ff00ff00ff
+    v = ((v * 6553601) >> 16) & 0x0000ffff0000ffff
+    v = (v * 42949672960001) >> 32
+    let r = v.to_f64() / POW10[if dot { (e - (a >> 3) - 1) & 15 } else { 0 }]
+    if neg { -r } else { r }
+}
+/// [[number]] for those that do not end in eight bytes but do in the eight that follow.
+@inline(never) @overflow(wrap)
+fn number_long(s: [u8], mut at: u64) -> f64 {
+    let neg = s[at] == '-'
+    let i = at + if neg { 1u64 } else { 0 }
+    if i + 18 > s.len { return number_slow(s, mut at) }
+    let x = std.bytes.load_u64_le(s, i) ^ 0x3030303030303030
+    let y = std.bytes.load_u64_le(s, i + 8) ^ 0x3030303030303030
+    let ox = ((x + 0x7676767676767676) | x) & 0x8080808080808080
+    let oy = ((y + 0x7676767676767676) | y) & 0x8080808080808080
+    let a = ox.trailing_zeros() & 0x78
+    // All of the first eight, one of them perhaps the point.
+    let dot = ox != 0
+    if dot && (((x >> a) & 0xff) != 0x1e || (ox & (ox - 1)) != 0) { return number_slow(s, mut at) }
+    let b = oy.trailing_zeros() & 0x78
+    let late = !dot && oy != 0 && ((y >> b) & 0xff) == 0x1e
+    let rest = if late { oy & (oy - 1) } else { oy }
+    if rest == 0 { return number_slow(s, mut at) }
+    let e = rest.trailing_zeros() >> 3
+    if CLASS[s[i + 8 + e].to_u64()] == 4 { return number_slow(s, mut at) }
+    at = i + 8 + e
+    let low = (1u64 << (a & 63)) - 1
+    let v = eight_digits(if dot { ((x & low) | ((x >> 8) & ~low)) << 8 } else { x })
+    let m = e - if late { 1u64 } else { 0 }
+    if m > 0 {
+        let lo = (1u64 << (b & 63)) - 1
+        v = v * WHOLE10[m & 15] + eight_digits((if late { (y & lo) | ((y >> 8) & ~lo) } else { y }) << ((8 - m) * 8))
+    }
+    let r = v.to_f64() / POW10[if dot { (7 - (a >> 3) + e) & 15 } else if late { (e - (b >> 3) - 1) & 15 } else { 0 }]
+    if neg { -r } else { r }
+}
+const WHOLE10: [u64; 9] = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000]
+/// The number that eight digits make, the first one in the low byte.
+@inline(always) @overflow(wrap)
+fn eight_digits(x: u64) -> u64 {
+    let v = ((x * 2561) >> 8) & 0x00ff00ff00ff00ff
+    v = ((v * 6553601) >> 16) & 0x0000ffff0000ffff
+    (v * 42949672960001) >> 32
+}
+/// [[number]] byte by byte, tolerating `--5`, `5-3` and `.`.
+@inline(never) @overflow(wrap)
+fn number_slow(s: [u8], mut at: u64) -> f64 {
     let n = s.len()
     let i = at
     let neg = false

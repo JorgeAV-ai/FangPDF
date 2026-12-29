@@ -70,3 +70,113 @@ test "two pixels at a time in half precision mix as one by one" {
         } }
     }
 }
+
+test "each texel once, with its weight, is closer to the mean of the pixel than some samples" {
+    let (w, h) = (300u64, 260u64)
+    let side = 90i32
+    // Letters, more or less: the hardest there is.
+    let gray: Vec<u8> = []
+    let rgb: Vec<u8> = []
+    let four: Vec<u8> = []
+    let two: Vec<u8> = []
+    let px: Vec<f32> = []
+    for y in 0..h { for x in 0..w {
+        let on = ((x / 3 + y / 5) % 3 == 0) || (x % 11 < 2)
+        let v = [if on { 0u8 } else { 255 }, (y * 255 / h).to_u8(), if on { 255u8 } else { 40 }, if on { 255u8 } else { 90 }]
+        gray.push(v[0])
+        two.push(v[0]); two.push(v[3])
+        for c in 0..3u64 { rgb.push(v[c]) }
+        for c in v { four.push(c); px.push(c.to_f32() / 255.0f32) }
+    } }
+    let ink: Vec<f32> = []
+    let solid: Vec<f32> = []
+    for i in 0..256u64 { let k = i.to_f32() / 255.0f32; ink.push(k * 0.5f32); ink.push(k); ink.push(0.0); ink.push(k); solid.push(k); solid.push(k); solid.push(k); solid.push(1.0) }
+    let id = geo.Mat.identity()
+    let all: Vec<Texture> = [
+        Texture { w: 300, h: 260, px: [], raw: gray.clone(), tone: move ink, inv: id }, Texture { w: 300, h: 260, px: [], raw: move gray, tone: solid.clone(), inv: id }
+        Texture { w: 300, h: 260, px: [], raw: move rgb, tone: move solid, inv: id }, Texture { w: 300, h: 260, px: [], raw: move four, inv: id }
+        Texture { w: 300, h: 260, px: [], raw: move two, inv: id }, Texture { w: 300, h: 260, px: move px, inv: id }
+    ]
+    for t in all {
+        let bytes = t.grain()
+        for (m, n) in [(geo.Mat { a: 2.9, b: 0.02, c: -0.02, d: 2.4, e: -8.0, f: -9.0 }, 6u64), (geo.Mat { a: 0.01, b: 1.7, c: -1.8, d: 0.0, e: 180.0, f: 3.0 }, 4), (geo.Mat { a: 0.5, b: 0.4, c: -0.4, d: 0.5, e: 60.0, f: 2.0 }, 2)] {
+            let p: Vec<f32> = []
+            sample_near(t, m, n, false, geo.IRect { x1: side, y1: side }, mut p)
+            let ours = 0.0f64
+            let other = 0.0f64
+            let far = 0.0f64
+            for y in 0..side {
+                // So few go one by one.
+                let q: Vec<f32> = []
+                sample_near(t, m, n, false, geo.IRect { y0: y, x1: side, y1: y + 1 }, mut q)
+                for x in 0..side {
+                    let want = [0.0f64; 4]
+                    for j in 0..32u64 { for i in 0..32u64 {
+                        let (u, v) = m.apply(x.to_f64() + (i.to_f64() + 0.5) / 32.0, y.to_f64() + (j.to_f64() + 0.5) / 32.0)
+                        let at = std.f64.clamp(v, 0.0, 259.0).to_u64() * w + std.f64.clamp(u, 0.0, 299.0).to_u64()
+                        let c = (if bytes == 0 { std.simd.f32x4.load_slice(t.px, at * 4) } else { t.tone_at(at, bytes) }).to_array()
+                        for k in 0..4u64 { want[k] += c[k].to_f64() / 1024.0 }
+                    } }
+                    for k in 0..4u64 {
+                        let a = std.f64.abs(p[(y * side + x).to_u64() * 4 + k].to_f64() - want[k])
+                        ours += a
+                        far = std.f64.max(far, a)
+                        other += std.f64.abs(q[x.to_u64() * 4 + k].to_f64() - want[k])
+                    }
+                }
+            }
+            if !(far < 0.08) || !(ours < other) { dbg("bytes $bytes n $n far $far ours $ours other $other") }
+            assert far < 0.08 && ours < other
+        }
+    }
+}
+
+test "the weights of a pixel add up, wherever it begins and whatever its size" {
+    for i in 0..400u64 {
+        let a = 0.3 + i.to_f64() * 0.0149
+        for m in [geo.Mat { a: a, d: 6.2 - a }, geo.Mat { a: 0.0, b: a, c: -a, d: 0.0 }, geo.Mat { a: a * 0.6, b: 0.4 * a, c: -0.4 * a, d: a * 0.6 }] {
+            let k = Kernels.new(m, 4, false)
+            assert k.cols > 0
+            for q in [0u64, 7, 100, 255] {
+                k.make(q)
+                let sum: u32 = 0
+                for z in q * k.rows * k.cols * 4..(q + 1) * k.rows * k.cols * 4 { sum += k.w[z].to_u32() }
+                assert sum == k.all * 4
+            }
+        }
+    }
+}
+
+test "a picture a hair more than opaque joins others without breaking anything" {
+    let dst: Vec<f32> = Vec.filled(8, 0.0f32)
+    let src: Vec<f32> = [0.5f32, 0.5, 0.5, 1.0000001, 0.5, 0.5, 0.5, 1.0000001]
+    let cov: Vec<u8> = [255u8, 255]
+    for _ in 0..2u64 {
+        row_join(mut dst, src, cov)
+        for v in dst { assert v >= 0.49 && v < 1.001 }
+    }
+}
+
+test "a pixel that begins a hair before a texel is as good as any" {
+    let raw: Vec<u8> = Vec.filled(64 * 64 * 4, 200u8)
+    let t = Texture { w: 64, h: 64, px: [], raw: move raw, inv: geo.Mat.identity() }
+    let p: Vec<f32> = []
+    for e in [-1.0e-17f64, -1.0e-300] {
+        sample_near(t, geo.Mat { a: 1.0, b: 0.001, c: 0.001, d: 1.0, e: e, f: e }, 2, false, geo.IRect { x1: 60, y1: 60 }, mut p)
+        for v in p { assert std.f32.abs(v - 200.0f32 / 255.0f32) < 0.001 }
+    }
+}
+
+test "a color laid with a blend mode is the same by any way" {
+    for m in [Blend.Multiply, .Screen, .Darken, .Lighten, .Difference, .Exclusion, .Luminosity, .Color, .Normal] {
+        for alpha in [1.0f32, 0.4] {
+            let cov: Vec<u8> = [if i < 20 { 0u8 } else if i < 60 { 255 } else if i < 90 { 77 } else { ((i * 37) % 256).to_u8() } for i in 0..150u64]
+            let a: Vec<f32> = []
+            for i in 0..150u64 { let k = ((i * 13) % 11).to_f32() / 10.0f32; for c in 0..3u64 { a.push(((i * 7 + c * 5) % 17).to_f32() / 16.0f32 * k) }; a.push(k) }
+            let b = a.clone()
+            row_solid(mut a, cov, [0.2, 0.9, 0.5], alpha, m)
+            for i in 0..150u64 { if cov[i] != 0 { put(mut b, i * 4, m, [0.2, 0.9, 0.5], alpha * cov[i].to_f32() / 255.0f32) } }
+            for i in 0..600u64 { assert std.f32.abs(a[i] - b[i]) < 1.0e-4 }
+        }
+    }
+}

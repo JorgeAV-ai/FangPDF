@@ -125,8 +125,8 @@ pub fn idct(c: [i16], last: u64, dc_in: i32, q: view [i16; 64], deep: bool, size
         }
         return
     }
-    if size == 4 { idct4(c, dc, q, deep, mut dst, at, stride); return }
-    if size == 2 { idct2(c, dc, q, deep, mut dst, at, stride); return }
+    if size == 4 { idct4(c, last, dc, q, deep, mut dst, at, stride); return }
+    if size == 2 { idct2(c, last, dc, q, deep, mut dst, at, stride); return }
     // 12-bit samples keep one fraction bit between passes instead of two.
     let (s1, s2) = if deep { (12i32, 21i32) } else { (11i32, 18i32) }
     let r0 = with_dc(row8(c, q, 0), dc)
@@ -149,15 +149,62 @@ priv fn with_dc(v: simd<i32, 8>, dc: i32) -> simd<i32, 8> {
 }
 
 @overflow(wrap)
-priv fn idct4(c: [i16], dc: i32, q: view [i16; 64], deep: bool, mut dst: [u8], at: u64, stride: u64) {
+priv fn idct4(c: [i16], last: u64, dc: i32, q: view [i16; 64], deep: bool, mut dst: [u8], at: u64, stride: u64) {
     let (s1, s2) = if deep { (13i32, 22i32) } else { (12i32, 19i32) }
-    let m = half4(with_dc(row8(c, q, 0), dc), row8(c, q, 1), row8(c, q, 2), row8(c, q, 3), row8(c, q, 5), row8(c, q, 6), row8(c, q, 7), s1)
-    let t = transpose8([m[0], m[1], m[2], m[3], s8(0), s8(0), s8(0), s8(0)])
-    let o = half4(t[0], t[1], t[2], t[3], t[5], t[6], t[7], s2)
-    for x in 0..4u64 {
-        let col = clip8(o[x]).to_array()
-        for y in 0..4u64 { dst[at + y * stride + x] = col[y].to_u8() }
-    }
+    let r0 = with_dc(row8(c, q, 0), dc)
+    // With everything in the top left 4x4 the rest adds nothing.
+    let few = last < 10
+    let m = if few { half4_top(r0, row8(c, q, 1), row8(c, q, 2), row8(c, q, 3), s1) } else { half4(r0, row8(c, q, 1), row8(c, q, 2), row8(c, q, 3), row8(c, q, 5), row8(c, q, 6), row8(c, q, 7), s1) }
+    let t = turn4(m)
+    let o = if few { small4_top(t[0], t[1], t[2], t[3], s2) } else { small4(t, s2) }
+    let rows = (clip4(o[0]) | (clip4(o[1]) << s4(8)) | (clip4(o[2]) << s4(16)) | (clip4(o[3]) << s4(24))).to_array()
+    for y in 0..4u64 { std.bytes.store_u32_le_slice(mut dst, at + y * stride, rows[y].to_u32()) }
+}
+@inline(always) priv fn s4(x: i32) -> simd<i32, 4> { std.simd.i32x4.splat(x) }
+@inline(always) @overflow(wrap) priv fn clip4(v: simd<i32, 4>) -> simd<i32, 4> { std.simd.i32x4.clamp(v + s4(128), 0, 255) }
+/// Four rows of eight as eight columns of four, in 16 bits like the rest.
+@inline(always)
+priv fn turn4(m: [simd<i32, 8>; 4]) -> [simd<i32, 4>; 8] {
+    let a = narrow8(m[0]).to_array(); let b = narrow8(m[1]).to_array()
+    let c = narrow8(m[2]).to_array(); let d = narrow8(m[3]).to_array()
+    [
+        std.simd.i32x4.from_array([a[0].to_i32(), b[0].to_i32(), c[0].to_i32(), d[0].to_i32()]), std.simd.i32x4.from_array([a[1].to_i32(), b[1].to_i32(), c[1].to_i32(), d[1].to_i32()]),
+        std.simd.i32x4.from_array([a[2].to_i32(), b[2].to_i32(), c[2].to_i32(), d[2].to_i32()]), std.simd.i32x4.from_array([a[3].to_i32(), b[3].to_i32(), c[3].to_i32(), d[3].to_i32()]),
+        std.simd.i32x4.from_array([a[4].to_i32(), b[4].to_i32(), c[4].to_i32(), d[4].to_i32()]), std.simd.i32x4.from_array([a[5].to_i32(), b[5].to_i32(), c[5].to_i32(), d[5].to_i32()]),
+        std.simd.i32x4.from_array([a[6].to_i32(), b[6].to_i32(), c[6].to_i32(), d[6].to_i32()]), std.simd.i32x4.from_array([a[7].to_i32(), b[7].to_i32(), c[7].to_i32(), d[7].to_i32()]),
+    ]
+}
+@inline(always)
+@overflow(wrap)
+priv fn small4(v: [simd<i32, 4>; 8], shift: i32) -> [simd<i32, 4>; 4] {
+    let n = s4(shift)
+    let t0 = (v[0] << s4(14)) + s4(1 << (shift - 1))
+    let t2 = v[2] * s4(15137) - v[6] * s4(6270)
+    let e0 = t0 + t2
+    let e1 = t0 - t2
+    let o0 = v[7] * s4(-1730) + v[5] * s4(11893) - v[3] * s4(17799) + v[1] * s4(8697)
+    let o1 = v[7] * s4(-4176) - v[5] * s4(4926) + v[3] * s4(7373) + v[1] * s4(20995)
+    [(e0 + o1) >> n, (e1 + o0) >> n, (e1 - o0) >> n, (e0 - o1) >> n]
+}
+@inline(always)
+@overflow(wrap)
+priv fn small4_top(v0: simd<i32, 4>, v1: simd<i32, 4>, v2: simd<i32, 4>, v3: simd<i32, 4>, shift: i32) -> [simd<i32, 4>; 4] {
+    let n = s4(shift)
+    let t0 = (v0 << s4(14)) + s4(1 << (shift - 1))
+    let t2 = v2 * s4(15137)
+    let o0 = v1 * s4(8697) - v3 * s4(17799)
+    let o1 = v3 * s4(7373) + v1 * s4(20995)
+    [(t0 + t2 + o1) >> n, (t0 - t2 + o0) >> n, (t0 - t2 - o0) >> n, (t0 + t2 - o1) >> n]
+}
+@inline(always)
+@overflow(wrap)
+priv fn half4_top(v0: simd<i32, 8>, v1: simd<i32, 8>, v2: simd<i32, 8>, v3: simd<i32, 8>, shift: i32) -> [simd<i32, 8>; 4] {
+    let n = s8(shift)
+    let t0 = (v0 << s8(14)) + s8(1 << (shift - 1))
+    let t2 = v2 * s8(15137)
+    let o0 = v1 * s8(8697) - v3 * s8(17799)
+    let o1 = v3 * s8(7373) + v1 * s8(20995)
+    [(t0 + t2 + o1) >> n, (t0 - t2 + o0) >> n, (t0 - t2 - o0) >> n, (t0 + t2 - o1) >> n]
 }
 
 @inline(always)
@@ -175,17 +222,19 @@ priv fn half4(v0: simd<i32, 8>, v1: simd<i32, 8>, v2: simd<i32, 8>, v3: simd<i32
 }
 
 @overflow(wrap)
-priv fn idct2(c: [i16], dc: i32, q: view [i16; 64], deep: bool, mut dst: [u8], at: u64, stride: u64) {
+priv fn idct2(c: [i16], last: u64, dc: i32, q: view [i16; 64], deep: bool, mut dst: [u8], at: u64, stride: u64) {
     let (s1, s2) = if deep { (14i32, 23i32) } else { (13i32, 20i32) }
-    let m = half2(with_dc(row8(c, q, 0), dc), row8(c, q, 1), row8(c, q, 3), row8(c, q, 5), row8(c, q, 7), s1)
-    let t = transpose8([m[0], m[1], s8(0), s8(0), s8(0), s8(0), s8(0), s8(0)])
-    let o = half2(t[0], t[1], t[3], t[5], t[7], s2)
-    let a = clip8(o[0]).to_array()
-    let b = clip8(o[1]).to_array()
-    dst[at] = a[0].to_u8()
-    dst[at + 1] = b[0].to_u8()
-    dst[at + stride] = a[1].to_u8()
-    dst[at + stride + 1] = b[1].to_u8()
+    let r0 = with_dc(row8(c, q, 0), dc)
+    let m = if last < 10 { half2(r0, row8(c, q, 1), row8(c, q, 3), s8(0), s8(0), s1) } else { half2(r0, row8(c, q, 1), row8(c, q, 3), row8(c, q, 5), row8(c, q, 7), s1) }
+    let one = narrow8(m[0]).to_array()
+    let two = narrow8(m[1]).to_array()
+    for y in 0..2u64 {
+        let t = if y == 0 { one } else { two }
+        let e = (t[0].to_i32() << 15) + (1 << (s2 - 1))
+        let o = t[1].to_i32() * 29692 - t[3].to_i32() * 10426 + t[5].to_i32() * 6967 - t[7].to_i32() * 5906
+        dst[at + y * stride] = std.num.clamp(((e + o) >> s2) + 128, 0, 255).to_u8()
+        dst[at + y * stride + 1] = std.num.clamp(((e - o) >> s2) + 128, 0, 255).to_u8()
+    }
 }
 
 @inline(always)

@@ -20,6 +20,25 @@ fn taps_along(e: (f64, f64), p: (f64, f64), w: u64, h: u64) -> Vec<Tap> {
     let out: Vec<Tap> = []
     let long = std.f64.max(std.f64.abs(e.0), std.f64.abs(e.1))
     let n = std.f64.clamp(std.f64.round(long), 1.0, 64.0)
+    // Along an axis and through the middle of the texels there is no need for samples: the mean itself, all but the ends alike.
+    if n >= 4.0 && std.f64.abs(long - n) > 1.0e-6 && ((e.1 == 0.0 && p.1 == 0.5) || (e.0 == 0.0 && p.0 == 0.5)) {
+        let flat = e.1 == 0.0
+        let m = if flat { w } else { h }
+        let c = if flat { p.0 } else { p.1 }
+        let all: Vec<f32> = Vec.filled(m, 0.0f32)
+        let first = std.f64.floor(c - long * 0.5 - 0.5)
+        let last = std.f64.ceil(c + long * 0.5 - 0.5)
+        for i in 0..(last - first).to_u64() + 1 {
+            let o = first + i.to_f64() + 0.5
+            let k = (tent(c + long * 0.5 - o) - tent(c - long * 0.5 - o)) / long
+            all[around(first + i.to_f64(), m)] += k.to_f32()
+        }
+        for i in 0..std.num.min((last - first).to_u64() + 1, m) {
+            let at = around(first + i.to_f64(), m)
+            if all[at] > 1.0e-6f32 { out.push(if flat { Tap { x: at, y: 0, k: all[at] } } else { Tap { x: 0, y: at, k: all[at] } }) }
+        }
+        return out
+    }
     for i in 0..n.to_u64() {
         let t = (i.to_f64() + 0.5) / n - 0.5
         let x = p.0 + t * e.0 - 0.5
@@ -40,6 +59,8 @@ fn taps_along(e: (f64, f64), p: (f64, f64), w: u64, h: u64) -> Vec<Tap> {
     }
     out
 }
+/// What a tent one texel wide each way has before `u`, of all its area.
+fn tent(u: f64) -> f64 { if u <= -1.0 { 0.0 } else if u < 0.0 { (1.0 + u) * (1.0 + u) * 0.5 } else if u < 1.0 { 1.0 - (1.0 - u) * (1.0 - u) * 0.5 } else { 1.0 } }
 fn around(v: f64, n: u64) -> u64 { let m = n.to_f64(); std.num.min(std.f64.max(0.0, v - m * std.f64.floor(v / m)).to_u64(), n - 1) }
 
 @overflow(wrap)
@@ -65,18 +86,87 @@ fn gather_row(src: [f32], w: u64, h: u64, taps: [Tap], pad: u64, j: u64, mut d: 
         if t.x + pad > 0 { axpy(mut d[(w - t.x) * 4..(w + pad) * 4], src[s..s + (t.x + pad) * 4], t.k) }
     }
 }
+/// Many copies one after the other, nearly all with the same weight: a mean that moves, which takes in a texel and lets go of
+/// another at each step however long it is.
+struct Slide { flat: bool, from: u64, many: u64, k: f32, rest: Vec<Tap> }
+fn slide_of(taps: [Tap], w: u64, h: u64) -> Option<Slide> {
+    let n = taps.len()
+    if n < 6 { return .None }
+    let flat = taps[0].y == taps[1].y
+    let k = taps[n / 2].k
+    let rest: Vec<Tap> = []
+    for i in 0..n {
+        let t = taps[i]
+        if t.x != (if flat { (taps[0].x + i) % w } else { 0 }) || t.y != (if flat { 0 } else { (taps[0].y + i) % h }) { return .None }
+        if std.f32.abs(t.k - k) > 1.0e-7f32 { rest.push(Tap { x: t.x, y: t.y, k: t.k - k }) }
+    }
+    if rest.len() + 3 >= n { return .None }
+    .Some(Slide { flat: flat, from: if flat { taps[0].x } else { taps[0].y }, many: n, k: k, rest: move rest })
+}
+/// A row of the mean that moves along it.
+@overflow(wrap)
+fn slide_row(s: [f32], w: u64, g: Slide, mut d: [f32]) {
+    let q = std.simd.f32x4.splat(g.k)
+    let sum = std.simd.f32x4.splat(0.0)
+    for i in 0..g.many { sum = sum + std.simd.f32x4.load_slice(s, (g.from + i) % w * 4) }
+    let out = g.from
+    let into = (g.from + g.many) % w
+    for i in 0..d.len() / 4 {
+        std.simd.f32x4.store_slice(sum * q, mut d, i * 4)
+        sum = sum + (std.simd.f32x4.load_slice(s, into * 4) - std.simd.f32x4.load_slice(s, out * 4))
+        out += 1
+        if out == w { out = 0 }
+        into += 1
+        if into == w { into = 0 }
+    }
+}
+/// The rows from `j` on of the mean that moves down.
+@overflow(wrap)
+fn slide_down(src: [f32], w: u64, h: u64, g: Slide, pad: u64, j: u64, mut rows: [f32]) {
+    let n = w * 4
+    let wide = (w + pad) * 4
+    let sum: Vec<f32> = Vec.filled(n, 0.0f32)
+    for i in 0..g.many { let o = (j + g.from + i) % h * n; axpy(mut sum.view_of_mut(), src[o..o + n], 1.0) }
+    let q = std.simd.f32x4.splat(g.k)
+    let acc = sum.view_of_mut()
+    for r in 0..rows.len() / wide {
+        let a = src[(j + r + g.from) % h * n..(j + r + g.from) % h * n + n]
+        let b = src[(j + r + g.from + g.many) % h * n..(j + r + g.from + g.many) % h * n + n]
+        let o = r * wide
+        for i in 0..w {
+            let v = std.simd.f32x4.load_slice(acc, i * 4)
+            std.simd.f32x4.store_slice(v * q, mut rows, o + i * 4)
+            std.simd.f32x4.store_slice(v + (std.simd.f32x4.load_slice(b, i * 4) - std.simd.f32x4.load_slice(a, i * 4)), mut acc, i * 4)
+        }
+        for i in n..wide { rows[o + i] = rows[o + i - n] }
+    }
+}
+
 /// Weighted sum of shifted copies of a texture that wraps around. `pad` repeats the first column and row at the end.
 fn gather(src: [f32], w: u64, h: u64, taps: [Tap], pad: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let out: Vec<f32> = Vec.filled((w + pad) * (h + pad) * 4, 0.0f32)
     let wide = (w + pad) * 4
-    if w * h * taps.len() < 400_000 {
-        for j in 0..h + pad { gather_row(src, w, h, taps, pad, j, mut out.items.slice_mut(j * wide, (j + 1) * wide)) }
-    } else {
-        std.tasks.par_for_chunks_mut(mut out.view_of_mut(), wide * 8) { b, mut rows =>
-            for j in 0..rows.len() / wide { gather_row(src, w, h, taps, pad, b * 8 + j, mut rows[j * wide..(j + 1) * wide]) }
-        }
+    let g = slide_of(taps, w, h)
+    let cost = if g is .Some(_) { 6u64 } else { taps.len() }
+    // The mean that moves down begins by adding all of its rows.
+    let rows = if g is .Some(q) { if q.flat { 8u64 } else { std.num.max(8, q.many * 4) } } else { 8u64 }
+    if w * h * cost < 1_000_000 { gather_rows(src, w, h, taps, g, pad, 0, mut out.view_of_mut()) } else {
+        std.tasks.par_for_chunks_mut(mut out.view_of_mut(), wide * rows) { b, mut part => gather_rows(src, w, h, taps, g, pad, b * rows, mut part) }
     }
     out
+}
+fn gather_rows(src: [f32], w: u64, h: u64, taps: [Tap], g: Option<Slide>, pad: u64, from: u64, mut rows: [f32]) {
+    let wide = (w + pad) * 4
+    if g is .Some(q) {
+        if !q.flat { slide_down(src, w, h, q, pad, from, mut rows) }
+        for j in 0..rows.len() / wide {
+            let y = (from + j) % h * w * 4
+            if q.flat { slide_row(src[y..y + w * 4], w, q, mut rows[j * wide..(j + 1) * wide]) }
+            gather_row(src, w, h, q.rest, pad, from + j, mut rows[j * wide..(j + 1) * wide])
+        }
+        return
+    }
+    for j in 0..rows.len() / wide { gather_row(src, w, h, taps, pad, from + j, mut rows[j * wide..(j + 1) * wide]) }
 }
 
 /// Whether one pixel is a whole number of texels each way, so that its edges fall between them.
@@ -144,6 +234,35 @@ fn look_half(px: [f16], wide: u64, a: i64, b: i64) -> simd<f32, 4> {
     std.simd.f32x4.fma(low - top, kv, top)
 }
 
+/// `two` holds two rows of a texture: leaves in `out` what there is at `k` of the way from one to the other, times `color`.
+@overflow(wrap)
+fn mix_rows(two: [f16], k: f32, color: simd<f32, 4>, mut out: Vec<f32>) {
+    let n = two.len / 2
+    if out.len() < n { return }
+    let c = color.to_array()
+    let tint = std.simd.f32x8.from_array([c[0], c[1], c[2], c[3], c[0], c[1], c[2], c[3]])
+    let kk = std.simd.f32x8.splat(k)
+    let i: u64 = 0
+    while i + 8 <= n {
+        let p = std.simd.f16x8.to_f32(std.simd.f16x8.load_slice(two, i))
+        let q = std.simd.f16x8.to_f32(std.simd.f16x8.load_slice(two, n + i))
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(q - p, kk, p) * tint, mut out, i)
+        i += 8
+    }
+    while i < n { let p = two[i].to_f32(); out[i] = (p + (two[n + i].to_f32() - p) * k) * c[i & 3]; i += 1 }
+}
+
+/// The row of colors `line` at `spots`: where in it, and how far to the next color. Only where `cov` is not 0.
+@overflow(wrap)
+fn level_row(line: [f32], spots: [(u32, f32)], cov: [u8], mut out: [f32]) {
+    for i in 0..std.num.min(std.num.min(spots.len(), cov.len()), out.len() / 4) {
+        if cov[i] == 0 { continue }
+        let (at, k) = spots[i]
+        let p = std.simd.f32x4.load_slice(line, at.to_u64())
+        std.simd.f32x4.store_slice(std.simd.f32x4.fma(std.simd.f32x4.load_slice(line, at.to_u64() + 4) - p, std.simd.f32x4.splat(k), p), mut out, i * 4)
+    }
+}
+
 /// One linear look-up per pixel in a softened texture, only where `m` covers something.
 @overflow(wrap)
 fn sample_cell(t: Texture, inv_: geo.Mat, tint: [f32; 3], m: rast.Mask, mut out: Vec<f32>) {
@@ -160,12 +279,32 @@ fn sample_cell(t: Texture, inv_: geo.Mat, tint: [f32; 3], m: rast.Mask, mut out:
     let color = std.simd.f32x4.from_array([tint[0], tint[1], tint[2], 1.0])
     let (ew, eh) = (t.w.to_i64() << FRACTION, t.h.to_i64() << FRACTION)
     let px = t.px.view_of()
+    let level = half && dv == 0 && n * 2 >= wide
+    let spots: Vec<(u32, f32)> = if level { Vec.with_capacity(n) } else { [] }
+    let begun: i64 = -1
+    let line: Vec<f32> = if level { Vec.filled(wide * 4, 0.0f32) } else { [] }
     for y in box.y0..box.y1 {
         let r = (y - box.y0).to_u64() * n
         let cov = m.data.view_of()[r..r + n]
         let (u, v) = inv_.apply(box.x0.to_f64() + 0.5, y.to_f64() + 0.5)
         let a = std.num.min(fixed(wrapped(u, w)), ew - 1)
         let b = std.num.min(fixed(wrapped(v, h)), eh - 1)
+        if level {
+            // The whole row of the page falls between the same two of the texture: they are mixed once.
+            mix_rows(thin[(b >> FRACTION).to_u64() * wide * 4..((b >> FRACTION).to_u64() + 2) * wide * 4], (b & FRACTION_MASK).to_f32() * FRACTION_STEP, color, mut line)
+            if a != begun {
+                // Every row of the page is over the same columns.
+                begun = a
+                spots.clear()
+                for _ in 0..n {
+                    spots.push(((a >> FRACTION).to_u32() * 4, (a & FRACTION_MASK).to_f32() * FRACTION_STEP))
+                    a += du
+                    if a >= ew { a -= ew }
+                }
+            }
+            level_row(line, spots, cov, mut out[r * 4..(r + n) * 4])
+            continue
+        }
         for i in 0..n {
             if cov[i] != 0 {
                 std.simd.f32x4.store_slice((if half { look_half(thin, wide, a, b) } else { look_up(px, wide, a, b) }) * color, mut out, (r + i) * 4)

@@ -1,0 +1,33 @@
+namespace engine
+
+test "numbers read at once are those read byte by byte" {
+    let list = ["0", "7", "-3", "+12", "1.5", "-0.25", ".5", "-.75", "5.", "0.0", "00012.500", "12345678", "1234567.", "1234.5678", "123.4567", "123456789012345", "1234567890.12345",
+        "12345678901234567890", "0.000000000000012", "--5", "5-3", "1.2.3", ".", "-", "+-4", "1e5", "99999.99999", "3.141592653589793", "-0", "16777216.5", "1..2", "12.5-3", "9.\u{e9}", "4\u{e9}7.1"]
+    let tails = [" 1 0 0 1 10 20 cm ", "]", "\n12 0 l S Q q BT ET x", "/F1 12 Tf 0 0 Td (a) Tj", ""]
+    for w in list { for tail in tails {
+        let t = std.bytes.of_str("$w$tail")
+        let (a, b) = (0u64, 0u64)
+        let x = number(t, mut a)
+        let y = number_slow(t, mut b)
+        assert x.to_bits() == y.to_bits() && a == b
+    } }
+}
+
+test "long numbers read in two halves are those read byte by byte" {
+    let r = std.rand.seeded(8)
+    let marks = b" ]/\n(-.e+%"
+    for _ in 0..40000 {
+        let t: Vec<u8> = []
+        if r.unit() < 0.3 { t.push('-') }
+        let n = 1 + (r.unit() * 19.0).to_u64()
+        let dot = (r.unit() * 22.0).to_u64()
+        for i in 0..n { if i == dot { t.push('.') }; t.push('0' + (r.unit() * 9.99).to_u8()) }
+        if dot == n { t.push('.') }
+        t.push(marks[(r.unit() * 9.99).to_u64()])
+        for _ in 0..(r.unit() * 24.0).to_u64() { t.push(if r.unit() < 0.5 { '0' + (r.unit() * 9.99).to_u8() } else { marks[(r.unit() * 9.99).to_u64()] }) }
+        let (a, b) = (0u64, 0u64)
+        let x = number(t, mut a)
+        let y = number_slow(t, mut b)
+        assert x.to_bits() == y.to_bits() && a == b
+    }
+}

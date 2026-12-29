@@ -1,0 +1,130 @@
+/// Regions that share borders, filled as one path by the even-odd rule.
+///
+/// A side that is there twice changes nothing under that rule, so neighbours in a map join into one region and their common
+/// borders, often most of the path, need not be painted. What is left is sewn into closed contours again, since signed areas only
+/// make sense when every contour goes all the way round.
+namespace rast
+
+/// Shorter paths are painted as they are.
+const SEAM_LEAST: u64 = 32
+
+@inline(always) @overflow(wrap)
+priv fn seam_mark(x: f64, y: f64) -> u64 {
+    // Zero has two signs.
+    let h = (x + 0.0).to_bits() * 0x9e37_79b9_7f4a_7c15
+    h = ((h ^ (h >> 29)) + (y + 0.0).to_bits()) * 0xbf58_476d_1ce4_e5b9
+    h ^ (h >> 32)
+}
+
+/// `p` without the sides that it has twice, or nothing when it has curves or few of them. Only good for even-odd fills.
+@overflow(wrap)
+pub fn unseam(p: geo.Path) -> Option<geo.Path> {
+    let n = p.pts.len() / 2
+    if p.ops.len() < SEAM_LEAST || n < SEAM_LEAST || n > 0x1fff_ffff || p.ops[0] != geo.MOVE { return .None }
+    // A quick look first: neighbours have many points in common.
+    let size: u64 = 4
+    while size * 64 < n * 8 { size *= 2 }
+    let seen = Vec.filled(size, 0u64)
+    let again: u64 = 0
+    let parts: u64 = 0
+    {
+        let at: u64 = 0
+        let v: [f64] = p.pts
+        for op in p.ops {
+            if op == geo.CLOSE { continue }
+            if op == geo.CUBIC || at + 2 > v.len { return .None }
+            if op == geo.MOVE { parts += 1 }
+            let h = seam_mark(v[at], v[at + 1])
+            let w = (h >> 6) & (size - 1)
+            if ((seen[w] >> (h & 63)) & 1) != 0 { again += 1 } else { seen[w] |= 1u64 << (h & 63) }
+            at += 2
+        }
+    }
+    if parts < 2 || again < parts + n / 4 { return .None }
+    // Every point once, with a number.
+    let slots: u64 = 64
+    while slots < n * 2 { slots *= 2 }
+    let names = Vec.filled(slots, 0u32)
+    let xs: Vec<f64> = []
+    let sides: Vec<(u32, u32)> = []
+    let at: u64 = 0
+    let (first, last) = (0u32, 0u32)
+    let open = false
+    for op in p.ops {
+        if op == geo.CLOSE { if open && first != last { sides.push((last, first)) }; last = first; continue }
+        let (x, y) = (p.pts[at], p.pts[at + 1])
+        at += 2
+        if !std.f64.is_finite(x) || !std.f64.is_finite(y) { return .None }
+        let q = seam_mark(x, y) & (slots - 1)
+        while names[q] != 0 {
+            let k = (names[q] - 1).to_u64() * 2
+            if xs[k] == x && xs[k + 1] == y { break }
+            q = (q + 1) & (slots - 1)
+        }
+        if names[q] == 0 { xs.push(x); xs.push(y); names[q] = (xs.len() / 2).to_u32() }
+        let id = names[q] - 1
+        if op == geo.MOVE {
+            if open && first != last { sides.push((last, first)) }
+            first = id
+        } else if id != last { sides.push((last, id)) }
+        last = id
+        open = true
+    }
+    if open && first != last { sides.push((last, first)) }
+    // Which of them are there an odd number of times: the first of each stands for all.
+    let total = sides.len()
+    while slots < total * 2 { slots *= 2 }
+    let found = Vec.filled(slots, 0u32)
+    let odd = Vec.filled(total, false)
+    let left: u64 = 0
+    for i in 0..total {
+        let (a, b) = sides[i]
+        let (lo, hi) = (std.num.min(a, b), std.num.max(a, b))
+        let h = ((lo.to_u64() << 32) | hi.to_u64()) * 0x9e37_79b9_7f4a_7c15
+        let q = (h >> 20) & (slots - 1)
+        while found[q] != 0 {
+            let (c, d) = sides[(found[q] - 1).to_u64()]
+            if std.num.min(c, d) == lo && std.num.max(c, d) == hi { break }
+            q = (q + 1) & (slots - 1)
+        }
+        if found[q] == 0 { found[q] = (i + 1).to_u32() }
+        let k = (found[q] - 1).to_u64()
+        if odd[k] { odd[k] = false; left -= 1 } else { odd[k] = true; left += 1 }
+    }
+    if left * 8 > total * 7 { return .None }
+    // As many sides meet at every point as to come in and go out again, so a walk only ends where it began.
+    let heads = Vec.filled(xs.len() / 2, 0u32)
+    let links = Vec.filled(total * 2, 0u32)
+    let i = total
+    while i > 0 {
+        i -= 1
+        if !odd[i] { continue }
+        let (a, b) = sides[i]
+        links[i * 2] = heads[a.to_u64()]
+        heads[a.to_u64()] = (i * 2 + 1).to_u32()
+        links[i * 2 + 1] = heads[b.to_u64()]
+        heads[b.to_u64()] = (i * 2 + 2).to_u32()
+    }
+    let out = geo.Path.new()
+    out.ops.reserve(left + 16)
+    out.pts.reserve(left * 2 + 16)
+    for s in 0..total {
+        if !odd[s] { continue }
+        let (from, to) = sides[s]
+        odd[s] = false
+        out.move_to(xs[from.to_u64() * 2], xs[from.to_u64() * 2 + 1])
+        while to != from {
+            let k = to.to_u64()
+            out.line_to(xs[k * 2], xs[k * 2 + 1])
+            let l = heads[k]
+            while l != 0 && !odd[((l - 1) >> 1).to_u64()] { l = links[(l - 1).to_u64()] }
+            if l == 0 { return .None }
+            heads[k] = links[(l - 1).to_u64()]
+            let e = ((l - 1) >> 1).to_u64()
+            odd[e] = false
+            to = if ((l - 1) & 1) == 0 { sides[e].1 } else { sides[e].0 }
+        }
+        out.close()
+    }
+    .Some(move out)
+}

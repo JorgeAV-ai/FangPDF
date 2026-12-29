@@ -1,0 +1,253 @@
+/// Bands with nothing to see but a photo, as those of scanned pages: from its bytes to those of the page, without colors in
+/// between.
+namespace engine
+
+/// Draws what falls in `box`, all of it inside band `rows` of a page `w` wide, if the last thing painted there is an opaque picture
+/// over every pixel: nothing under it matters. False, and nothing drawn, if it is anything else.
+fn photo_band(book: Book, scene: u32, order: [u32], some: bool, w: u32, box: geo.IRect, mut rows: [u8]) -> bool {
+    let items = book.scenes[scene.to_u64()].items.view_of()
+    let k = if some { order.len() } else { items.len() }
+    while k > 0 {
+        k -= 1
+        let it = items[if some { order[k].to_u64() } else { k }]
+        if it.op is .Skip || it.box.meet(box).is_empty() { continue }
+        if !(it.op is .Image) || it.source == NONE || it.smask != NONE || it.mate != 0 || it.alpha != 1.0 || !(it.blend is .Normal) || it.box.meet(box) != box || clear_of(book, it.clip, box) != box { return false }
+        if it.shape != NONE {
+            let own = rast.Edges.new()
+            let shared = book.cast(it.shape, mut own)
+            if (if shared { own.core(box) } else { book.edges[book.own(it.shape)].core(box) }) != box { return false }
+        }
+        let first = ((box.y0.to_u64() % BAND) * w.to_u64() + box.x0.to_u64()) * 3
+        match book.sources[it.source.to_u64()] {
+            .Texture(t) => return near_bytes(t, t.inv, t.taps, t.bilinear, box, w.to_u64() * 3, mut rows[first..]),
+            .Tile(u) => {
+                if u.tint[0] * u.tint[1] * u.tint[2] != 1.0 { return false }
+                if book.sources[u.texture.to_u64()] is .Texture(t) { return near_bytes(t, u.inv, u.taps, u.bilinear, box, w.to_u64() * 3, mut rows[first..]) }
+                return false
+            },
+            .Picture(p) => {
+                if p.box.meet(box) != box || !(p.ink is .None) || !p.a.rows.is_empty() || (p.v.n != 3 && p.v.n != 1) || !p.v.raw.is_empty() { return false }
+                let wide = box.w().to_u64()
+                for y in 0..box.h().to_u64() {
+                    let v = p.v.row((box.y0 - p.box.y0).to_u64() + y)
+                    let from = (box.x0 - p.box.x0).to_u64()
+                    let at = y * w.to_u64() * 3
+                    if p.v.n == 3 { let _ = std.slice.copy_bytes(mut rows[first + at..first + at + wide * 3], v[from * 3..(from + wide) * 3]) }
+                    else { for x in 0..wide { let g = v[from + x]; rows[first + at + x * 3] = g; rows[first + at + x * 3 + 1] = g; rows[first + at + x * 3 + 2] = g } }
+                }
+                return true
+            },
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The part of `box` that clip `c` leaves whole, as far as its rectangles tell.
+fn clear_of(book: Book, c: u32, box: geo.IRect) -> geo.IRect {
+    let left = box
+    let k = c
+    while k != NONE {
+        let n = book.clips[k.to_u64()]
+        left = left.meet(n.box)
+        if n.masked {
+            if n.whole || n.chain != NONE { return geo.IRect {} }
+            let own = rast.Edges.new()
+            left = if book.cast(n.shape, mut own) { own.core(left) } else { book.edges[book.own(n.shape)].core(left) }
+        }
+        if left.is_empty() { return left }
+        k = n.parent
+    }
+    left
+}
+
+/// Narrower ones are not worth going three times over what the band has.
+const PHOTO_LEAST: i32 = 96
+
+/// The part of `box`, from top to bottom, where the last picture that reaches so far could be drawn by [[photo_band]].
+fn photo_part(book: Book, scene: u32, order: [u32], some: bool, box: geo.IRect) -> Option<geo.IRect> {
+    let items = book.scenes[scene.to_u64()].items.view_of()
+    let k = if some { order.len() } else { items.len() }
+    while k > 0 {
+        k -= 1
+        let it = items[if some { order[k].to_u64() } else { k }]
+        // What a group has inside is not on the page yet.
+        if it.op is .Pop { while k > 0 && (if some { order[k] } else { k.to_u32() }) > it.mate { k -= 1 }; continue }
+        if it.op is .Push { return .None }
+        if !(it.op is .Image) || it.source == NONE { continue }
+        let part = it.box.meet(box)
+        if part.w() >= PHOTO_LEAST { part = clear_of(book, it.clip, part) }
+        if part.is_empty() || part.w() < PHOTO_LEAST || part.h() != box.h() { continue }
+        if it.smask != NONE || it.mate != 0 || it.alpha != 1.0 || !(it.blend is .Normal) { return .None }
+        if it.shape != NONE {
+            let own = rast.Edges.new()
+            let shared = book.cast(it.shape, mut own)
+            part = if shared { own.core(part) } else { book.edges[book.own(it.shape)].core(part) }
+        }
+        if part.w() < PHOTO_LEAST || part.h() != box.h() { return .None }
+        return .Some(part)
+    }
+    .None
+}
+
+/// What [[sample_near]] and [[row_rgb8]] make of the pixels of `box`, for a texture of opaque bytes with its sides along those of
+/// the page and a number of samples that is a power of two. `line`: bytes from a row of `out` to the next. False if it is another.
+///
+/// The colors of a texel go in a word, sixteen bits each, so that they are added at once: they never come to more than 64 times 255.
+@overflow(wrap)
+fn near_bytes(t: Texture, m: geo.Mat, taps: u32, bilinear: bool, box: geo.IRect, line: u64, mut out: [u8]) -> bool {
+    let grain = t.grain()
+    let n = taps.to_u64()
+    let w = box.w().to_u64()
+    if bilinear || t.wrap || m.b != 0.0 || m.c != 0.0 || !(n == 2 || n == 4 || n == 8) || !(grain == 1 || grain == 3) || t.tone.len() < 1024 || w == 0 { return false }
+    // Texels as bytes: only if they are.
+    let tone = [0u64; 256]
+    for i in 0..256u64 {
+        let all: u64 = 0
+        for c in 0..4u64 {
+            let v = (if c == 3 { t.tone[if grain == 3 { 3 } else { i * 4 + 3 }] } else { t.tone[i * 4 + (if grain == 3 { 0u64 } else { c })] }) * 255.0f32
+            let q = (v + 0.5f32).to_i32()
+            if q < 0 || q > 255 || std.f32.abs(q.to_f32() - v) > 0.001 || (c == 3 && q != 255) { return false }
+            if c < 3 { all |= q.to_u64() << (c * 16) }
+        }
+        tone[i] = all
+    }
+    let tw = t.w.to_u64()
+    let raw = t.raw.view_of()
+    let step = 1.0 / n.to_f64()
+    let umax = (t.w - 1).to_f32()
+    let vmax = (t.h - 1).to_f32()
+    // The same places as there, to the last bit.
+    let us = [0.0f32; 8]
+    let vs = [0.0f32; 8]
+    for i in 0..n { let (u, v) = m.vec((i.to_f64() + 0.5) * step, (i.to_f64() + 0.5) * step); us[i] = u.to_f32(); vs[i] = v.to_f32() }
+    let u0 = m.apply(box.x0.to_f64(), box.y0.to_f64()).0
+    let cols: Vec<u32> = Vec.with_capacity(w * n)
+    for x in 0..w { let u = (u0 + m.a * x.to_f64()).to_f32(); for i in 0..n { cols.push(std.f32.clamp(u + us[i & 7], 0.0, umax).to_u32()) } }
+    let first = std.num.min(cols[0], cols[w * n - 1])
+    let across = (std.num.max(cols[0], cols[w * n - 1]) - first).to_u64() + 1
+    for i in 0..cols.len() { cols[i] -= first }
+    let same = across * grain >= 16
+    for i in 0..256u64 { same = same && tone[i] == i * 0x0001_0001_0001 }
+    if same {
+        let picks = fives(cols, n, grain, across * grain)
+        if !picks.is_empty() {
+            let ys: Vec<u64> = Vec.with_capacity(box.h().to_u64() * n)
+            for y in 0..box.h().to_u64() {
+                let v = (m.apply(box.x0.to_f64(), box.y0.to_f64() + y.to_f64()).1).to_f32()
+                for j in 0..n { ys.push((std.f32.clamp(v + vs[j & 7], 0.0, vmax).to_u64() * tw + first.to_u64()) * grain) }
+            }
+            stretch_bytes(raw, across * grain, picks, ys, n, w * 3, line, mut out)
+            return true
+        }
+    }
+    // The texels of a row; of each pixel, the sum of those its samples see in row `held`; and the sum of all.
+    let lit: Vec<u64> = Vec.filled(across, 0u64)
+    let sums: Vec<u64> = Vec.filled(w, 0u64)
+    let acc: Vec<u64> = Vec.filled(w, 0u64)
+    let held = std.u64.MAX
+    let was = [std.u64.MAX; 8]
+    let shift = (n * n).trailing_zeros()
+    let half = (n * n / 2) * 0x0001_0001_0001
+    for y in 0..box.h().to_u64() {
+        let v = (m.apply(box.x0.to_f64(), box.y0.to_f64() + y.to_f64()).1).to_f32()
+        let rows = [0u64; 8]
+        for j in 0..n { rows[j & 7] = std.f32.clamp(v + vs[j & 7], 0.0, vmax).to_u64() * tw }
+        if rows == was { out.copy_within(y * line, (y - 1) * line, w * 3); continue }
+        was = rows
+        let j: u64 = 0
+        while j < n {
+            let e = j + 1
+            while e < n && rows[e & 7] == rows[j & 7] { e += 1 }
+            if held != rows[j & 7] {
+                held = rows[j & 7]
+                if grain == 3 {
+                    let src = raw[(held + first.to_u64()) * 3..(held + first.to_u64() + across) * 3]
+                    for i in 0..across { lit[i] = tone[src[i * 3].to_u64()] & 0xffff | (tone[src[i * 3 + 1].to_u64()] & 0xffff) << 16 | (tone[src[i * 3 + 2].to_u64()] & 0xffff) << 32 }
+                } else {
+                    let src = raw[held + first.to_u64()..held + first.to_u64() + across]
+                    for i in 0..across { lit[i] = tone[src[i].to_u64()] }
+                }
+                if n == 2 { for x in 0..w { sums[x] = lit[cols[x * 2].to_u64()] + lit[cols[x * 2 + 1].to_u64()] } }
+                else { for x in 0..w { let s: u64 = 0; for i in x * n..(x + 1) * n { s += lit[cols[i].to_u64()] }; sums[x] = s } }
+            }
+            let times = e - j
+            if j == 0 { for x in 0..w { acc[x] = sums[x] * times + half } } else { for x in 0..w { acc[x] += sums[x] * times } }
+            j = e
+        }
+        let to = y * line
+        for x in 0..w {
+            let q = (acc[x] >> shift) & 0x00ff_00ff_00ff
+            let rgb = ((q & 0xff) | ((q >> 8) & 0xff00) | ((q >> 16) & 0xff_0000)).to_u32()
+            if x + 1 < w { std.bytes.store_u32_le_slice(mut out, to + x * 3, rgb) } else { out[to + x * 3] = (rgb & 255).to_u8(); out[to + x * 3 + 1] = ((rgb >> 8) & 255).to_u8(); out[to + x * 3 + 2] = (rgb >> 16).to_u8() }
+        }
+    }
+    true
+}
+
+/// Five pixels side by side, whose samples all fall in the same sixteen bytes of a row: where those begin, and which ones each
+/// sample takes.
+struct Five { at: u32, of: [simd<u8, 16>; 8] }
+
+/// Those of a row of pixels whose `n` samples are the texels `cols`, of `grain` bytes, in a row of `len` bytes. None when some do
+/// not fit.
+@overflow(wrap)
+fn fives(cols: [u32], n: u64, grain: u64, len: u64) -> Vec<Five> {
+    let w = cols.len() / n
+    let out: Vec<Five> = Vec.with_capacity(w / 5 + 1)
+    let x: u64 = 0
+    while x < w {
+        // Those past the end repeat the last one.
+        let low = std.num.min(cols[x * n], cols[std.num.min(w, x + 5) * n - 1]).to_u64() * grain
+        let at = std.num.min(low, len - 16)
+        let of = [std.simd.u8x16.splat(0); 8]
+        for j in 0..n {
+            let q = [0u8; 16]
+            for i in 0..5u64 {
+                let t = cols[std.num.min(x + i, w - 1) * n + j].to_u64() * grain
+                if t < at || t - at + grain > 16 { return [] }
+                for c in 0..3u64 { q[i * 3 + c] = (t - at + (if grain == 3 { c } else { 0 })).to_u8() }
+            }
+            of[j & 7] = std.simd.u8x16.from_array(q)
+        }
+        out.push(Five { at: at.to_u32(), of: of })
+        x += 5
+    }
+    out
+}
+
+/// Rows of `wide` bytes, each the mean of `n` samples across and `n` down: `ys` has where the row of texels of each begins.
+@overflow(wrap)
+fn stretch_bytes(raw: [u8], len: u64, picks: [Five], ys: [u64], n: u64, wide: u64, line: u64, mut out: [u8]) {
+    let sums: Vec<i16> = Vec.filled(picks.len() * 15 + 1, 0i16)
+    let acc: Vec<i16> = Vec.filled(picks.len() * 15 + 1, 0i16)
+    let held = std.u64.MAX
+    let shift = (n * n).trailing_zeros().to_i16()
+    let half = (n * n / 2).to_i16()
+    for y in 0..ys.len() / n {
+        let rows = ys[y * n..(y + 1) * n]
+        if y > 0 && rows == ys[(y - 1) * n..y * n] { out.copy_within(y * line, (y - 1) * line, wide); continue }
+        let j: u64 = 0
+        while j < n {
+            let e = j + 1
+            while e < n && rows[e] == rows[j] { e += 1 }
+            if held != rows[j] {
+                held = rows[j]
+                let src = raw[held..held + len]
+                for i in 0..picks.len() {
+                    let v = std.simd.u8x16.load(src, picks[i].at.to_u64())
+                    let s = std.simd.i16x16.widen_u8(std.simd.u8x16.swizzle(v, picks[i].of[0]))
+                    for k in 1..n { s = s + std.simd.i16x16.widen_u8(std.simd.u8x16.swizzle(v, picks[i].of[k & 7])) }
+                    std.simd.i16x16.store_slice(s, mut sums, i * 15)
+                }
+            }
+            let times = (e - j).to_i16()
+            if j == 0 { for x in 0..wide { acc[x] = sums[x] * times + half } } else { for x in 0..wide { acc[x] += sums[x] * times } }
+            j = e
+        }
+        shrunk(acc.view_of()[..wide], shift, mut out[y * line..y * line + wide])
+    }
+}
+
+@overflow(wrap)
+fn shrunk(v: [i16], shift: i16, mut out: [u8]) { for i in 0..std.num.min(v.len(), out.len()) { out[i] = (v[i] >> shift).to_u8() } }

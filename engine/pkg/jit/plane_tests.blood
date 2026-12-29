@@ -11,7 +11,7 @@ priv fn painted(src: str, domain: [f64; 4], limits: [f64], m: geo.Mat, side: i32
     let box = geo.IRect { x0: 0, y0: 0, x1: side, y1: side }
     s.prepare(id, id, box)
     let got: Vec<f32> = []
-    s.paint(id, id, box, mut got)
+    s.paint(id, id, box, mut got, [])
     let inv = m.invert() ?? id
     let spots: Vec<u64> = []
     let xs: Vec<f64> = []

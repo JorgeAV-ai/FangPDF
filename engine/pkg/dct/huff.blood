@@ -77,6 +77,34 @@ priv fn Huffman.fill(mut t: Huffman, code: u64, len: u64, symbol: u8, ac: bool) 
     }
 }
 
+/// For the next `LOOK` bits, what up to two entries of an AC table say, so that two coefficients take one step:
+///   bits 0..6   how many bits they consume; 0 if the first one has to be read the long way
+///   bit 7       the block ends there
+///   bits 8..16  how far the index goes
+///   bits 16..24, 24..32  where from the index the two values go
+///   bits 32..48, 48..64  the values. With only one the other is 0, and goes where there is nothing yet.
+@overflow(wrap)
+pub fn Huffman.twins(t: Huffman) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(SLOTS)
+    for i in 0..SLOTS {
+        let a = t.look[i]
+        let ends = (a & NO_VALUE) != 0 && (a & 0xf00) != 0xf00
+        if ends { out.push((a & 63).to_u64() | 0x80); continue }
+        if (a & (NO_VALUE | SPLIT)) != 0 { out.push(0); continue }
+        let n = (a & 63).to_u64()
+        let r = ((a >> 8) & 15).to_u64()
+        let one = n | (r + 1) << 8 | r << 16 | (r + 1) << 24 | (a >> 16).to_u64() << 32
+        // What comes next, as far as it can be known from the bits that are left.
+        let b = t.look[(i << n) & (SLOTS - 1)]
+        let m = (b & 63).to_u64()
+        if n + m > LOOK || (b & SPLIT) != 0 || ((b & NO_VALUE) != 0 && (b & 0xf00) == 0xf00) { out.push(one); continue }
+        if (b & NO_VALUE) != 0 { out.push(one + m | 0x80); continue }
+        let q = ((b >> 8) & 15).to_u64()
+        out.push((n + m) | (r + q + 2) << 8 | r << 16 | (r + 1 + q) << 24 | (a >> 16).to_u64() << 32 | (b >> 16).to_u64() << 48)
+    }
+    out
+}
+
 /// The next unread bits, left-aligned: at least `count` of `bits` are real. `at` is the next byte
 /// to load. Past the end the stream reads as zeros and `at` keeps counting.
 @derive(Copy)

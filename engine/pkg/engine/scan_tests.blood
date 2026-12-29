@@ -192,3 +192,23 @@ test "both ways to fill a small polygon agree" {
     for y in 0..6u64 { let row: f32 = 0.0; for x in 0..9u64 { row += m.acc[y * PITCH + x]; sum += row } }
     assert(std.f32.abs(sum - std.f32.abs(area) * 0.5) < 0.05)
 }
+
+test "a glimpse asks for letters only when some text is small enough to need them" {
+    let plan = plan_of()
+    plan.names = [std.bytes.of_str("F")]
+    plan.fonts = [Letters {}]
+    let big: Vec<u8> = buildings(400)
+    let small: Vec<u8> = buildings(400)
+    big.push_str("BT /F 300 Tf (abc) Tj ET\n")
+    small.push_str("BT /F 1 Tf (abc) Tj ET\n")
+    let list: Vec<(u64, u64)> = []
+    for lettered in [false, true] {
+        let m = Scan.new(plan)
+        assert m.glimpse([], list, big, lettered)
+        assert !m.small
+        // Without the letters it stops there; with them, even if they are of no use, it goes on.
+        let k = Scan.new(plan)
+        assert k.glimpse([], list, small, lettered) == lettered
+        assert k.small
+    }
+}

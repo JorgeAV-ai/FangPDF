@@ -30,11 +30,22 @@ pub fn stroke(p: geo.Path, s: Stroke, m: geo.Mat, tol: f64, min_px: f64) -> Edge
 /// stroke and the share of it that the dashes cover, caps included; no pixel is off by more than `error`,
 /// half a period.
 pub fn stroke_ink(p: geo.Path, s: Stroke, m: geo.Mat, tol: f64, min_px: f64, view: geo.IRect) -> Ink {
+    let kit = Kit.new()
+    stroke_ink_by(mut kit, p, s, m, tol, min_px, view)
+}
+/// [[stroke_ink]] with the lists of others.
+pub fn stroke_ink_by(mut kit: Kit, p: geo.Path, s: Stroke, m: geo.Mat, tol: f64, min_px: f64, view: geo.IRect) -> Ink {
     let k = Ink { edges: Edges.new() }
     let .Some(pen) = Pen.new(s, m, sane_tol(tol), min_px) else { return k }
     if view.is_empty() { return k }
     let dash = Dash.new(s, pen, m)
-    let t = Stroker { sink: Sink.new(view), pen }
+    let t = Stroker { sink: kit.sink(view), pen }
+    t.nodes = std.mem.take(mut kit.nodes)
+    t.pts = std.mem.take(mut kit.pts)
+    t.soft = std.mem.take(mut kit.soft)
+    t.left = std.mem.take(mut kit.left)
+    t.right = std.mem.take(mut kit.right)
+    t.stack = std.mem.take(mut kit.stack)
     if dash.on {
         let (alpha, error) = dash.blur(p, m, t.pen, s, t.sink)
         if error > 0.0 {
@@ -44,8 +55,13 @@ pub fn stroke_ink(p: geo.Path, s: Stroke, m: geo.Mat, tol: f64, min_px: f64, vie
         }
     }
     t.path(p, m, dash)
-    k.edges = t.sink.finish()
-    k.edges.slim()
+    kit.nodes = kept(std.mem.take(mut t.nodes))
+    kit.pts = kept(std.mem.take(mut t.pts))
+    kit.soft = kept(std.mem.take(mut t.soft))
+    kit.left = kept(std.mem.take(mut t.left))
+    kit.right = kept(std.mem.take(mut t.right))
+    kit.stack = kept(std.mem.take(mut t.stack))
+    k.edges = kit.finish(std.mem.replace(mut t.sink, Sink.new(view)))
     if k.alpha <= 0.0 { k.edges = Edges.new() }
     k
 }
@@ -148,6 +164,7 @@ struct Stroker {
     soft: Vec<bool> = []
     left: Vec<f64> = []
     right: Vec<f64> = []
+    stack: Vec<f64> = []
 }
 
 /// Reads the path and strokes its subpaths one by one.
@@ -168,7 +185,7 @@ fn Stroker.path(mut t: Stroker, p: geo.Path, m: geo.Mat, dash: Dash) {
     // Dashes begin where the length says, wherever that is.
     let nib = Nib { on: !dash.on, far: t.pen.reach * 1.01 + 2.0, near: t.pen.thin * 0.99 - 2.0, view: [t.sink.x0, t.sink.y0, t.sink.x1, t.sink.y1] }
     if nib.near < 0.0 { nib.near = 0.0 }
-    let stack: Vec<f64> = []
+    let stack = std.mem.take(mut t.stack)
     for op in p.ops {
         if op == geo.MOVE || (op == geo.LINE && !open) {
             if i + 2 > np { break }
@@ -223,6 +240,7 @@ fn Stroker.path(mut t: Stroker, p: geo.Path, m: geo.Mat, dash: Dash) {
         }
     }
     t.subpath(false, m, dash)
+    t.stack = move stack
 }
 
 @inline fn Stroker.add(mut t: Stroker, x: f64, y: f64, soft: bool) {

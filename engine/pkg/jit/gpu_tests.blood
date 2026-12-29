@@ -81,7 +81,7 @@ priv fn shared_page(src: str, side: i32) -> Vec<f32> needs { color.Jit, std.task
     let box = geo.IRect { x0: -5, y0: 3, x1: side, y1: side }
     s.prepare(id, id, box)
     let got: Vec<f32> = []
-    s.paint(id, id, box, mut got)
+    s.paint(id, id, box, mut got, [])
     got
 }
 priv fn same_page(a: Vec<f32>, b: Vec<f32>) -> bool {

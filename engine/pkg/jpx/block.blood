@@ -119,7 +119,7 @@ pub fn decode_block(mut wk: Work, lay: Layout, data: [u8], b: Block, band: Band,
         for _ in 0..sg.passes {
             if plane == 0 { return true }
             // Bytes that never arrived would decode as noise.
-            if sg.cut && (if raw { rb.at } else { m.at }) >= d.len() { return true }
+            if sg.cut && (if raw { rb.at } else { m.place() }) >= d.len() { return true }
             let ps = Pass { w: b.w, h: b.h, orient: band.orient, one: 1i32 << plane.to_i32(), causal: (coding.style & S_CAUSAL) != 0 }
             if kind == 0 {
                 if raw { raw_significance(d, mut rb, ps, mut coefs, mut marks) } else { m = significance(d, m, mut cx, ps, mut coefs, mut marks) }
@@ -209,20 +209,26 @@ priv fn significance(d: [u8], m_in: Mq, mut cx: [u32; 32], ps: Pass, mut coef: [
     let start = ps.one | (ps.one >> 1)
     for s in 0..(ps.h + 3) / 4 {
         let rows = std.num.min(ps.h - s * 4, 4).to_u32()
+        let every = 0x249u32 >> ((4 - rows) * 3)
         let row = (s + 1) * stride + 1
         let base = s * ps.w * 4
         for x in 0..ps.w {
             let at = row + x
             let f = marks[at]
             if f == 0 { continue }
-            for r in 0..rows {
+            // Those with something around and not yet significant, a bit every three: in most columns there is none.
+            let near = f | (f >> 1) | (f >> 2)
+            let todo = (near | (near >> 3) | (near >> 6)) & ~(f >> 4) & every
+            while todo != 0 {
+                let r = todo.trailing_zeros() / 3
+                todo &= todo - 1
                 let g = f >> (r * 3)
-                if (g & (SELF | CODED)) != 0 || (g & AROUND) == 0 { continue }
                 if m.bit(d, mut cx, zero_cx(ps.orient, g)) != 0 {
                     let neg = read_sign(d, mut m, mut cx, f, marks[at - 1], marks[at + 1], r)
                     coef[base + x * 4 + r.to_u64()] = if neg != 0 { -start } else { start }
                     f |= (SELF | (neg << 19)) << (r * 3)
                     spread(mut marks, at, stride, r, neg, ps.causal)
+                    todo |= (8u32 << (r * 3)) & ~(f >> 4) & every
                 }
                 f |= CODED << (r * 3)
             }
@@ -251,10 +257,12 @@ priv fn refinement(d: [u8], m_in: Mq, mut cx: [u32; 32], ps: Pass, mut coef: [i3
         let base = s * ps.w * 4
         for x in 0..ps.w {
             let f = marks[row + x]
-            if (f & ALL_SELF) == 0 { continue }
-            for r in 0..4u32 {
+            let todo = (f >> 4) & ~(f >> 21) & 0x249
+            if todo == 0 { continue }
+            while todo != 0 {
+                let r = todo.trailing_zeros() / 3
+                todo &= todo - 1
                 let g = f >> (r * 3)
-                if (g & (SELF | CODED)) != SELF { continue }
                 let c = if (g & REFINED) != 0 { CX_MAG + 2 } else if (g & AROUND) != 0 { CX_MAG + 1 } else { CX_MAG }
                 let bit = m.bit(d, mut cx, c)
                 let i = base + x * 4 + r.to_u64()
@@ -274,32 +282,34 @@ priv fn cleanup(d: [u8], m_in: Mq, mut cx: [u32; 32], ps: Pass, mut coef: [i32],
     let start = ps.one | (ps.one >> 1)
     for s in 0..(ps.h + 3) / 4 {
         let rows = std.num.min(ps.h - s * 4, 4).to_u32()
+        let every = 0x249u32 >> ((4 - rows) * 3)
         let row = (s + 1) * stride + 1
         let base = s * ps.w * 4
         for x in 0..ps.w {
             let at = row + x
             let f = marks[at]
-            let r: u32 = 0
+            // Those the other passes left, a bit every three.
+            let todo = ~(f >> 4) & ~(f >> 21) & every
             // An untouched column: one decision may cover all four coefficients.
-            let known = false
             if f == 0 && rows == 4 {
                 if m.bit(d, mut cx, CX_RUN) == 0 { continue }
-                r = m.bit(d, mut cx, CX_UNI) << 1
+                let r = m.bit(d, mut cx, CX_UNI) << 1
                 r |= m.bit(d, mut cx, CX_UNI)
-                known = true
+                let neg = read_sign(d, mut m, mut cx, f, marks[at - 1], marks[at + 1], r)
+                coef[base + x * 4 + r.to_u64()] = if neg != 0 { -start } else { start }
+                f |= (SELF | (neg << 19)) << (r * 3)
+                spread(mut marks, at, stride, r, neg, ps.causal)
+                todo &= 0xfffffff8u32 << (r * 3)
             }
-            while r < rows {
-                let g = f >> (r * 3)
-                if known || (g & (SELF | CODED)) == 0 {
-                    if known || m.bit(d, mut cx, zero_cx(ps.orient, g)) != 0 {
-                        known = false
-                        let neg = read_sign(d, mut m, mut cx, f, marks[at - 1], marks[at + 1], r)
-                        coef[base + x * 4 + r.to_u64()] = if neg != 0 { -start } else { start }
-                        f |= (SELF | (neg << 19)) << (r * 3)
-                        spread(mut marks, at, stride, r, neg, ps.causal)
-                    }
+            while todo != 0 {
+                let r = todo.trailing_zeros() / 3
+                todo &= todo - 1
+                if m.bit(d, mut cx, zero_cx(ps.orient, f >> (r * 3))) != 0 {
+                    let neg = read_sign(d, mut m, mut cx, f, marks[at - 1], marks[at + 1], r)
+                    coef[base + x * 4 + r.to_u64()] = if neg != 0 { -start } else { start }
+                    f |= (SELF | (neg << 19)) << (r * 3)
+                    spread(mut marks, at, stride, r, neg, ps.causal)
                 }
-                r += 1
             }
             marks[at] = f & ~ALL_CODED
         }

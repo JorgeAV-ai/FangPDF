@@ -255,6 +255,10 @@ test "the public parallel calls on a stream big enough for them" {
         assert inflate_par(z, 1u64 << 40, mut out) && out.view_of()[1..] == d
         let (k, rows, ok) = inflate_rows(z, RowPlan { colors: 3, columns: 700, rows: 1000 }, Keep { all: [] })
         assert ok && rows == 1000 && k.sound && k.all == d.view_of()[..2_100_000]
+        let (l, seen, whole) = inflate_rows_led(z, RowPlan { colors: 3, columns: 700, rows: 1000 }, Keep { all: [] })
+        assert whole && seen == 1000 && l.sound && l.all == d.view_of()[..2_100_000]
+        let (_, few, cut) = inflate_rows_led(z.view_of()[..z.len() / 2], RowPlan { colors: 3, columns: 700, rows: 1000 }, Keep { all: [] })
+        assert !cut && few < 1000 && few > 300
     }
 }
 

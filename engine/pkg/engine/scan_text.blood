@@ -55,6 +55,7 @@ fn Scan.show(mut m: Scan, s: [u8], array: bool) {
     let u = m.tm.then(k.ctm)
     let far = std.f64.abs(k.size) * std.f64.max(1.0, std.f64.abs(k.scale)) * (u.a * u.a + u.b * u.b + u.c * u.c + u.d * u.d).sqrt() * 0.7072
     if !(far <= SMALL_EM) || !std.f64.is_finite(u.e + u.f) { return }
+    m.small = true
     let l = Line { u: u, font: k.font.to_u64(), wide: k.size * k.scale, area: std.f64.abs(u.det() * k.size * k.size * k.scale), tiny: far <= TINY }
     let pairs = m.plan.fonts[l.font].wide
     let x = 0.0

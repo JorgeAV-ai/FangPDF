@@ -71,3 +71,30 @@ test "eval_many agrees with eval" {
         assert good
     }
 }
+
+test "many points at once give what one at a time does" {
+    let g = Func.Expo { domain: [0.0, 1.0], range: [], c0: [0.0, 0.3], c1: [1.0, 0.1], n: 1.7 }
+    let t = Func.Sampled { domain: [0.0, 1.0], range: [0.0, 1.0, 0.1, 0.8], size: [5], bps: 8, encode: [], decode: [0.0, 1.0, 1.0, 0.0], data: [0, 90, 200, 255, 3, 70, 80, 8, 190, 1] }
+    let s = Func.Stitch { domain: [0.0, 1.0], range: [], funcs: [g.clone(), t.clone()], which: [0, 1, 0, 1], bounds: [0.2, 0.2, 0.7], encode: [0.0, 1.0, 1.0, 0.0, 0.0, 0.5, 0.2, 0.9] }
+    let odd = Func.Stitch { domain: [0.0, 1.0], range: [0.1, 0.9, 0.0, 0.5], funcs: [g.clone(), s.clone()], which: [1, 0, 1], bounds: [0.7, 0.4], encode: [0.0, 1.0, 1.0, 0.0, 0.0, 1.0] }
+    let one = Func.Expo { domain: [0.0, 1.0], range: [], c0: [0.2], c1: [1.0], n: 1.0 }
+    let few = Func.Sampled { domain: [0.0, 1.0], range: [0.0, 1.0], size: [3], bps: 4, encode: [], decode: [], data: [0x1f, 0x70] }
+    let two = Func.Calc { domain: [0.0, 1.0], range: [0.0, 0.7, 0.1, 1.0], prog: Program.compile_in("{ dup 0.5 gt { dup mul } { 360 mul sin } ifelse dup 0.3 add }", [0.0, 1.0], 2)? }
+    let loose = Func.Calc { domain: [0.0, 1.0], range: [], prog: Program.compile_in("{ dup 2 mul exch }", [0.0, 1.0], 2)? }
+    let fs: Vec<Func> = [g.clone(), t.clone(), s.clone(), odd, .Many { funcs: [one, few] }, two.clone(), loose.clone(), .Many { funcs: [two, loose] }]
+    let r = std.rand.seeded(3)
+    // More than a program takes at a time.
+    let n: u64 = 2500
+    let xs: Vec<f64> = [r.unit() * 1.4 - 0.2 for _ in 0..n]
+    // On the bounds, and in a row.
+    for i in 0..40u64 { xs[i] = [0.0f64, 0.2, 0.7, 1.0, 0.4][i % 5] }
+    for i in 100..300u64 { xs[i] = (i - 100).to_f64() / 200.0 }
+    for f in fs {
+        let out: Vec<f64> = Vec.filled(2 * n, 0.0)
+        value_rows(f, xs, n, 2, mut out, 0)
+        for i in 0..n {
+            let y = at(f, [xs[i]])
+            assert y.len() == 2 && y[0] == out[i] && y[1] == out[n + i]
+        }
+    }
+}

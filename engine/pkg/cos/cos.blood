@@ -39,6 +39,8 @@ pub struct Doc {
     pub worked: Map<u64, Vec<u8>>
     /// Room of a stream that nobody needs any longer, for the next one: pages may have thousands of small images.
     pub spare: Vec<u8> = []
+    /// One, when others draw pages of the same file at once: see [[Doc.stream_shared]].
+    priv pool: Option<view Pool>
 }
 
 /// `data` starts at byte 0 of the file. Falls back to a full scan when the xref is damaged.
@@ -55,6 +57,31 @@ pub fn Doc.open_with(data: [u8], password: [u8]) -> Doc needs { std.tasks.Tasks 
     }
     if !ok { repair(mut d)? }
     d
+}
+
+/// Another one of the same file, with all that this one knows by now.
+/// Both find in `pool` what the other decoded with [[Doc.stream_shared]].
+pub fn Doc.twin(d: Doc, pool: Option<view Pool>) -> Doc {
+    Doc {
+        data: d.data, trailer: d.trailer, ar: d.ar.clone(), xr: twin_xref(d.xr), trailers: d.trailers.clone(), base: d.base, slots: d.slots.clone(),
+        stms: d.stms.clone(), stm_index: d.stm_index.clone(), stm_bytes: d.stm_bytes, crypt: d.crypt.clone(), password: d.password.clone(), scan: d.scan.clone(),
+        repaired: d.repaired, tree: twin_tree(d.tree), oc: d.oc.clone(), end_from: d.end_from, end_at: d.end_at, nest: d.nest, worked: d.worked.clone(), pool,
+    }
+}
+
+priv fn twin_words(from: [std.sync.Atomic<u64>]) -> Vec<std.sync.Atomic<u64>> {
+    let out: Vec<std.sync.Atomic<u64>> = Vec.zeroed_atomic_u64(from.len())
+    let to: [std.sync.Atomic<u64>] = out
+    for i in 0..from.len() { to[i].store(from[i].load(.Relaxed), .Relaxed) }
+    out
+}
+priv fn twin_xref(x: Xref) -> Xref {
+    let words: Vec<Vec<std.sync.Atomic<u64>>> = []
+    for v in x.words { words.push(twin_words(v)) }
+    Xref { secs: x.secs.clone(), rows: x.rows.clone(), bufs: x.bufs.clone(), words: move words, dense: x.dense.clone() }
+}
+priv fn twin_tree(t: Tree) -> Tree {
+    Tree { flat: t.flat.clone(), walked: t.walked, count: t.count, spine: Spine { ready: t.spine.ready, notes: twin_words(t.spine.notes), packs: t.spine.packs.clone(), floor: t.spine.floor } }
 }
 
 /// Whether objects had to be looked for all over the file, after which their numbers may stand for others.

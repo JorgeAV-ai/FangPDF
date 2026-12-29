@@ -61,6 +61,10 @@ pub struct Ctx {
     /// Pixels of the surface to one of the page, each way.
     zoom: f64 = 1.0,
     pending: Vec<Pending> = [],
+    /// Graphics states by name, for when they come again.
+    looks: Looks = Looks {},
+    /// Shapes of `pending` with their lines worked out already.
+    found: Vec<Found> = [],
     /// Shapes whose coverage is a share of what their edges say.
     faint: Map<u32, f32>,
     /// The source made for a shading painted with `sh`, by identity, and the matrix it was for.
@@ -284,6 +288,7 @@ fn Ctx.paint_shape(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move q: P
         return
     }
     q.wind = !even_odd
+    q.odd = even_odd && q.pen is .None && q.font == NONE
     c.settle_early()
     let letter = q.font != NONE && q.pen is .None
     let x = q.m.e
@@ -575,6 +580,56 @@ fn Ctx.set_state(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, mut s: St
             _ => {},
         }
     }
+}
+/// What a dictionary of `ExtGState` says when it is all plain values: drawings set the same one before each stroke.
+struct Setting { res: cos.Obj, name: Vec<u8>, says: u32, s: Plain }
+@derive(Copy) struct Plain { width: f64, cap: rast.Cap, join: rast.Join, miter: f64, fill_alpha: f32, line_alpha: f32, blend: Blend }
+struct Looks { all: Vec<Setting> = [], last: u64 = 0 }
+const LOOKS: u64 = 16
+fn Setting.goes(l: Setting, res: cos.Obj, name: [u8]) -> bool { l.res == res && std.slice.eq(l.name, name) }
+@overflow(wrap)
+fn Setting.put(l: Setting, mut s: State) {
+    let q = l.s
+    if (l.says & 1) != 0 { s.width = q.width }
+    if (l.says & 2) != 0 { s.cap = q.cap }
+    if (l.says & 4) != 0 { s.join = q.join }
+    if (l.says & 8) != 0 { s.miter = q.miter }
+    if (l.says & 16) != 0 { s.fill_alpha = q.fill_alpha }
+    if (l.says & 32) != 0 { s.line_alpha = q.line_alpha }
+    if (l.says & 64) != 0 { s.blend = q.blend }
+    if (l.says & 128) != 0 { s.smask = NONE }
+}
+/// Leaves the one there is in `last`.
+fn Looks.has(mut k: Looks, res: cos.Obj, name: [u8]) -> bool {
+    if k.last < k.all.len() && k.all[k.last].goes(res, name) { return true }
+    for i in 0..k.all.len() { if k.all[i].goes(res, name) { k.last = i; return true } }
+    false
+}
+/// `s` is what came out of [[Ctx.set_state]] with `o`. A few are remembered; those of another page of resources go the same way.
+fn Looks.keep(mut k: Looks, mut d: cos.Doc, res: cos.Obj, name: [u8], o: cos.Obj, s: State) {
+    let says: u32 = 0
+    for i in 0..std.num.min(d.dict_len(o), 64) {
+        let (key, raw) = d.dict_at(o, i)
+        let v = d.resolve(raw)
+        // Something that is not a number leaves what there was.
+        let number = d.num(v) is .Some(_)
+        match key {
+            "LW" => if number { says |= 1 },
+            "LC" => says |= 2,
+            "LJ" => says |= 4,
+            "ML" => if number { says |= 8 },
+            "ca" => says |= 16,
+            "CA" => says |= 32,
+            "BM" => { if v is .Arr(_) { return }; says |= 64 },
+            "SMask" => { if is_dict(v) { return }; says |= 128 },
+            "D" | "Font" => return,
+            _ => {},
+        }
+    }
+    let own: Vec<u8> = []
+    own.push_bytes(name)
+    let l = Setting { res, name: move own, says, s: Plain { width: s.width, cap: s.cap, join: s.join, miter: s.miter, fill_alpha: s.fill_alpha, line_alpha: s.line_alpha, blend: s.blend } }
+    if k.all.len() < LOOKS { k.last = k.all.len(); k.all.push(move l) } else { k.last = (k.last + 1) % LOOKS; k.all[k.last] = move l }
 }
 fn cap_of(v: f64) -> rast.Cap { if v == 1.0 { .Round } else if v == 2.0 { .Square } else { .Butt } }
 fn join_of(v: f64) -> rast.Join { if v == 1.0 { .Round } else if v == 2.0 { .Bevel } else { .Miter } }
@@ -1340,6 +1395,8 @@ fn Ctx.play(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, t
             let e = oi
             while e < t.ops.len() && t.ops[e] == T_LINE { e += 1 }
             let n = e - oi + 1
+            f.path.ops.reserve(n + 1)
+            f.path.pts.reserve(n * 2)
             for _ in 0..n { f.path.ops.push(geo.LINE) }
             for q in v[k..k + n * 2] { f.path.pts.push(q) }
             k += n * 2
@@ -1533,9 +1590,12 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
         .Miter => if n >= 1 { f.s.miter = f.num[n - 1] },
         .Dash => { let a: Vec<f64> = []; for q in f.list { if q is .Num(x) { a.push(x) } }; c.set_dash(mut f.s, move a, if n >= 1 { f.num[n - 1] } else { 0.0 }) },
         .State => {
-            let gs = d.get(res, "ExtGState")
-            let o = d.get(gs, cos.name_text(src[f.name.0..f.name.1]))
-            if is_dict(o) { c.set_state(mut d, res, o, mut f.s, depth) }
+            let name = src[f.name.0..f.name.1]
+            if c.looks.has(res, name) { c.looks.all[c.looks.last].put(mut f.s) } else {
+                let gs = d.get(res, "ExtGState")
+                let o = d.get(gs, cos.name_text(name))
+                if is_dict(o) { c.set_state(mut d, res, o, mut f.s, depth); c.looks.keep(mut d, res, name, o, f.s) }
+            }
         },
         .Clip => f.pending = 1,
         .EoClip => f.pending = 2,

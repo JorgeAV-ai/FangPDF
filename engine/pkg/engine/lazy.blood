@@ -16,6 +16,8 @@ struct Pending {
     pen: Option<rast.Stroke> = .None,
     /// A fill by the nonzero rule.
     wind: bool = false,
+    /// A fill by the even-odd rule.
+    odd: bool = false,
     /// A clip: its lines are looked at more than once, so they do not go into a pool.
     clip: bool = false,
 }
@@ -32,15 +34,20 @@ fn reach(p: geo.Path, m: geo.Mat, pen: Option<rast.Stroke>) -> geo.IRect {
     geo.Rect { x0: b.x0 - grow, y0: b.y0 - grow, x1: b.x1 + grow, y1: b.y1 + grow }.cover()
 }
 
+fn flat_odd(p: geo.Path, m: geo.Mat, view: geo.IRect) -> rast.Edges {
+    if rast.unseam(p) is .Some(q) { rast.flatten_in(q, m, TOL, view) } else { rast.flatten_in(p, m, TOL, view) }
+}
 fn flat(p: geo.Path, q: Pending) -> rast.Edges {
-    if q.pen is .Some(k) { ink(p, q, k, 0).edges } else { rast.flatten_in(p, q.m, TOL, q.view) }
+    if q.pen is .Some(k) { ink(p, q, k, 0).edges } else if q.odd { flat_odd(p, q.m, q.view) } else { rast.flatten_in(p, q.m, TOL, q.view) }
 }
 /// The edges and the opacity they carry: dashes far smaller than a pixel are a solid line of partial coverage. `letter`: they are
 /// those of its mold, and only the box is here.
-struct Flat { edges: rast.Edges, alpha: f32, letter: bool = false }
-fn flat_ink(p: geo.Path, q: Pending, wide: u64) -> Flat {
-    if q.pen is .Some(k) { let i = ink(p, q, k, wide); return Flat { edges: std.mem.replace(mut i.edges, rast.Edges { lines: [], box: geo.IRect {} }), alpha: i.alpha.to_f32() } }
-    Flat { edges: rast.flatten_in(p, q.m, TOL, q.view), alpha: 1.0 }
+struct Flat { edges: rast.Edges, alpha: f32 }
+/// What comes of a handful of shapes: where each is in `pool`, or that it is the next one of `rest`.
+struct Hand { pool: Vec<f32>, spots: Vec<(Spot, f32)>, rest: Vec<rast.Edges> }
+fn flat_ink(mut kit: rast.Kit, p: geo.Path, q: Pending, wide: u64) -> Flat {
+    if q.pen is .Some(k) { let i = ink_by(mut kit, p, q, k, wide); return Flat { edges: std.mem.replace(mut i.edges, rast.Edges { lines: [], box: geo.IRect {} }), alpha: i.alpha.to_f32() } }
+    Flat { edges: if q.odd { flat_odd(p, q.m, q.view) } else { rast.flatten_by(mut kit, p, q.m, TOL, q.view) }, alpha: 1.0 }
 }
 
 /// Slots to look for a letter of the same size seen before; one that finds its slot taken takes it over.
@@ -101,7 +108,9 @@ const CROWD_STEP: u64 = 1 << 13
 /// Fewer shapes than this are not worth waking the workers for.
 const LAZY_MIN: u64 = 48
 
-fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
+fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } { c.settle_some(false) }
+/// `early`: more are to come.
+fn Ctx.settle_some(mut c: Ctx, early: bool) needs { std.tasks.Tasks, color.Jit } {
     let todo = std.mem.take(mut c.pending)
     if todo.is_empty() { return }
     tame_dashes(mut todo, c.zoom)
@@ -125,7 +134,9 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
     }
     // A curve takes a fifth of a microsecond or more; a few paths of many are worth sharing out too.
     if todo.len() < LAZY_MIN && work < 4096 && !(many >= 4 && work >= 512) {
-        for q in todo { if c.settle_by.late() || c.edge_bytes > c.most_edges { c.stopped = true; break }; let r = if q.font == NONE { flat_ink(q.path, q, wide) } else { flat_ink(c.fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }; c.edge_bytes += r.edges.lines.len() * 4; c.place(q.at, mut r) }
+        let kit = rast.Kit.new()
+        for q in todo { if c.settle_by.late() || c.edge_bytes > c.most_edges { c.stopped = true; break }; if place_found(mut c.found, mut c.book, mut c.edge_bytes, q.at) { continue }; let r = if q.font == NONE { flat_ink(mut kit, q.path, q, wide) } else { flat_ink(mut kit, c.fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }; c.edge_bytes += r.edges.lines.len() * 4; c.place(q.at, mut r) }
+        c.found.clear()
         return
     }
     let fonts = c.fonts.view_of()
@@ -146,39 +157,78 @@ fn Ctx.settle(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
             bytes += if todo[to].twin != NONE { 0 } else if todo[to].font == NONE { weight(todo[to].path, todo[to]) } else { 4096 }
             to += 1
         }
-        let part = todo.view_of()[from..to]
-        let done = std.tasks.par_map_dynamic(part, std.num.clamp(part.len() / 256, 1, 64)) { q =>
-            // Late: what is not ready stays empty.
-            if deadline.late() { return Flat { edges: rast.Edges { lines: [], box: geo.IRect {} }, alpha: 1.0 } }
-            if q.twin != NONE { return Flat { edges: rast.Edges { lines: [], box: geo.IRect {} }, alpha: 1.0 } }
+        // The lines of a letter are those of all like it, moved when it is drawn: of its own they would take more room than the
+        // page. There may be a lot of them, and there is nothing to work out.
+        let hard: Vec<u32> = []
+        let twins = false
+        for i in from..to {
+            let q: view Pending = todo[i]
+            if q.twin != NONE { twins = true; continue }
+            if q.font == NONE && place_found(mut c.found, mut c.book, mut c.edge_bytes, q.at) { continue }
             if q.mold != NONE { if molds[q.mold.to_u64()] is .Some(k) { if k.at(q.m.e, q.m.f, q.view) is .Some(box) {
-                if box.is_empty() { return Flat { edges: rast.Edges { lines: [], box: box }, alpha: 1.0 } }
-                // Its lines are those of all the others, moved when it is drawn: of its own they would take more room than the page.
-                return Flat { edges: rast.Edges { lines: [], box: box }, alpha: 1.0, letter: true }
+                if box.is_empty() { c.book.place(q.at, rast.Edges { lines: [], box: box }, false) }
+                else { lent = true; c.book.place_letter(q.at, base + q.mold, q.m.e.to_f32(), q.m.f.to_f32()) }
+                continue
             } } }
-            if q.font == NONE { flat_ink(q.path, q, wide) } else { flat_ink(fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }
+            hard.push(i.to_u32())
         }
-        let i = from
-        if crowd {
-            let room: u64 = 0
-            for e in done { if e.edges.bins.is_empty() { room += e.edges.lines.len() + if e.edges.safe { 0 } else { e.edges.keys.len() } + 4 } }
-            c.book.pools.push(Vec.with_capacity(std.num.min(room, 0x7000_0000)))
-        }
-        for e in move done {
-            c.edge_bytes += e.edges.lines.len() * 4
-            let q = todo[i].at
-            if todo[i].twin != NONE { c.book.twins += 1; c.book.spots.set(q, c.book.spots.at(todo[i].twin)) }
-            else if e.letter { lent = true; c.book.place_letter(q, base + todo[i].mold, todo[i].m.e.to_f32(), todo[i].m.f.to_f32()) }
-            else {
-                if e.alpha < 1.0 { c.faint.insert(q, e.alpha) }
-                c.book.place(q, std.mem.replace(mut e.edges, rast.Edges.new()), crowd && !todo[i].clip)
+        let all = todo.view_of()
+        // By handfuls, each with one set of lists.
+        let hands: Vec<u64> = []
+        let hand = std.num.clamp(hard.len() / 256, 1, 64)
+        for k in 0..(hard.len() + hand - 1) / hand { hands.push(k * hand) }
+        let done = std.tasks.par_map_dynamic(hands, 1) { h =>
+            let kit = rast.Kit.new()
+            let out = Hand { pool: [], spots: Vec.with_capacity(hand), rest: [] }
+            if crowd { out.pool.reserve(hand * 64) }
+            for k in hard[h..std.num.min(h + hand, hard.len())] {
+                // Late: what is not ready stays empty.
+                if deadline.late() { out.spots.push((Spot {}, 1.0)); out.rest.push(rast.Edges { lines: [], box: geo.IRect {} }); continue }
+                let q: view Pending = all[k.to_u64()]
+                let f = if q.font == NONE { flat_ink(mut kit, q.path, q, wide) } else { flat_ink(mut kit, fonts[q.font.to_u64()].paths[q.glyph.to_u64()], q, wide) }
+                // Crowds go together, or each would have its own piece of memory.
+                if crowd && !q.clip { if pack(f.edges, mut out.pool) is .Some(s) { out.spots.push((s, f.alpha)); continue } }
+                out.spots.push((Spot {}, f.alpha))
+                out.rest.push(std.mem.replace(mut f.edges, rast.Edges.new()))
             }
-            todo[i].path = geo.Path.new()
-            i += 1
+            out
         }
+        let j: u64 = 0
+        let room: u64 = 0
+        for h in done { room += h.pool.len() }
+        let first = true
+        for h in move done {
+            // All together again: pieces of all sizes would leave holes between them that nothing fills.
+            if !h.pool.is_empty() && (first || c.book.pools[c.book.pools.len() - 1].len() + h.pool.len() > 0x7000_0000) { c.book.pools.push(Vec.with_capacity(std.num.min(std.num.max(room, h.pool.len()), 0x7000_0000))); first = false }
+            let pool = c.book.pools.len().saturating_sub(1)
+            let base = if h.pool.is_empty() { 0u32 } else { c.book.pools[pool].len().to_u32() }
+            if !h.pool.is_empty() { c.book.pools[pool].append_copy(h.pool); h.pool = [] }
+            let rest = std.mem.take(mut h.rest)
+            rest.reverse()
+            for (s, alpha) in h.spots {
+                let i = hard[j].to_u64()
+                if alpha < 1.0 { c.faint.insert(todo[i].at, alpha) }
+                if s.kind != 0 {
+                    c.edge_bytes += s.p.to_u64() * 4
+                    let q = s
+                    q.kind = POOLED | pool.to_u32()
+                    q.at += base
+                    c.book.spots.set(todo[i].at, q)
+                } else if rest.try_pop() is .Some(e) {
+                    c.edge_bytes += e.lines.len() * 4
+                    c.book.place(todo[i].at, move e, false)
+                }
+                todo[i].path = geo.Path.new()
+                j += 1
+            }
+        }
+        if twins { for i in from..to { if todo[i].twin != NONE { c.book.twins += 1; c.book.spots.set(todo[i].at, c.book.spots.at(todo[i].twin)) } } }
         if c.edge_bytes > c.most_edges { c.stopped = true; break }
         from = to
     }
+    c.found.clear()
+    // The next ones will be as many.
+    if early { todo.clear(); c.pending = move todo }
     if lent { for k in move molds { c.book.molds.push(move k) } }
 }
 fn Ctx.place(mut c: Ctx, at: u32, mut f: Flat) {
@@ -188,22 +238,36 @@ fn Ctx.place(mut c: Ctx, at: u32, mut f: Flat) {
 
 /// Shapes that wait before some are flattened ahead of time: a million of them take more memory than what they become.
 const EARLY: u64 = 1 << 15
+fn waits(q: Pending, letters: bool) -> bool {
+    if q.pen is .Some(k) { letters || !k.dash.is_empty() } else { letters && q.font == NONE }
+}
 /// Flattens what waits when it is a lot. Not when looking at all of it together may say something: how fine the dashes can
 /// be, what the wide pens may cost, or which clips follow one another (chain.blood).
 fn Ctx.settle_early(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
     if c.pending.len() < EARLY || c.pending.len() % EARLY != 0 { return }
     // Letters that are filled say nothing about any of that.
     let letters = c.book.clips.len() * 64 > c.pending.len() || wide_ops(c.pending) > 0
-    // Those with dashes keep waiting.
+    // Those with dashes keep waiting. Moving a shape is not cheap, so they are told apart only if both kinds are there.
+    let rest: u64 = 0
+    for q in c.pending { if waits(q, letters) { rest += 1 } }
+    if (c.pending.len() - rest) * 4 < EARLY { return }
+    if rest == 0 { c.settle_some(true); return }
     let later: Vec<Pending> = []
-    let now: Vec<Pending> = []
-    let all = std.mem.take(mut c.pending)
-    for q in move all {
-        let dashed = if q.pen is .Some(k) { !k.dash.is_empty() } else { false }
-        if dashed || (letters && (q.font == NONE || !(q.pen is .None))) { later.push(move q) } else { now.push(move q) }
+    if rest * 2 <= c.pending.len() {
+        // Few: they are taken out from the end, where the last takes the place of each. What is left goes now, in any order.
+        let i = c.pending.len()
+        while i > 0 {
+            i -= 1
+            if waits(c.pending[i], letters) { let q = c.pending.swap_remove(i) catch { std.NotFound { .. } => { break } }; later.push(move q) }
+        }
+        later.reverse()
+    } else {
+        // Those that wait are looked up by their number, so they stay in order.
+        let now: Vec<Pending> = []
+        let all = std.mem.take(mut c.pending)
+        for q in move all { if waits(q, letters) { later.push(move q) } else { now.push(move q) } }
+        c.pending = move now
     }
-    if now.len() * 4 < EARLY { for q in move now { later.push(move q) }; c.pending = move later; return }
-    c.pending = move now
     c.settle()
     // Late or out of room: what is left will not be drawn either.
     c.pending = move later

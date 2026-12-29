@@ -109,6 +109,25 @@ pub fn row_solid(mut dst: [f32], cov: [u8], rgb: [f32; 3], alpha: f32, m: Blend)
                     }
                     continue
                 }
+                let e = i + 16
+                if std.simd.boolx16.all(v == std.simd.u8x16.splat(cov[i])) {
+                    // The same step for all.
+                    let two = std.simd.f32x8.from_array([rgb[0], rgb[1], rgb[2], 1.0, rgb[0], rgb[1], rgb[2], 1.0])
+                    let a = std.simd.f32x8.splat(cov[i].to_f32() * k)
+                    while i < e {
+                        let d = std.simd.f32x8.load_slice(dst, i * 4)
+                        std.simd.f32x8.store_slice(d + (two - d) * a, mut dst, i * 4)
+                        i += 2
+                    }
+                    continue
+                }
+                while i < e {
+                    let a = std.simd.f32x4.splat(cov[i].to_f32() * k)
+                    let d = std.simd.f32x4.load_slice(dst, i * 4)
+                    std.simd.f32x4.store_slice(d + (src - d) * a, mut dst, i * 4)
+                    i += 1
+                }
+                continue
             }
             let c = cov[i]
             if c != 0 {
@@ -117,6 +136,17 @@ pub fn row_solid(mut dst: [f32], cov: [u8], rgb: [f32; 3], alpha: f32, m: Blend)
                 std.simd.f32x4.store_slice(d + (src - d) * a, mut dst, i * 4)
             }
             i += 1
+        }
+        return
+    }
+    if quick(m) {
+        // One loop per mode here too.
+        let s = std.simd.f32x4.from_array([rgb[0], rgb[1], rgb[2], 1.0]) * std.simd.f32x4.splat(alpha / 255.0f32)
+        match m {
+            .Multiply => solid_mix(mut dst, cov, s, .Multiply), .Screen => solid_mix(mut dst, cov, s, .Screen),
+            .Difference => solid_mix(mut dst, cov, s, .Difference), .Luminosity => solid_mix(mut dst, cov, s, .Luminosity),
+            .Darken => solid_mix(mut dst, cov, s, .Darken), .Lighten => solid_mix(mut dst, cov, s, .Lighten),
+            .Exclusion => solid_mix(mut dst, cov, s, .Exclusion), _ => solid_mix(mut dst, cov, s, .Color),
         }
         return
     }
@@ -189,6 +219,40 @@ fn row_mix(mut dst: [f32], src: [f32], cov: [u8], k: f32, m: Blend) {
     }
 }
 
+/// A single color, `s` for each step of coverage.
+@inline(always) @overflow(wrap)
+fn solid_mix(mut dst: [f32], cov: [u8], s: simd<f32, 4>, m: Blend) {
+    let n = cov.len()
+    let i: u64 = 0
+    while i < n {
+        if i + 16 <= n && std.simd.boolx16.all(std.simd.u8x16.load_slice(cov, i) == std.simd.u8x16.splat(0)) { i += 16; continue }
+        // Up to the next sixteen, so that they are not looked at again for each pixel.
+        let e = std.num.min(n, i + 16)
+        while i < e {
+            if cov[i] != 0 { std.simd.f32x4.store_slice(mix_px(m, std.simd.f32x4.load_slice(dst, i * 4), s * std.simd.f32x4.splat(cov[i].to_f32())), mut dst, i * 4) }
+            i += 1
+        }
+    }
+}
+
+/// Copies the pixels of `src` from the first on while they hide what is under them, as those of a photo do: what is read is what
+/// is left. Answers how many.
+@overflow(wrap)
+fn row_hidden(mut dst: [f32], src: [f32], cov: [u8], n: u64) -> u64 {
+    let i: u64 = 0
+    while i + 16 <= n {
+        if !cov.is_empty() && !std.simd.boolx16.all(std.simd.u8x16.load_slice(cov, i) == std.simd.u8x16.splat(255)) { return i }
+        let e = i + 16
+        while i < e {
+            let v = std.simd.f32x8.load_slice(src, i * 4)
+            if v.lane(3) != 1.0 || v.lane(7) != 1.0 { return i }
+            std.simd.f32x8.store_slice(v, mut dst, i * 4)
+            i += 2
+        }
+    }
+    i
+}
+
 /// Premultiplied RGBA source row under coverage. `cov` empty means fully covered.
 @overflow(wrap)
 pub fn row_source(mut dst: [f32], src: [f32], cov: [u8], alpha: f32, m: Blend) {
@@ -208,10 +272,11 @@ pub fn row_source(mut dst: [f32], src: [f32], cov: [u8], alpha: f32, m: Blend) {
         return
     }
     let one = std.simd.f32x4.splat(1.0)
-    for i in 0..n {
+    let i = if alpha == 1.0 && m is .Normal { row_hidden(mut dst, src, if full { cov } else { cov[0..n] }, n) } else { 0u64 }
+    while i < n {
         let c = if full { alpha } else { cov[i].to_f32() * k }
         let sa = src[i * 4 + 3] * c
-        if sa <= 0.0 { continue }
+        if sa <= 0.0 { i += 1; continue }
         if m is .Normal {
             let s = std.simd.f32x4.load_slice(src, i * 4) * std.simd.f32x4.splat(c)
             let d = std.simd.f32x4.load_slice(dst, i * 4)
@@ -220,6 +285,7 @@ pub fn row_source(mut dst: [f32], src: [f32], cov: [u8], alpha: f32, m: Blend) {
             let q = 1.0f32 / src[i * 4 + 3]
             put(mut dst, i * 4, m, [std.f32.min(1.0, src[i * 4] * q), std.f32.min(1.0, src[i * 4 + 1] * q), std.f32.min(1.0, src[i * 4 + 2] * q)], sa)
         }
+        i += 1
     }
 }
 

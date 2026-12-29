@@ -109,6 +109,13 @@ fn Reel.wind(mut s: Reel) {
         n -= i
     }
     let t = Tape.at(0)
+    // About as much as what came before: growing step by step copies it all several times.
+    if s.tapes.len() > 0 {
+        let q: view Tape = s.tapes[s.tapes.len() - 1]
+        t.ops.reserve(q.ops.len() + q.ops.len() / 8)
+        t.nums.reserve(q.nums.len() + q.nums.len() / 8)
+        t.slow.reserve(q.slow.len() + q.slow.len() / 8)
+    }
     t.fill(s.rest, chunk_start(s.rest, n - REEL_MARGIN * 2, mut solid), LOOK)
     // Nothing but blanks after the last operator.
     if !t.whole && !t.inline && !t.dangling && t.left >= n && s.rest[n - 1] != 0x25 && CLASS[s.rest[n - 1].to_u64()] == 1 {
@@ -171,7 +178,7 @@ fn reels(mut d: cos.Doc, page: cos.Obj) -> Vec<Tape> needs { std.tasks.Tasks } {
             while same < k && !(list[same].blank && list[same].from == p.from && list[same].len == p.len) { same += 1 }
             if same < k { continue }
             let rows = (67_108_864 + p.len * 64) / REEL_ROW.to_u64()
-            let (r, y, whole_) = codec.inflate_rows(d.data[p.from..p.from + p.len], codec.RowPlan { predictor: 1, colors: 1, bpc: 8, columns: REEL_ROW, rows: rows }, Reel {})
+            let (r, y, whole_) = codec.inflate_rows_led(d.data[p.from..p.from + p.len], codec.RowPlan { predictor: 1, colors: 1, bpc: 8, columns: REEL_ROW, rows: rows }, Reel {})
             if !whole_ || r.bad || (!r.on && !r.rest.is_empty()) { return [] }
             tail = std.mem.take(mut r.rest)
             // Nothing in it: the next time it is not even unpacked.

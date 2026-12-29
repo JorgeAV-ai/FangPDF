@@ -318,6 +318,6 @@ fn crew_put(idle: std.sync.Mutex<Vec<Worker>>, move w: Worker) { idle.with { mut
 /// Workers for the next page: what they remember of this one goes, and so do those that grew too much.
 fn crew_rest(mut crew: Vec<Worker>) {
     crew.retain { w => w.scratch.bytes() + (w.rows.cap() + w.band.cap()) * 4 + w.mask.data.cap() + w.bits.cap() < CREW_BYTES }
-    for i in 0..crew.len() { crew[i].kept = Kept {} }
+    for i in 0..crew.len() { crew[i].kept = Kept {}; crew[i].slabs = []; crew[i].scratch.masks = [] }
 }
 const CREW_BYTES: u64 = 8_388_608

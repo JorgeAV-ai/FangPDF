@@ -365,6 +365,10 @@ fn chunk_start(s: [u8], from: u64, mut solid: (u64, u64)) -> u64 {
 }
 
 pub fn tapes(s: [u8], chunk: u64) -> Vec<Tape> needs { std.tasks.Tasks } {
+    // An inline image near the beginning leaves the rest to the interpreter: the chunks would only read its samples.
+    let head = Tape.at(0)
+    head.fill(s, std.num.min(s.len(), 4096), LOOK)
+    if head.inline { return [move head] }
     let parts = std.num.max(1, s.len() / chunk)
     let size = s.len() / parts
     let idx: Vec<u64> = [i for i in 0..parts]

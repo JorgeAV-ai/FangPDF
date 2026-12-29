@@ -89,7 +89,7 @@ priv fn packed_late(table: [Atomic<u64>], late: Vec<(u64, u64)>) { for q in late
 /// Reads at most `f.rows` rows of `input`: the table and how many rows there were, or nothing when the stream is small, damaged
 /// or of another shape and has to be read the ordinary way. The table has a word for every row asked for.
 pub fn inflate_packed<P: RowWord + std.Portable + std.Storable + std.Shareable>(input: [u8], f: Fields) -> Option<(Vec<Atomic<u64>>, u64)> needs { std.tasks.Tasks } {
-    if input.len() < PAR_MIN || std.tasks.Tasks.width() < 2 { return .None }
+    if input.len() < PAR_MIN || std.tasks.Tasks.width() < PAR_WORKERS { return .None }
     inflate_packed_in<P>(input, f, Cut {})
 }
 priv fn inflate_packed_in<P: RowWord + std.Portable + std.Storable + std.Shareable>(input: [u8], f: Fields, cut: Cut) -> Option<(Vec<Atomic<u64>>, u64)> needs { std.tasks.Tasks } {

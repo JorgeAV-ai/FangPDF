@@ -1,0 +1,63 @@
+namespace engine
+
+/// Bytes of a texture of `n` a texel, and what they stand for.
+fn scan_of(w: u32, h: u32, n: u64, seed: u64) -> Texture {
+    let s = seed
+    let raw: Vec<u8> = []
+    for _ in 0..w.to_u64() * h.to_u64() * n { raw.push((dice(mut s) * 255.9).to_u8()) }
+    let tone: Vec<f32> = []
+    // With one a texel, a table of colors.
+    for i in 0..256u64 { for c in 0..3u64 { tone.push((if n == 3 { i } else { (i * (c + 1) + 7) % 256 }).to_f32() / 255.0f32) }; tone.push(1.0) }
+    Texture { w: w, h: h, px: [], raw: move raw, tone: move tone, inv: geo.Mat.identity(), taps: 2 }
+}
+
+test "a photo straight to bytes is the photo by way of colors" {
+    let box = geo.IRect { x0: 3, y0: 32, x1: 61, y1: 48 }
+    for n in [1u64, 3] { for taps in [2u32, 4, 8] {
+        let t = scan_of(40, 37, n, taps.to_u64() * 5 + n)
+        // Larger, smaller, turned over either way, and with pixels beyond the edges.
+        for m in [geo.Mat { a: 0.63, d: 0.71, e: 0.4, f: 0.2 }, geo.Mat { a: 1.7, d: 1.4, e: -9.0, f: -30.0 }, geo.Mat { a: -0.63, d: -0.7, e: 39.0, f: 36.0 }, geo.Mat { a: 0.05, d: 0.07, e: 11.0, f: 3.0 }] {
+            let (w, line) = (box.w().to_u64(), 70u64 * 3)
+            let got: Vec<u8> = Vec.filled(line * 16, 9u8)
+            assert near_bytes(t, m, taps, false, box, line, mut got.view_of_mut())
+            let px: Vec<f32> = []
+            sample_near(t, m, taps.to_u64(), false, box, mut px)
+            for y in 0..16u64 {
+                let want: Vec<u8> = Vec.filled(w * 3, 0u8)
+                row_rgb8(px.view_of()[y * w * 4..(y + 1) * w * 4], mut want.view_of_mut())
+                // Halves may round either way.
+                for i in 0..w * 3 { assert (got[y * line + i].to_i32() - want[i].to_i32()).abs() <= 1 }
+                for i in w * 3..line { assert got[y * line + i] == 9 }
+            }
+        }
+    } }
+}
+
+test "gray without a table goes straight to bytes too" {
+    let box = geo.IRect { x1: 47, y1: 16 }
+    for taps in [2u32, 4, 8] {
+        let t = scan_of(40, 37, 1, 11)
+        for i in 0..256u64 { for c in 0..3u64 { t.tone[i * 4 + c] = i.to_f32() / 255.0f32 } }
+        for m in [geo.Mat { a: 0.63, d: 0.71, e: 0.4, f: 0.2 }, geo.Mat { a: 1.0, d: 1.0 }, geo.Mat { a: 0.05, d: 0.07, e: 38.0, f: 36.0 }] {
+            let got: Vec<u8> = Vec.filled(47 * 3 * 16, 9u8)
+            assert near_bytes(t, m, taps, false, box, 47 * 3, mut got.view_of_mut())
+            let px: Vec<f32> = []
+            sample_near(t, m, taps.to_u64(), false, box, mut px)
+            let want: Vec<u8> = Vec.filled(47 * 3 * 16, 0u8)
+            row_rgb8(px, mut want.view_of_mut())
+            for i in 0..got.len() { assert (got[i].to_i32() - want[i].to_i32()).abs() <= 1 }
+        }
+    }
+}
+
+test "a photo that is not plain takes the long way" {
+    let box = geo.IRect { x1: 8, y1: 8 }
+    let out: Vec<u8> = Vec.filled(8 * 8 * 3, 9u8)
+    let t = scan_of(20, 20, 3, 1)
+    assert !near_bytes(t, geo.Mat { a: 0.5, b: 0.1, d: 0.5 }, 2, false, box, 24, mut out.view_of_mut())
+    assert !near_bytes(t, geo.Mat { a: 0.5, d: 0.5 }, 3, false, box, 24, mut out.view_of_mut())
+    assert !near_bytes(t, geo.Mat { a: 0.5, d: 0.5 }, 2, true, box, 24, mut out.view_of_mut())
+    t.tone[3] = 0.5
+    assert !near_bytes(t, geo.Mat { a: 0.5, d: 0.5 }, 2, false, box, 24, mut out.view_of_mut())
+    for v in out { assert v == 9 }
+}

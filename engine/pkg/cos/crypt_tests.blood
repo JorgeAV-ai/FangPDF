@@ -61,3 +61,19 @@ test "ciphers" {
     rc4(b"Key", b"Plaintext", mut d)
     assert d == unhex("bbf316e8d940af0ad3")
 }
+
+test "blocks undone two at a time are those that were done one by one" {
+    let key: Vec<u8> = []
+    for i in 0..32 { key.push((i * 7 + 3).to_u8()) }
+    let iv: Vec<u8> = []
+    for i in 0..16 { iv.push((200 - i * 5).to_u8()) }
+    for size in [16u64, 32] { for blocks in 0..8u64 {
+        let plain: Vec<u8> = []
+        for i in 0..blocks * 16 { plain.push((i * i % 251).to_u8()) }
+        let shut = plain.clone()
+        cbc_encrypt(aes_encrypt_key(key[0..size]), iv, mut shut)
+        let back: Vec<u8> = []
+        cbc_decrypt(aes_decrypt_key(key[0..size]), iv, shut, mut back)
+        assert back == plain
+    } }
+}

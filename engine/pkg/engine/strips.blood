@@ -20,8 +20,7 @@ const TOUCH: f64 = 0.002
 @derive(Copy)
 enum Look { Nothing, Lines { dx: f64, dy: f64 }, Other }
 
-fn look(e: rast.Edges, box: geo.IRect) -> Look {
-    let l = e.lines.view_of()
+fn look(l: [f32], box: geo.IRect) -> Look {
     let x0 = box.x0.to_f64() - 0.01
     let y0 = box.y0.to_f64() - 0.01
     let x1 = box.x1.to_f64() + 0.01
@@ -195,12 +194,14 @@ fn Ctx.find_strips(mut c: Ctx, mut items: Vec<Item>, w: u32, h: u32) -> u64 {
 /// The item's shape from `box`, unless its own box cuts it further.
 fn Ctx.look_at(c: Ctx, it: Item, box: geo.IRect) -> Look {
     if c.book.is_letter(it.shape) { return .Other }
-    let spare = rast.Edges.new()
-    if c.book.cast(it.shape, mut spare) { let b = spare.box.meet(box); return if !b.is_empty() && b.meet(it.box) != b { .Other } else { look(spare, box) } }
+    if c.book.is_pooled(it.shape) {
+        let b = c.book.box_of(it.shape).meet(box)
+        return if !b.is_empty() && b.meet(it.box) != b { .Other } else { look(c.book.pooled(it.shape), box) }
+    }
     let e: view rast.Edges = c.book.edges[c.book.own(it.shape)]
     let b = e.box.meet(box)
     if e.sharded() || (!b.is_empty() && b.meet(it.box) != b) { return .Other }
-    look(e, box)
+    look(e.lines, box)
 }
 
 /// Share of the unit square around the origin where n . p < u, for the normal whose greater and lesser components are `a` and `b`.

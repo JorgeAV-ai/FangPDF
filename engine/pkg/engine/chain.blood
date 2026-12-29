@@ -50,8 +50,22 @@ fn covers_box(p: geo.Path, m: geo.Mat, box: geo.IRect) -> bool {
     std.f64.min(x0, x1) <= box.x0.to_f64() && std.f64.max(x0, x1) >= box.x1.to_f64() && std.f64.min(y0, y1) <= box.y0.to_f64() && std.f64.max(y0, y1) >= box.y1.to_f64()
 }
 
+/// The lines of a shape that waits, worked out before its turn. In order.
+struct Found { at: u32, edges: rast.Edges }
+fn found_at(v: [Found], at: u32) -> u64 { std.slice.partition_point(v) { q => q.at < at } }
+/// Gives shape `at` the lines it already has, if that is so.
+fn place_found(mut found: Vec<Found>, mut b: Book, mut bytes: u64, at: u32) -> bool {
+    if found.is_empty() { return false }
+    let k = found_at(found, at)
+    if k == found.len() || found[k].at != at { return false }
+    let e = std.mem.replace(mut found[k].edges, rast.Edges.new())
+    bytes += e.lines.len() * 4
+    b.place(at, move e, false)
+    true
+}
+
 /// An opaque plain fill that paints all of its clip.
-fn Ctx.fills_clip(c: Ctx, it: Item) -> bool {
+fn Ctx.fills_clip(mut c: Ctx, it: Item) -> bool {
     if !(it.op is .Fill) || it.source != NONE || it.alpha < 1.0 || !(it.blend is .Normal) || it.smask != NONE || it.clip == NONE { return false }
     let box = c.book.clips[it.clip.to_u64()].box
     if c.book.clips[it.clip.to_u64()].chain != NONE { return false }
@@ -65,7 +79,12 @@ fn Ctx.fills_clip(c: Ctx, it: Item) -> bool {
     }
     if c.pending[k].font != NONE || c.pending[k].pen is .Some(_) { return false }
     if covers_box(c.pending[k].path, c.pending[k].m, box) { return true }
-    c.pending[k].path.ops.len() <= 64 && relate(flat(c.pending[k].path, c.pending[k]), it.even_odd, box) is .Covers
+    if c.pending[k].path.ops.len() > 64 { return false }
+    let i = found_at(c.found, it.shape)
+    if i == c.found.len() || c.found[i].at != it.shape {
+        c.found.insert(i, Found { at: it.shape, edges: flat(c.pending[k].path, c.pending[k]) }) catch { std.NotFound { .. } => { return false } }
+    }
+    relate(c.found[i].edges, it.even_odd, box) is .Covers
 }
 
 /// The clips between `from` (left out) and `to`, outermost first; false when `to` does not come from `from`.

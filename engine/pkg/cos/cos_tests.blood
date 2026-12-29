@@ -680,3 +680,31 @@ test "run lengths of run lengths do not fill the memory" {
         }
     }
 }
+
+test "a stream that several want is the same for all, and nothing is kept for later" {
+    provide { std.tasks.PoolTasks } {
+        let r = std.rand.seeded(4)
+        let text: Vec<u8> = [(r.below(256) & 0x7f).to_u8() for _ in 0..60_000u64]
+        let z = std.compress.deflate.deflate_zlib(text)
+        assert z.len() > POOL_LEAST
+        let b: Vec<u8> = []
+        b.push_str("%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj 2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj 3 0 obj <</Type/Page>> endobj\n4 0 obj << /Filter /FlateDecode /Length ${z.len()} >> stream\n")
+        b.push_bytes(z)
+        b.push_str("\nendstream endobj trailer << /Root 1 0 R >>")
+        let d = Doc.open(b)?
+        assert d.stream_shared(.Ref { num: 4, gen: 0 }, 1_000_000).data == text
+        let pool = Pool.new(3)
+        {
+            // Twice around: the second time there is nothing left of the first.
+            for _ in 0..2u64 { for k in 1..4u64 {
+                let e = d.twin(.Some(pool))
+                let got = e.stream_shared(.Ref { num: 4, gen: 0 }, 1_000_000)
+                assert got.complete && got.data == text
+                assert pool.held.load(.Relaxed) == (if k == 3 { 0u64 } else { text.len() })
+            } }
+            let alone = d.twin(.None)
+            assert alone.stream(.Ref { num: 4, gen: 0 }, 1_000_000).data == text
+        }
+        pool.close()
+    }
+}

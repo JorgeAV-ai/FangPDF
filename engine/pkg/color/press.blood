@@ -109,7 +109,7 @@ pub fn press_table(d: [u8]) -> Vec<u8> {
         m[3 + i] = g
         m[6 + i] = b
     }
-    let enc = encode_lut()
+    let enc: [u8] = ENCODED
     let out = Vec.with_capacity_u8(PRESS_BYTES)
     let i: u64 = 0
     while i + 2 < v.len() {
@@ -152,6 +152,18 @@ priv fn press_rgb(t: [u8], c: [f64]) -> [f32; 3] {
     let q = press(t, v)
     [q[0] / 255.0, q[1] / 255.0, q[2] / 255.0]
 }
+/// [[press_rgb]] for `n` colors, all the cyans first.
+priv fn press_many(t: [u8], xs: [f32], n: u64, mut out: [f32]) {
+    let k = std.simd.f32x4.splat(1.0 / 255.0)
+    for i in 0..n {
+        let v: [Level; 4] = [Level { cell: 0, part: 0.0 }; 4]
+        for j in 0..4u64 { v[j] = press_level(clamp01(xs[j * n + i]) * 255.0) }
+        let q = (press_near(t, v) * k).to_array()
+        out[i] = q[0]
+        out[n + i] = q[1]
+        out[2 * n + i] = q[2]
+    }
+}
 @overflow(wrap) priv fn press_bytes(t: [u8], src: [u8], n: u64, mut dst: [u8]) {
     if src.len() < n * 4 || dst.len() < n * 3 || t.len() < PRESS_BYTES { return }
     let levels: [Level; 256] = [Level { cell: 0, part: 0.0 }; 256]
@@ -171,8 +183,8 @@ priv fn press_rgb(t: [u8], c: [f64]) -> [f32; 3] {
             last = key
             let v: [Level; 4] = [levels[src[at].to_u64()], levels[src[at + 1].to_u64()], levels[src[at + 2].to_u64()], levels[src[at + 3].to_u64()]]
             if big.is_empty() {
-                let q = press(t, v)
-                for k in 0..3u64 { out[k] = (q[k] + 0.5f32).to_u8() }
+                let q = (press_near(t, v) + half).to_i32().to_array()
+                for k in 0..3u64 { out[k] = q[k].to_u8() }
             } else {
                 let q = (press_wide(big, v) + half).to_i32().to_array()
                 for k in 0..3u64 { out[k] = q[k].to_u8() }
@@ -186,6 +198,25 @@ priv fn press_rgb(t: [u8], c: [f64]) -> [f32; 3] {
 @inline @overflow(wrap) priv fn press_edge(t: [f32], i: u64, k: simd<f32, 4>) -> simd<f32, 4> { mix(std.simd.f32x4.load_slice(t, i), std.simd.f32x4.load_slice(t, i + 4), k) }
 @inline @overflow(wrap) priv fn press_cube(t: [f32], i: u64, m: simd<f32, 4>, y: simd<f32, 4>, k: simd<f32, 4>) -> simd<f32, 4> {
     mix(mix(press_edge(t, i, k), press_edge(t, i + 68, k), y), mix(press_edge(t, i + 1156, k), press_edge(t, i + 1224, k), y), m)
+}
+/// [[press]] in vectors. Two entries that follow each other in black are read at once.
+@overflow(wrap) priv fn press_near(t: [u8], v: [Level; 4]) -> simd<f32, 4> {
+    let base = (((v[0].cell * PRESS + v[1].cell) * PRESS + v[2].cell) * PRESS + v[3].cell) * 3
+    let m = std.simd.f32x4.splat(v[1].part)
+    let y = std.simd.f32x4.splat(v[2].part)
+    let k = std.simd.f32x4.splat(v[3].part)
+    let a = near_cube(t, base, m, y, k)
+    if v[0].part == 0.0 { return a }
+    mix(a, near_cube(t, base + 14739, m, y, k), std.simd.f32x4.splat(v[0].part))
+}
+@inline @overflow(wrap) priv fn near_cube(t: [u8], i: u64, m: simd<f32, 4>, y: simd<f32, 4>, k: simd<f32, 4>) -> simd<f32, 4> {
+    mix(mix(near_edge(t, i, k), near_edge(t, i + 51, k), y), mix(near_edge(t, i + 867, k), near_edge(t, i + 918, k), y), m)
+}
+@inline @overflow(wrap) priv fn near_edge(t: [u8], i: u64, k: simd<f32, 4>) -> simd<f32, 4> {
+    // The last ones have no eight bytes of their own.
+    let w = if i + 8 <= t.len() { std.bytes.load_u64_le(t, i) } else { std.bytes.load_u64_le(t, t.len() - 8) >> ((i + 8 - t.len()) * 8) }
+    let two = std.simd.i32x8.from_array([(w & 255).to_i32(), ((w >> 8) & 255).to_i32(), ((w >> 16) & 255).to_i32(), 0, ((w >> 24) & 255).to_i32(), ((w >> 32) & 255).to_i32(), ((w >> 40) & 255).to_i32(), 0]).to_f32().to_array()
+    mix(std.simd.f32x4.from_array([two[0], two[1], two[2], 0.0]), std.simd.f32x4.from_array([two[4], two[5], two[6], 0.0]), k)
 }
 /// The same from the unpacked table: four numbers an entry.
 @overflow(wrap) priv fn press_wide(t: [f32], v: [Level; 4]) -> simd<f32, 4> {

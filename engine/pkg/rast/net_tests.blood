@@ -1,0 +1,18 @@
+namespace rast
+
+test "the network sorts any number of rows, each line on its own" {
+    let r = 9u64
+    for n in 1..130u64 {
+        let v: Vec<i32> = []
+        for _ in 0..n * 8 { r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); v.push(((r >> 40) & 1023).to_i32()) }
+        let w = v.clone()
+        net(mut w.view_of_mut())
+        for l in 0..8u64 {
+            let a: Vec<i32> = [v[i * 8 + l] for i in 0..n]
+            let sum = 0i32
+            for x in a { sum += x }
+            for i in 0..n { sum -= w[i * 8 + l]; if i > 0 { assert w[i * 8 + l] >= w[i * 8 - 8 + l] } }
+            assert sum == 0
+        }
+    }
+}

@@ -12,6 +12,10 @@ namespace dct
 /// Compressed bytes one worker takes per round.
 const PART_BYTES: u64 = 32768
 /// Scans shorter than this are decoded by one worker.
+/// From this size on it pays to make tables of two coefficients.
+const TWIN_BYTES: u64 = 16384
+/// And from so many bits a block: with fewer most have nothing after their first entry.
+const TWIN_BITS: u64 = 24
 const PARALLEL_BYTES: u64 = 98304
 /// Coefficients one serial round decodes before it hands them to the IDCT.
 const ROUND_COEFFS: u64 = 262144
@@ -30,6 +34,8 @@ struct Plan {
     total: u64,
     /// MCU rows of this scan in one MCU row of the frame.
     rows: u64,
+    /// [[Huffman.twins]] of each AC table, if there is enough to read.
+    twins: [Vec<u64>; 4],
 }
 
 /// Decoded MCUs in scan order. Flat blocks are common, so only blocks with AC coefficients take one
@@ -122,13 +128,28 @@ priv fn Part.push_blank(mut p: Part, n: u64, blocks: u64) {
 /// the last coefficient's index.
 @inline(always)
 @overflow(wrap)
-priv fn decode_block(d: [u8], dc: view Huffman, ac: view Huffman, b_in: Bits, pred: i32, mut c: [i16]) -> (Bits, i32, u64) {
+priv fn decode_block(d: [u8], dc: view Huffman, ac: view Huffman, twins: [u64], b_in: Bits, pred: i32, mut c: [i16]) -> (Bits, i32, u64) {
     let (diff, b) = dc_diff(dc, refill(d, b_in))
     let value = pred + diff
     let k: u64 = 1
     let last: u64 = 0
     while k < 64 {
         if b.count < 32 { b = refill(d, b) }
+        if twins.len() == 2048 {
+            let t = twins[b.bits >> 53]
+            let one = k + ((t >> 16) & 255)
+            let two = k + ((t >> 24) & 255)
+            // Not when the block is full before the second.
+            if t != 0 && two < 64 {
+                b = b.skip(t & 63)
+                c[NATURAL[one & 127].to_u64()] = ((t >> 32) & 0xffff).to_u16().to_i16()
+                c[NATURAL[two & 127].to_u64()] = (t >> 48).to_u16().to_i16()
+                k += (t >> 8) & 255
+                last = k - 1
+                if (t & 0x80) != 0 { break }
+                continue
+            }
+        }
         let e = ac.look[b.bits >> 53]
         if (e & (NO_VALUE | SPLIT)) == 0 {
             b = b.skip((e & 63).to_u64())
@@ -189,7 +210,7 @@ priv fn decode_mcus(d: [u8], dec: Decoder, plan: Plan, mut p: Part, want: u64, u
             for j in 0..blocks {
                 let bp = plan.blocks[j & 63]
                 let slot = bp.slot & 3
-                let (nb, value, k) = decode_block(d, dec.dc[bp.dc], dec.ac[bp.ac], b, pred[slot], mut coeffs[used * 64..used * 64 + 64])
+                let (nb, value, k) = decode_block(d, dec.dc[bp.dc], dec.ac[bp.ac], plan.twins[bp.ac & 3], b, pred[slot], mut coeffs[used * 64..used * 64 + 64])
                 b = nb
                 pred[slot] = value
                 last[at] = k.to_u8()
@@ -213,7 +234,7 @@ priv fn decode_mcus(d: [u8], dec: Decoder, plan: Plan, mut p: Part, want: u64, u
 }
 
 fn make_plan(dec: Decoder, scan: Scan) -> Plan {
-    let plan = Plan { blocks: [BlockPlan { slot: 0, comp: 0, dc: 0, ac: 0, bx: 0, by: 0 }; 64], count: 0, slots: scan.comps.len(), last_block: [0; 4], mcus_x: dec.mcus_x, total: 0, rows: 1 }
+    let plan = Plan { blocks: [BlockPlan { slot: 0, comp: 0, dc: 0, ac: 0, bx: 0, by: 0 }; 64], count: 0, slots: scan.comps.len(), last_block: [0; 4], mcus_x: dec.mcus_x, total: 0, rows: 1, twins: [[], [], [], []] }
     let lone = scan.comps.len() == 1
     for slot in 0..scan.comps.len() {
         let sc = scan.comps[slot]
@@ -241,10 +262,14 @@ fn make_plan(dec: Decoder, scan: Scan) -> Plan {
 pub fn sequential_scan<T: Rows + std.Clone + std.Portable + std.Shareable>(ecs: Entropy, dec: Decoder, scan: Scan, mut to: Window<T>) needs { std.tasks.Tasks } {
     let plan = make_plan(dec, scan)
     if plan.count > 64 || plan.total == 0 { return }
+    if ecs.data.len() >= TWIN_BYTES && ecs.data.len() * 8 / (plan.total * plan.count) >= TWIN_BITS { for j in 0..plan.count { let a = plan.blocks[j & 63].ac & 3; if plan.twins[a].is_empty() { plan.twins[a] = dec.ac[a].twins() } } }
+    let all = plan.total
+    // Nothing after the rows that are wanted.
+    if to.flows { plan.total = std.num.min(plan.total, to.stop * plan.mcus_x * plan.rows) }
     let width = std.num.min(std.tasks.Tasks.width(), 64)
     if ecs.data.len() >= PARALLEL_BYTES && width > 1 {
         if dec.restart > 0 {
-            if ecs.in_order(dec.restart, plan.total) { by_intervals(ecs, dec, plan, width, mut to); return }
+            if ecs.in_order(dec.restart, all) { by_intervals(ecs, dec, plan, width, mut to); return }
         } else if ecs.segs.len() == 1 {
             by_guessing(ecs.data, dec, plan, width, mut to)
             return
@@ -256,17 +281,18 @@ pub fn sequential_scan<T: Rows + std.Clone + std.Portable + std.Shareable>(ecs: 
 /// Every restart interval is where it should be: hand them out.
 priv fn by_intervals<T: Rows + std.Clone + std.Portable + std.Shareable>(ecs: Entropy, dec: Decoder, plan: Plan, width: u64, mut to: Window<T>) needs { std.tasks.Tasks } {
     let every = dec.restart
+    let segs = std.num.min(ecs.segs.len(), (plan.total + every - 1) / every)
     let parts: Vec<Part> = []
     let pieces: Vec<Piece> = []
     for _ in 0..width * 2 { parts.push(Part.new()) }
     let next: u64 = 0
-    while next < ecs.segs.len() {
+    while next < segs {
         let used: u64 = 0
         pieces.clear()
-        while used < parts.len() && next < ecs.segs.len() {
+        while used < parts.len() && next < segs {
             let from = next
             let bytes: u64 = 0
-            while next < ecs.segs.len() && bytes < PART_BYTES { bytes += ecs.segs[next].end - ecs.segs[next].start; next += 1 }
+            while next < segs && bytes < PART_BYTES { bytes += ecs.segs[next].end - ecs.segs[next].start; next += 1 }
             parts[used].from = from
             parts[used].to = next
             let mcu = from * every

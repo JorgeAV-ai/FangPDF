@@ -1,0 +1,50 @@
+/// The lists that flattening a path or a stroke needs, for the next one: a map has a hundred thousand lines of a few points
+/// each, and asking for all of them again took longer than the lines themselves.
+namespace rast
+
+pub struct Kit {
+    priv lines: Vec<f32> = []
+    priv keys: Vec<u32> = []
+    priv ring: Vec<f64> = []
+    priv tmp: Vec<f64> = []
+    priv starts: Vec<u32> = []
+    priv boxes: Vec<geo.IRect> = []
+    priv nodes: Vec<Node> = []
+    priv pts: Vec<f64> = []
+    priv soft: Vec<bool> = []
+    priv left: Vec<f64> = []
+    priv right: Vec<f64> = []
+    priv stack: Vec<f64> = []
+}
+pub fn Kit.new() -> Kit { Kit {} }
+
+/// Lists longer than this are not kept.
+const KIT_MOST: u64 = 1 << 14
+
+fn kept<T>(move v: Vec<T>) -> Vec<T> { if v.cap() > KIT_MOST { return [] }; v.clear(); v }
+
+/// [[Sink.new]] with the lists of `k`.
+fn Kit.sink(mut k: Kit, view: geo.IRect) -> Sink {
+    let s = Sink.new(view)
+    s.e.lines = std.mem.take(mut k.lines)
+    s.e.keys = std.mem.take(mut k.keys)
+    s.pts = std.mem.take(mut k.ring)
+    s.tmp = std.mem.take(mut k.tmp)
+    s.starts = std.mem.take(mut k.starts)
+    s.boxes = std.mem.take(mut k.boxes)
+    s
+}
+
+/// [[Sink.finish]], and its lists go back to `k`. What it answers takes only the room it needs.
+fn Kit.finish(mut k: Kit, move s: Sink) -> Edges {
+    k.ring = kept(std.mem.take(mut s.pts))
+    k.tmp = kept(std.mem.take(mut s.tmp))
+    k.boxes = kept(std.mem.take(mut s.boxes))
+    let e = s.close()
+    k.starts = kept(std.mem.take(mut s.starts))
+    if !e.bins.is_empty() || e.lines.cap() > KIT_MOST { e.slim(); return e }
+    let out = Edges { lines: std.slice.to_vec(e.lines.view_of()), keys: if e.safe { [] } else { std.slice.to_vec(e.keys.view_of()) }, box: e.box, safe: e.safe, rect: e.rect }
+    k.lines = kept(std.mem.take(mut e.lines))
+    k.keys = kept(std.mem.take(mut e.keys))
+    out
+}

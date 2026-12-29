@@ -69,7 +69,7 @@ fn even_grid(w: u64, h: u64, tw: u64, th: u64) -> Option<SampleGrid> {
 
 /// What a row of samples is: one bit each, `n` bytes each, or something that has to be turned into RGB bytes first.
 enum Form { Bits, Bytes, Other(Paints) }
-struct Paints { space: color.Space, comps: u64, bpc: u64, decode: Vec<f64>, lut: Vec<u8> }
+struct Paints { space: color.Space, comps: u64, bpc: u64, decode: Vec<f64>, lut: color.Toned }
 
 /// Averages of `n` components under each page pixel, for some consecutive rows of the image. It can be cut anywhere: two
 /// halves of a pixel add up to the whole. Only the page rows at both ends are kept as sums, because the parts before and after
@@ -103,10 +103,18 @@ struct Area {
     rough: bool = false
     dots: Vec<u8> = []
     line: Vec<u32> = []
+    /// Room for [[line_bits]].
+    ranks: Vec<u32> = []
+    /// For RGB in columns of few samples: see [[blends]].
+    blends: Vec<Blender> = []
     /// When several rows of samples fall in each page row, they are added up here first, sample by sample, and only the
     /// total is shared out among the columns: the same sums with less work. `held`: the page row they are for.
     tall: bool
     pile: Vec<u32> = []
+    /// Rows that count whole, only added up, and how many: `pile` lacks them. Used if there are `many` in each page row.
+    plain: Vec<u16> = []
+    plains: u32 = 0
+    many: bool = false
     /// Do the piles under a page pixel add up to less than 32 bits?
     small: bool
     /// The last row that had to be turned into RGB, and what came out.
@@ -127,7 +135,7 @@ fn Area.of(g: SampleGrid, move form: Form, n: u64, levels: [f64]) -> Area {
     }
     for i in 0..g.ys.len() - 1 { high = std.num.max(high, g.ys[i + 1] - g.ys[i]) }
     let small = most <= AREA_SPAN && high <= (1 << 24) && most * high < (1 << 24)
-    Area { form: move form, n: n, xs: g.xs.clone(), ys: g.ys.clone(), bits: g.bits, low: [levels[c * 2] for c in 0..n], span: [levels[c * 2 + 1] - levels[c * 2] for c in 0..n], wide: move wide, tall: tall, small: small }
+    Area { form: move form, n: n, xs: g.xs.clone(), ys: g.ys.clone(), bits: g.bits, low: [levels[c * 2] for c in 0..n], span: [levels[c * 2 + 1] - levels[c * 2] for c in 0..n], wide: move wide, tall: tall, small: small, many: tall && g.ys[g.ys.len() - 1] - g.ys[0] >= ((g.ys.len() - 1) * 5) << g.bits }
 }
 /// At least two rows of samples per page row, and never so many that a pile of them does not fit 32 bits.
 fn is_tall(g: SampleGrid) -> bool {
@@ -147,7 +155,7 @@ impl dct.Rows for Area {
     fn join(mut s: Self, move next: Self) { codec.RowFold.join(mut s, move next) }
 }
 impl codec.RowFold for Area {
-    fn fresh(proto: Self) -> Self { Area { form: proto.form.clone(), after: proto.after.clone(), n: proto.n, xs: proto.xs.clone(), ys: proto.ys.clone(), bits: proto.bits, low: proto.low.clone(), span: proto.span.clone(), wide: proto.wide.clone(), tall: proto.tall, small: proto.small, rough: proto.rough } }
+    fn fresh(proto: Self) -> Self { Area { form: proto.form.clone(), after: proto.after.clone(), n: proto.n, xs: proto.xs.clone(), ys: proto.ys.clone(), bits: proto.bits, low: proto.low.clone(), span: proto.span.clone(), wide: proto.wide.clone(), tall: proto.tall, small: proto.small, many: proto.many, rough: proto.rough } }
     @overflow(wrap)
     fn row(mut s: Self, y: u64, data: [u8]) { s.add(y, y + 1, data) }
     @overflow(wrap)
@@ -314,11 +322,11 @@ fn Area.add(mut s: Area, from: u64, to: u64, data: [u8]) {
         if s.tall { let row = std.mem.take(mut s.rgb); s.stack(a, b, row); s.rgb = move row; return }
     }
     if s.tall { s.stack(a, b, data); return }
-    if s.line.is_empty() { s.line = Vec.filled(cols * s.n, 0u32); same = false }
+    if s.line.is_empty() { s.line = Vec.filled(cols * s.n, 0u32); same = false; if s.n == 3 && !(s.form is .Bits) { s.blends = blends(s.xs, s.bits) } }
     match s.form {
-        .Bits => line_bits(data, s.xs, s.bits, mut s.line.view_of_mut()),
-        .Bytes => if s.n == 3 { line_rgb(data, s.xs, s.bits, mut s.line.view_of_mut()) } else { line_bytes(data, s.xs, s.bits, s.n, mut s.line.view_of_mut()) },
-        .Other(_) => if !same { line_rgb(s.rgb, s.xs, s.bits, mut s.line.view_of_mut()) },
+        .Bits => line_bits(data, s.xs, s.bits, mut s.line.view_of_mut(), mut s.ranks),
+        .Bytes => if s.n == 3 { line_few(data, s.blends, s.xs, s.bits, mut s.line.view_of_mut()) } else { line_bytes(data, s.xs, s.bits, s.n, mut s.line.view_of_mut()) },
+        .Other(_) => if !same { line_few(s.rgb, s.blends, s.xs, s.bits, mut s.line.view_of_mut()) },
     }
     if s.first.is_empty() { s.start(a) }
     let i = s.at
@@ -330,7 +338,7 @@ fn Area.add(mut s: Area, from: u64, to: u64, data: [u8]) {
         if k > 0 {
             let line = s.line.view_of()[0..step]
             let sum = if i == s.top { s.first.slice_mut(0, step) } else { s.now.slice_mut(0, step) }
-            for x in 0..step { sum[x] += line[x].to_u64() * k }
+            add_wide(mut sum[..step], line, k.to_u32())
         }
         i += 1
     }
@@ -357,17 +365,37 @@ fn Area.stack(mut s: Area, a: u64, b: u64, data: [u8]) {
         if s.held != .Some(i) { s.settle(); s.go(i); s.held = .Some(i) }
         let k = std.num.min(b, s.ys[i + 1]) - std.num.max(a, s.ys[i])
         let to = std.num.min(end, data.len())
-        if k > 0 && to > from { add_times(mut s.pile.slice_mut(0, to - from), data[from..to], k.to_u32()) }
+        if s.many && k == 1u64 << s.bits && to > from {
+            if s.plain.is_empty() { s.plain = Vec.filled(end - from, 0u16) }
+            // So many of the largest byte still fit.
+            if s.plains == 257 { s.gather_plain() }
+            add_plain(mut s.plain.slice_mut(0, to - from), data[from..to])
+            s.plains += 1
+        } else if k > 0 && to > from { add_times(mut s.pile.slice_mut(0, to - from), data[from..to], k.to_u32()) }
         i += 1
     }
 }
+/// `k` fits in 32 bits, and there are vectors for products of two numbers that do.
+@overflow(wrap)
+fn add_wide(mut to: [u64], d: [u32], k: u32) { for i in 0..std.num.min(to.len(), d.len()) { to[i] += d[i].to_u64() * k.to_u64() } }
 @overflow(wrap)
 fn add_times(mut to: [u32], d: [u8], k: u32) { for i in 0..std.num.min(to.len(), d.len()) { to[i] += d[i].to_u32() * k } }
+@overflow(wrap)
+fn add_plain(mut to: [u16], d: [u8]) { for i in 0..std.num.min(to.len(), d.len()) { to[i] += d[i].to_u16() } }
+@overflow(wrap)
+fn add_shifted(mut to: [u32], mut d: [u16], bits: u32) { for i in 0..std.num.min(to.len(), d.len()) { to[i] += d[i].to_u32() << bits; d[i] = 0 } }
+/// Puts the rows of `plain` in the pile.
+fn Area.gather_plain(mut s: Area) {
+    if s.plains == 0 { return }
+    add_shifted(mut s.pile.view_of_mut(), mut s.plain.view_of_mut(), s.bits)
+    s.plains = 0
+}
 /// Shares out the pile, if there is one, among the columns of its page row.
 @overflow(wrap)
 fn Area.settle(mut s: Area) {
     let .Some(row) = s.held else { return }
     s.held = .None
+    s.gather_plain()
     let n = s.n
     let cols = s.xs.len() - 1
     let one = 1u64 << s.bits
@@ -407,36 +435,34 @@ fn Area.settle(mut s: Area) {
     std.slice.fill(mut s.pile.view_of_mut(), 0u32)
 }
 
-/// Samples `from` to `to` of a row of bits, counted.
-@inline @overflow(wrap)
-fn ones(d: [u8], from: u64, to: u64) -> u64 {
-    let at = from
-    let sum: u64 = 0
-    while at < to {
-        let i = at >> 3
-        let w: u64 = 0
-        if i + 8 <= d.len() { w = std.bytes.load_u64_be(d, i) } else { for k in i..d.len() { w |= d[k].to_u64() << (56 - 8 * (k - i)).to_u32() } }
-        let k = std.num.min(to - at, 64 - (at & 7))
-        sum += ((w << (at & 7).to_u32()) >> (64 - k).to_u32()).popcount()
-        at += k
-    }
-    sum
-}
+/// Up to a place of a row, the ones before it and the part of the one it is in: a column is worth what there is up to its end less
+/// what there is up to its beginning, however wide it is.
 @overflow(wrap)
-fn line_bits(d: [u8], xs: [u64], bits: u32, mut out: [u32]) {
-    let one = 1u64 << bits
-    for i in 0..out.len() {
-        let a = xs[i]
-        let b = xs[i + 1]
-        let p = a >> bits
-        let q = b >> bits
-        let v: u64 = 0
-        if a == b { out[i] = 0; continue }
-        if p == q { v = ones(d, p, p + 1) * (b - a) } else {
-            v = ones(d, p, p + 1) * (one - (a & (one - 1))) + ones(d, p + 1, q) * one
-            if (b & (one - 1)) != 0 { v += ones(d, q, q + 1) * (b & (one - 1)) }
+fn line_bits(d: [u8], xs: [u64], bits: u32, mut out: [u32], mut ranks: Vec<u32>) {
+    let mask = (1u64 << bits) - 1
+    // The ones before each word, and past the end, where all are zeros.
+    let whole = d.len() / 8
+    let last: u64 = 0
+    for i in whole * 8..d.len() { last |= d[i].to_u64() << (56 - 8 * (i & 7)).to_u32() }
+    ranks.clear()
+    let sum: u32 = 0
+    for i in 0..whole { ranks.push(sum); sum += std.bytes.load_u64_be(d, i * 8).popcount().to_u32() }
+    ranks.push(sum)
+    let all = sum + last.popcount().to_u32()
+    if all == 0 { std.slice.fill(mut out, 0u32); return }
+    let before: u32 = 0
+    for i in 0..xs.len() {
+        let x = xs[i] >> bits
+        let k = x >> 6
+        let up = if k > whole { all << bits } else {
+            let w = if k < whole { std.bytes.load_u64_be(d, k * 8) } else { last }
+            let at = (x & 63).to_u32()
+            // Those before it in the word, without shifting by all of its width.
+            let head = ((w >> 1) >> (63 - at)).popcount().to_u32()
+            ((ranks[k] + head) << bits) + (((w >> (63 - at)) & 1) * (xs[i] & mask)).to_u32()
         }
-        out[i] = v.to_u32()
+        if i > 0 { out[i - 1] = up - before }
+        before = up
     }
 }
 /// Zero past the end: rows can be short.
@@ -467,6 +493,49 @@ fn line_bytes(d: [u8], xs: [u64], bits: u32, n: u64, mut out: [u32]) {
 fn build_keep() -> [u8; 96] { let t = [0u8; 96]; for i in 0..48u64 { t[i] = 255 }; t }
 /// From `48 - k` on, the first `k` bytes are ones.
 const KEEP: [u8; 96] = build_keep()
+
+/// How a column of at most four RGB samples adds them up: the byte where they begin, and how much each counts, the first two and
+/// the next two, once per color.
+struct Blender { at: u64, one: simd<i16, 8>, two: simd<i16, 8> }
+
+/// Those of the columns `xs`; none if one has more samples.
+@overflow(wrap)
+fn blends(xs: [u64], bits: u32) -> Vec<Blender> {
+    let one = 1u64 << bits
+    let out: Vec<Blender> = Vec.with_capacity(xs.len())
+    for i in 0..xs.len() - 1 {
+        let (a, b) = (xs[i], xs[i + 1])
+        let (p, q) = (a >> bits, b >> bits)
+        if q - p > 3 { return [] }
+        let w = [0i16; 4]
+        if p == q { w[0] = (b - a).to_i16() } else {
+            w[0] = (one - (a & (one - 1))).to_i16()
+            for k in 1..q - p { w[k & 3] = one.to_i16() }
+            w[(q - p) & 3] = (b & (one - 1)).to_i16()
+        }
+        out.push(Blender { at: p * 3, one: std.simd.i16x8.from_array([w[0], w[1], w[0], w[1], w[0], w[1], 0, 0]), two: std.simd.i16x8.from_array([w[2], w[3], w[2], w[3], w[2], w[3], 0, 0]) })
+    }
+    out
+}
+
+/// [[line_rgb]], with `how` from [[blends]].
+@overflow(wrap)
+fn line_few(d: [u8], how: [Blender], xs: [u64], bits: u32, mut out: [u32]) {
+    let i: u64 = 0
+    let z: u8 = 255
+    let near = std.simd.u8x16.from_array([0, z, 3, z, 1, z, 4, z, 2, z, 5, z, z, z, z, z])
+    let far = std.simd.u8x16.from_array([6, z, 9, z, 7, z, 10, z, 8, z, 11, z, z, z, z, z])
+    let (a, b) = ([0u8; 16], [0u8; 16])
+    while i + 1 < how.len() && how[i].at + 16 <= d.len() {
+        let v = std.simd.u8x16.load(d, how[i].at)
+        std.simd.u8x16.store(std.simd.u8x16.swizzle(v, near), mut a, 0)
+        std.simd.u8x16.store(std.simd.u8x16.swizzle(v, far), mut b, 0)
+        let t = std.simd.i32x4.to_array(std.simd.i16x8.madd(std.simd.i16x8.load(a, 0), how[i].one) + std.simd.i16x8.madd(std.simd.i16x8.load(b, 0), how[i].two))
+        std.simd.u32x4.store_slice(std.simd.u32x4.from_array([t[0].to_u32(), t[1].to_u32(), t[2].to_u32(), t[3].to_u32()]), mut out, i * 3)
+        i += 1
+    }
+    line_rgb(d, xs[i..], bits, mut out[i * 3..])
+}
 
 /// The same for RGB, which most big pictures are: sixteen samples at a time.
 @overflow(wrap)
@@ -720,11 +789,13 @@ fn area_stream(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, g: SampleGrid, kind: u3
         n = 3
         // The colors have been through /Decode already.
         lo_hi = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]
-        form = .Other(Paints { space: space.clone(), comps: comps, bpc: bpc, decode: decode.clone(), lut: space.lut8() })
+        form = .Other(Paints { space: space.clone(), comps: comps, bpc: bpc, decode: decode.clone(), lut: space.ready() })
     }
     let none = Area.of(g, move form, n, lo_hi)
     none.rough = rough
     none.after = move after
+    // What comes after the last row that is seen stays packed.
+    plan.rows = std.num.min(plan.rows, (g.ys[g.ys.len() - 1] >> g.bits) + 1)
     let (a, seen, _) = codec.inflate_rows(d.data[from..from + len], plan, none)
     let all = move a
     if seen < plan.rows { all.add(seen, plan.rows, Vec.filled(stride, pad)) }
@@ -782,7 +853,7 @@ fn area_memory(mut d: cos.Doc, o: cos.Obj, mut s: Samples, at: Place, kind: u32)
     // One sample to a pixel: its color is looked up a row at a time, or the colors would take many times what the samples do.
     if n == 1 && !(space is .Gray | .Pattern(_)) {
         let data = std.mem.take(mut s.data)
-        let form: Form = .Other(Paints { space: space.clone(), comps: 1, bpc: s.bpc, decode: move decode, lut: space.lut8() })
+        let form: Form = .Other(Paints { space: space.clone(), comps: 1, bpc: s.bpc, decode: move decode, lut: space.ready() })
         let v = area_means(Area.of(g, move form, 3, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]), g, data, stride, 0)
         s.data = move data
         return .Some(move v)
@@ -892,10 +963,18 @@ fn Picture.over(p: Picture, mut dst: [f32], cov: [u8], x: i32, y: i32, alpha: f3
     let one = std.simd.f32x4.splat(1.0)
     let n = std.num.min(dst.len() / 4, cov.len())
     let i: u64 = 0
-    if p.ink is .None && p.a.rows.is_empty() && p.v.n == 3 && 255.0f32 * k == 1.0 {
+    if p.ink is .None && p.a.rows.is_empty() && p.v.n == 3 {
         let src = v[from * 3..(from + n) * 3]
-        while i < n && cov[i] == 255 {
-            std.simd.f32x4.store_slice(std.simd.f32x4.from_array([UNIT[src[i * 3].to_u64()], UNIT[src[i * 3 + 1].to_u64()], UNIT[src[i * 3 + 2].to_u64()], 1.0]), mut dst, i * 4)
+        let whole = 255.0f32 * k == 1.0
+        while i < n {
+            let c = cov[i]
+            if c != 0 {
+                let s = std.simd.f32x4.from_array([UNIT[src[i * 3].to_u64()], UNIT[src[i * 3 + 1].to_u64()], UNIT[src[i * 3 + 2].to_u64()], 1.0])
+                if whole && c == 255 { std.simd.f32x4.store_slice(s, mut dst, i * 4) } else {
+                    let e = std.simd.f32x4.splat(c.to_f32() * k)
+                    std.simd.f32x4.store_slice(s * e + std.simd.f32x4.load_slice(dst, i * 4) * (one - e), mut dst, i * 4)
+                }
+            }
             i += 1
         }
     }
@@ -1020,8 +1099,9 @@ fn area_flow(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: [u8], transform: i6
     } else {
         n = 3
         lo_hi = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]
-        form = .Other(Paints { space: space.clone(), comps: f.comps, bpc: 8, decode: move decode, lut: space.lut8() })
+        form = .Other(Paints { space: space.clone(), comps: f.comps, bpc: 8, decode: move decode, lut: space.ready() })
     }
+    f.only(g.ys[0] >> g.bits, (g.ys[g.ys.len() - 1] >> g.bits) + 1)
     let all = f.run(transform, Area.of(g, move form, n, lo_hi))
     all.settle()
     .Some(Area.means(move all, g))

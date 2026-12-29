@@ -20,9 +20,9 @@ struct Cell {
     levels: Vec<Level> = []
     side: Vec<Piece> = []
     top: Vec<Jump> = []
-    cuts: Vec<f32> = []
     grid: Vec<i32> = []
     keys: Vec<i32> = []
+    cuts: Vec<f32> = []
 }
 
 /// Above this many pieces their crossings are not looked for.
@@ -35,59 +35,6 @@ fn Cell.clear(mut c: Cell) {
     c.pieces.clear()
     c.jumps.clear()
     c.levels.clear()
-}
-
-/// Adds edge `i` of `lines` to the pixel at (`px`, `py`).
-@overflow(wrap)
-fn Cell.add(mut c: Cell, lines: [f32], i: u64, px: f32, py: f32) {
-    let v = std.simd.f32x4.load_slice(lines, i * 4)
-    let down = v.lane(1) < v.lane(3)
-    let (x0, y0, x1, y1) = if down { (v.lane(0), v.lane(1), v.lane(2), v.lane(3)) } else { (v.lane(2), v.lane(3), v.lane(0), v.lane(1)) }
-    let end = py + 1.0
-    if y0 == y1 {
-        // Level edges have no area, but crossing the left border they change its winding number.
-        let left = v.lane(0) < px
-        if y0 > py && y0 < end {
-            if left != (v.lane(2) < px) { c.jumps.push(Jump { v: y0 - py, w: if left { -1 } else { 1 } }) }
-            let a = limit32(v.lane(0) - px)
-            let b = limit32(v.lane(2) - px)
-            if a < b { c.levels.push(Level { v: y0 - py, u0: a, u1: b, w: -1 }) }
-            if b < a { c.levels.push(Level { v: y0 - py, u0: b, u1: a, w: 1 }) }
-        }
-        return
-    }
-    if !(y1 > py) || !(y0 < end) { return }
-    let w: i32 = if down { 1 } else { -1 }
-    let slope = (x1 - x0) / (y1 - y0)
-    let (xa, va) = if y0 > py { (x0, y0 - py) } else { (x0 + (py - y0) * slope, 0.0f32) }
-    let (xb, vb) = if y1 <= end { (x1, y1 - py) } else { (x0 + (end - y0) * slope, 1.0f32) }
-    let a = xa - px
-    let b = xb - px
-    if a < 0.0 && b < 0.0 { return }
-    if a >= 1.0 && b >= 1.0 { return }
-    let h = vb - va
-    if a < 0.0 || b < 0.0 {
-        let cut = va + (0.0 - a) / (b - a) * h
-        c.jumps.push(Jump { v: cut, w: if a < 0.0 { -w } else { w } })
-        if a < 0.0 {
-            a = 0.0
-            va = cut
-        } else {
-            b = 0.0
-            vb = cut
-        }
-    }
-    if a > 1.0 || b > 1.0 {
-        let cut = va + (1.0 - a) / (b - a) * (vb - va)
-        if a > 1.0 {
-            a = 1.0
-            va = cut
-        } else {
-            b = 1.0
-            vb = cut
-        }
-    }
-    if vb > va { c.pieces.push(Piece { u0: a, v0: va, v1: vb, slope: (b - a) / (vb - va), w }) }
 }
 
 @inline fn limit32(v: f32) -> f32 { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
@@ -131,34 +78,42 @@ fn Cell.solve(mut c: Cell, area: f32, rule: Rule) -> f32 {
         let d1 = d0 + ps[0].slope - ps[1].slope
         if (d0 <= 0.0 && d1 <= 0.0) || (d0 >= 0.0 && d1 >= 0.0) { return fold(area, rule) }
     }
+    if ((base & 1) != 0 || rule == .EvenOdd) && np <= TWIN_MAX && js.len <= TWIN_MAX && all_twins(ps, js) { return (base & 1).to_f32() }
+    if whole && np <= ROW_MAX { let k = in_row(ps, base, rule); if k >= 0.0 { return k } }
+    if np <= CHAIN_MAX && js.len <= 4 && one_chain(ps, js, base, rule) { return fold(area, rule) }
     if np > EXACT_MAX { return if np > SORT_MAX { c.sample(area, base, rule) } else { c.scan_both(area, base, rule) } }
-    c.cuts.clear()
-    c.cuts.push(0.0)
-    c.cuts.push(1.0)
+    // Where to cut, a bit for each 256th of the height: in order without sorting, and what falls together is one cut. `cuts` has
+    // the height itself of those with a bit; the rest of it is from other pixels.
+    let marks = [0u64; 4]
+    let held = std.mem.take(mut c.cuts)
+    if held.len() < 256 { held = Vec.filled(256, 0.0f32) }
+    let cuts = held.view_of_mut()
     for i in 0..np {
         let p = ps[i]
-        if p.v0 > 0.0 { add_cut(mut c.cuts, p.v0) }
-        if p.v1 < 1.0 { add_cut(mut c.cuts, p.v1) }
+        cut_at(mut marks, mut cuts, p.v0)
+        cut_at(mut marks, mut cuts, p.v1)
         for k in i + 1..np {
             let q = ps[k]
-            let ds = p.slope - q.slope
-            if ds == 0.0 { continue }
-            let v = ((q.u0 - q.slope * q.v0) - (p.u0 - p.slope * p.v0)) / ds
+            let v = ((q.u0 - q.slope * q.v0) - (p.u0 - p.slope * p.v0)) / (p.slope - q.slope)
             let lo = if p.v0 > q.v0 { p.v0 } else { q.v0 }
             let hi = if p.v1 < q.v1 { p.v1 } else { q.v1 }
-            if v > lo && v < hi { add_cut(mut c.cuts, v) }
+            // Those that do not cross mark the top, which is always there.
+            cut_at(mut marks, mut cuts, if v > lo && v < hi { v } else { 0.0 })
         }
     }
-    for j in js { add_cut(mut c.cuts, j.v) }
+    for j in js { cut_at(mut marks, mut cuts, j.v) }
+    marks[0] &= ~1u64
     // Eight slabs at a time. A slab of no height counts nothing.
     let total: f32 = 0.0
     let v = 0.0f32
     let mid = [0.0f32; 8]
     let high = [0.0f32; 8]
     let n: u64 = 0
-    for k in 1..c.cuts.len() {
-        let e = c.cuts[k]
-        if e - v > 1.0e-7 {
+    for k in 0..5u64 {
+        let m = if k < 4 { marks[k & 3] } else { 1 }
+        while m != 0 {
+            let e = if k < 4 { cuts[(k * 64 + m.trailing_zeros()) & 255] } else { 1.0f32 }
+            m &= m - 1
             mid[n & 7] = (v + e) * 0.5
             high[n & 7] = e - v
             n += 1
@@ -173,20 +128,104 @@ fn Cell.solve(mut c: Cell, area: f32, rule: Rule) -> f32 {
         for k in n..8 { high[k & 7] = 0.0 }
         total += c.across(std.simd.f32x8.from_array(mid), std.simd.f32x8.from_array(high), base, rule).0
     }
+    c.cuts = move held
     if total > 1.0 { 1.0 } else { total }
 }
 
-@inline
+/// Up to this many are compared by [[all_twins]].
+const TWIN_MAX: u64 = 8
+/// Whether the winding number only changes two by two, or not at all, because every edge is there an even number of times: it is
+/// then as odd or as even in all of the pixel as at its corner, and odd is never 0. So it is along the borders that neighbours
+/// in a map share, each going round its own way.
 @overflow(wrap)
-priv fn add_cut(mut cuts: Vec<f32>, v: f32) {
-    let i = cuts.len()
-    cuts.push(v)
-    let s = cuts.slice_mut(0, i + 1)
-    while i > 0 && s[i - 1] > v {
-        s[i] = s[i - 1]
-        i -= 1
+priv fn all_twins(ps: [Piece], js: [Jump]) -> bool {
+    if (ps.len & 1) != 0 || (js.len & 1) != 0 { return false }
+    for p in ps {
+        let same = false
+        for q in ps { if p.u0 == q.u0 && p.v0 == q.v0 && p.v1 == q.v1 && p.slope == q.slope { same = !same } }
+        if same { return false }
     }
-    s[i] = v
+    for p in js {
+        let same = false
+        for q in js { if p.v == q.v { same = !same } }
+        if same { return false }
+    }
+    true
+}
+
+/// Up to this many are put in order by [[in_row]].
+const ROW_MAX: u64 = 32
+/// Coverage where every edge goes from top to bottom and none crosses another: the widths between them half way down. Less than 0
+/// if some cross.
+@overflow(wrap)
+priv fn in_row(ps: [Piece], base: i32, rule: Rule) -> f32 {
+    let top = [0.0f32; 32]
+    let low = [0.0f32; 32]
+    let way = [0i32; 32]
+    for i in 0..ps.len {
+        let p = ps[i]
+        let (a, b) = (p.u0, p.u0 + p.slope)
+        let k = i
+        while k > 0 && a + b < top[(k - 1) & 31] + low[(k - 1) & 31] {
+            top[k & 31] = top[(k - 1) & 31]
+            low[k & 31] = low[(k - 1) & 31]
+            way[k & 31] = way[(k - 1) & 31]
+            k -= 1
+        }
+        // Those already there only move aside, so this is enough to see any crossing.
+        if (k > 0 && (a < top[(k - 1) & 31] || b < low[(k - 1) & 31])) || (k < i && (a > top[(k + 1) & 31] || b > low[(k + 1) & 31])) { return -1.0 }
+        top[k & 31] = a
+        low[k & 31] = b
+        way[k & 31] = p.w
+    }
+    let got: f32 = 0.0
+    let at: f32 = 0.0
+    let w = base
+    for i in 0..ps.len {
+        let u = top[i & 31] + low[i & 31]
+        if inside(w, rule) { got += u - at }
+        at = u
+        w += way[i & 31]
+    }
+    if inside(w, rule) { got += 2.0f32 - at }
+    limit32(got * 0.5)
+}
+
+/// Up to this many pieces are looked at by [[one_chain]].
+const CHAIN_MAX: u64 = 6
+/// Whether no line across the pixel meets more than one edge and the winding numbers are only 0 and one other next to it (any
+/// two in a row for the other rule): then coverage is the signed area. So it is where a contour turns with nothing else around.
+@overflow(wrap)
+priv fn one_chain(ps: [Piece], js: [Jump], base: i32, rule: Rule) -> bool {
+    for i in 1..ps.len { for k in 0..i { if ps[i].v0 < ps[k].v1 && ps[k].v0 < ps[i].v1 { return false } } }
+    let lo = base
+    let hi = base
+    for p in ps {
+        let v = (p.v0 + p.v1) * 0.5
+        let w = base
+        for j in js {
+            // A level edge may change the border half way down a piece.
+            if j.v > p.v0 && j.v < p.v1 { return false }
+            if j.v < v { w += j.w }
+        }
+        lo = std.num.min(lo, std.num.min(w, w + p.w))
+        hi = std.num.max(hi, std.num.max(w, w + p.w))
+    }
+    for a in js {
+        let w = base
+        for j in js { if j.v <= a.v { w += j.w } }
+        lo = std.num.min(lo, w)
+        hi = std.num.max(hi, w)
+    }
+    if rule == .NonZero { (lo >= 0 && hi <= 1) || (lo >= -1 && hi <= 0) } else { hi - lo <= 1 }
+}
+
+/// Marks the height `v`, 0 to 1. The bottom marks the top, and neither has to be marked.
+@inline(always) @overflow(wrap)
+priv fn cut_at(mut marks: [u64; 4], mut cuts: [f32], v: f32) {
+    let b = (v * 256.0 + 0.5).to_u64()
+    marks[(b >> 6) & 3] |= 1u64 << (b & 63)
+    cuts[b & 255] = v
 }
 
 /// Where nothing overlaps, coverage and signed area move together: what the lines missed of the known area
@@ -294,6 +333,7 @@ fn Cell.gather(mut c: Cell) -> (u64, u64) {
     let k: u64 = 0
     while k < 2 {
         let r: u64 = 8
+        if ends[k & 1] >= NET_LEAST * 8 { net(mut keys[k * half..k * half + ends[k & 1]]); r = ends[k & 1] }
         while r < ends[k & 1] {
             let x = std.simd.i32x8.load_slice(keys, k * half + r)
             settle(mut keys, k * half, k * half + r, x)
@@ -325,6 +365,37 @@ priv fn settle(mut keys: [i32], from: u64, to: u64, x: simd<i32, 8>) {
     v.store_slice(mut keys, to)
 }
 
+/// From this many rows on, [[net]] takes fewer steps than putting them in place one by one.
+const NET_LEAST: u64 = 12
+/// Sorts eight lines at once, a row of `keys` for each place in them: Batcher's network of comparisons, which are the same whatever
+/// the numbers.
+@overflow(wrap)
+fn net(mut keys: [i32]) {
+    let n = keys.len / 8
+    let p: u64 = 1
+    while p < n {
+        let k = p
+        while k > 0 {
+            let j = k & (p - 1)
+            while j + k < n {
+                let e = std.num.min(j + k, n - k)
+                // Only within the same stretch of `2 p`.
+                if j / (2 * p) == (j + k) / (2 * p) {
+                    for i in j..e {
+                        let a = std.simd.i32x8.load_slice(keys, i * 8)
+                        let b = std.simd.i32x8.load_slice(keys, (i + k) * 8)
+                        std.simd.i32x8.min(a, b).store_slice(mut keys, i * 8)
+                        std.simd.i32x8.max(a, b).store_slice(mut keys, (i + k) * 8)
+                    }
+                }
+                j += 2 * k
+            }
+            k = k >> 1
+        }
+        p = p * 2
+    }
+}
+
 /// Covered width along the eight lines `v`, and their mean winding number, each line times its `high`.
 @overflow(wrap)
 fn Cell.across(mut c: Cell, v: simd<f32, 8>, high: simd<f32, 8>, base: i32, rule: Rule) -> (f32, f32) {
@@ -334,6 +405,7 @@ fn Cell.across(mut c: Cell, v: simd<f32, 8>, high: simd<f32, 8>, base: i32, rule
     let keys = c.keys.slice_mut(0, room)
     let zero = std.simd.f32x8.splat(0.0)
     let units = std.simd.f32x8.splat(UNITS)
+    let few = np < NET_LEAST
     let n: u64 = 0
     for p in c.pieces {
         let from = std.simd.f32x8.splat(p.v0)
@@ -342,9 +414,10 @@ fn Cell.across(mut c: Cell, v: simd<f32, 8>, high: simd<f32, 8>, base: i32, rule
         let on = (from <= v) & (v < std.simd.f32x8.splat(p.v1))
         let at = std.simd.f32x8.to_i32(std.simd.f32x8.select(on, std.simd.f32x8.min(std.simd.f32x8.max(u, zero), units), units))
         let x = at + at + std.simd.i32x8.splat(if p.w > 0 { 1 } else { 0 })
-        settle(mut keys, 0, n, x)
+        if few { settle(mut keys, 0, n, x) } else { x.store_slice(mut keys, n) }
         n += 8
     }
+    if !few { net(mut keys) }
     c.measure(0, n, v, high, base, rule)
 }
 

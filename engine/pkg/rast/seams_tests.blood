@@ -1,0 +1,41 @@
+namespace rast
+
+priv fn corner(a: u64, b: u64) -> (f64, f64) { (a.to_f64() * 3.7 + ((a * 13 + b * 29) % 7).to_f64() * 0.31, b.to_f64() * 3.1 + ((a * 17 + b * 5) % 5).to_f64() * 0.27) }
+/// Cells of a grid that share their sides, each turning its own way; some are missing.
+priv fn quilt(n: u64) -> geo.Path {
+    let p = geo.Path.new()
+    for j in 0..n { for i in 0..n {
+        if (i * 7 + j * 5) % 11 == 0 { continue }
+        let q = [corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1)]
+        let back = (i + j * 3) % 3 == 0
+        for k in 0..4u64 {
+            let (x, y) = q[if back { 3 - k } else { k }]
+            if k == 0 { p.move_to(x, y) } else { p.line_to(x, y) }
+        }
+        if (i + j) % 2 == 0 { p.close() }
+    } }
+    p
+}
+
+test "regions that share borders are the same without them" {
+    let p = quilt(12)
+    let .Some(q) = unseam(p) else { assert false; return }
+    assert q.pts.len() * 2 < p.pts.len()
+    let view = geo.IRect { x1: 50, y1: 42 }
+    let s = Scratch.new()
+    for m in [geo.Mat.identity(), geo.Mat { a: 0.8, b: 0.3, c: -0.2, d: 0.9, e: 6.0, f: 1.0 }] {
+        let (a, b) = (Mask.new(), Mask.new())
+        fill(flatten_in(p, m, 0.02, view), .EvenOdd, view, true, mut s, mut a)
+        fill(flatten_in(q, m, 0.02, view), .EvenOdd, view, true, mut s, mut b)
+        assert a.box == b.box && a.data.len() == b.data.len()
+        let far: u32 = 0
+        for i in 0..a.data.len() { far = std.num.max(far, std.num.max(a.data[i], b.data[i]).to_u32() - std.num.min(a.data[i], b.data[i]).to_u32()) }
+        assert far <= 1
+    }
+}
+
+test "a path with nothing in common stays as it is" {
+    let p = geo.Path.new()
+    for i in 0..40u64 { p.rect(i.to_f64() * 3.0, 0.0, 2.0, 5.0) }
+    assert unseam(p) is .None
+}

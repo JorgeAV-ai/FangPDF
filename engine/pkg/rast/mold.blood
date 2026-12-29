@@ -2,7 +2,9 @@
 namespace rast
 
 /// Edges around the origin, and their bounds.
-pub struct Mold { edges: Edges, x0: f32, y0: f32, x1: f32, y1: f32 }
+///
+/// `area`: what it covers in all, if it is the plain area between its edges; otherwise less than 0.
+pub struct Mold { edges: Edges, x0: f32, y0: f32, x1: f32, y1: f32, area: f32 = -1.0 }
 
 /// `p` under the linear part of `m`. One with no edges and an empty box stands for a letter too small to be seen. None for outlines so big that they are sorted into bins, and for empty ones.
 pub fn Mold.of(p: geo.Path, m: geo.Mat, tol: f64) -> Option<Mold> {
@@ -16,6 +18,15 @@ pub fn Mold.of(p: geo.Path, m: geo.Mat, tol: f64) -> Option<Mold> {
     }
     if n < 8 || !e.bins.is_empty() || !e.heaps.is_empty() { return .None }
     let q = Mold { edges: Edges.new(), x0: e.lines[0], y0: e.lines[1], x1: e.lines[0], y1: e.lines[1] }
+    if e.safe {
+        let twice: f64 = 0.0
+        let j: u64 = 0
+        while j + 4 <= n {
+            twice += e.lines[j].to_f64() * e.lines[j + 3].to_f64() - e.lines[j + 2].to_f64() * e.lines[j + 1].to_f64()
+            j += 4
+        }
+        q.area = std.f64.abs(twice * 0.5).to_f32()
+    }
     let i: u64 = 0
     while i + 1 < n {
         q.x0 = std.f32.min(q.x0, e.lines[i])
@@ -45,6 +56,14 @@ pub fn Mold.at(q: Mold, x: f64, y: f64, view: geo.IRect) -> Option<geo.IRect> {
 /// The box of the outline moved by `dx`, `dy`, whatever the view.
 @overflow(wrap)
 pub fn Mold.box_at(q: Mold, dx: f32, dy: f32) -> geo.IRect { pixel_box(q.x0 + dx, q.y0 + dy, q.x1 + dx, q.y1 + dy) }
+/// How much of the pixel `box` it covers moved by `dx`, `dy`, from 0 to 255. None if it touches any other, which may be the one
+/// next to it in another band, or if that is not known without looking. In pages that are drawn very small most letters are like that.
+@overflow(wrap)
+pub fn Mold.speck(q: Mold, box: geo.IRect, dx: f32, dy: f32, rule: Rule) -> Option<u8> {
+    if q.area < 0.0 { return .None }
+    if box.w() != 1 || box.h() != 1 || q.box_at(dx, dy) != box { return .None }
+    .Some(to_byte(q.area, Style { rule: rule, aa: true, spans: false }))
+}
 /// The outline moved by `dx`, `dy`, with its `box` from [[Mold.at]], into `out`; whatever was there goes, but not its room.
 @overflow(wrap)
 pub fn Mold.fill_in(q: Mold, box: geo.IRect, dx: f32, dy: f32, mut out: Edges) {

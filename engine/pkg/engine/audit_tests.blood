@@ -26,7 +26,7 @@ fn dashed_lines(n: u64, period: f64) -> Vec<Pending> {
     }
     out
 }
-fn blurred(v: Vec<Pending>) -> bool { let f = flat_ink(v[0].path, v[0], 0); f.alpha < 1.0 }
+fn blurred(v: Vec<Pending>) -> bool { let kit = rast.Kit.new(); let f = flat_ink(mut kit, v[0].path, v[0], 0); f.alpha < 1.0 }
 
 test "many lines of fine dashes are blurred together, a few are cut, and seen dashes always are" {
     let one = dashed_lines(3, 0.02)

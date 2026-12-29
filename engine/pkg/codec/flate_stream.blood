@@ -3,6 +3,8 @@ namespace codec
 
 /// Below this many compressed bytes, handing work around costs more than it saves.
 priv const PAR_MIN: u64 = 1536u64 << 10
+/// Nor with fewer workers: pieces whose beginning is not known yet cost twice as much.
+priv const PAR_WORKERS: u64 = 3
 
 /// Receives a decoded stream. Calls come one at a time and in stream order, though not always from
 /// the same thread. `false` stops the decoding.
@@ -46,7 +48,7 @@ impl Stage for Gather {
 
 /// Same result as [[inflate]], using every worker on large streams.
 pub fn inflate_par(input: [u8], max_out: u64, mut out: Vec<u8>) -> bool needs { std.tasks.Tasks } {
-    if input.len() < PAR_MIN || std.tasks.Tasks.width() < 2 { return inflate(input, max_out, mut out) }
+    if input.len() < PAR_MIN || std.tasks.Tasks.width() < PAR_WORKERS { return inflate(input, max_out, mut out) }
     inflate_pieces(input, max_out, Cut {}, mut out)
 }
 

@@ -288,6 +288,38 @@ priv fn ycc8(l: [u8], cb: [u8], cr: [u8], x: u64) -> [simd<i32, 8>; 3] {
     ]
 }
 
+priv const NO_COLOR: u64 = 0x8080808080808080
+/// Sixteen samples, three times each.
+@inline(always)
+priv fn put_gray(v: simd<u8, 16>, mut dst: [u8], at: u64) {
+    v.swizzle(std.simd.u8x16.from_array([0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5])).store(mut dst, at)
+    v.swizzle(std.simd.u8x16.from_array([5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10])).store(mut dst, at + 16)
+    v.swizzle(std.simd.u8x16.from_array([10, 11, 11, 11, 12, 12, 12, 13, 13, 13, 14, 14, 14, 15, 15, 15])).store(mut dst, at + 32)
+}
+/// Sixteen pixels' red, green and blue: what [[ycc_px]] gives. Each constant is split in two bytes, so that every product fits in 16 bits;
+/// the part that is dropped from the low ones would be dropped in the end anyway.
+@inline(always)
+@overflow(wrap)
+priv fn ycc16(l: [u8], cb: [u8], cr: [u8], x: u64) -> (simd<u8, 16>, simd<u8, 16>, simd<u8, 16>) {
+    let k = std.simd.i16x16.splat(128)
+    let sh = std.simd.i16x16.splat(8)
+    let y = std.simd.i16x16.widen_u8(std.simd.u8x16.load(l, x))
+    let b = std.simd.i16x16.widen_u8(std.simd.u8x16.load(cb, x)) - k
+    let r = std.simd.i16x16.widen_u8(std.simd.u8x16.load(cr, x)) - k
+    (bytes16(y + r + ((r * std.simd.i16x16.splat(102) + ((r * std.simd.i16x16.splat(233)) >> sh) + k) >> sh)),
+        bytes16(y - r + ((r * std.simd.i16x16.splat(73) - b * std.simd.i16x16.splat(88) + ((r * std.simd.i16x16.splat(46) - b * std.simd.i16x16.splat(26)) >> sh) + k) >> sh)),
+        bytes16(y + b + b + ((((b * std.simd.i16x16.splat(162)) >> sh) - b * std.simd.i16x16.splat(59) + k) >> sh)))
+}
+/// Sixteen numbers as bytes, held to 0..255.
+@inline(always)
+priv fn bytes16(v: simd<i16, 16>) -> simd<u8, 16> {
+    let mem: [u8; 32] = [0; 32]
+    std.simd.i16x16.min(std.simd.i16x16.max(v, std.simd.i16x16.splat(0)), std.simd.i16x16.splat(255)).store(mut mem, 0)
+    let z: u8 = 255
+    std.simd.u8x16.load(mem, 0).swizzle(std.simd.u8x16.from_array([0, 2, 4, 6, 8, 10, 12, 14, z, z, z, z, z, z, z, z]))
+        | std.simd.u8x16.load(mem, 16).swizzle(std.simd.u8x16.from_array([z, z, z, z, z, z, z, z, 0, 2, 4, 6, 8, 10, 12, 14]))
+}
+
 /// Eight bytes at `at`; the slice must reach eight further.
 @inline(always)
 priv fn wide8(d: [u8], at: u64) -> simd<i32, 8> {
@@ -342,12 +374,16 @@ priv fn put3(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, mut dst: [u8], a
 @overflow(wrap)
 priv fn ycc_row(l: [u8], cb: [u8], cr: [u8], w: u64, mut dst: [u8]) {
     let x: u64 = 0
-    // `wide8` reads eight bytes past the ones it uses; every row is padded or MCU-rounded.
-    while x + 24 <= w {
-        let a = ycc8(l, cb, cr, x)
-        let b = ycc8(l, cb, cr, x + 8)
-        put_px16(a[0] | (a[1] << std.simd.i32x8.splat(8)) | (a[2] << std.simd.i32x8.splat(16)),
-            b[0] | (b[1] << std.simd.i32x8.splat(8)) | (b[2] << std.simd.i32x8.splat(16)), mut dst, x * 3)
+    while x + 16 <= w {
+        // Scans of gray paper say they have color, and it is 128 all over.
+        let (p, q) = (std.bytes.load_u64_le(cb, x), std.bytes.load_u64_le(cb, x + 8))
+        let (t, u) = (std.bytes.load_u64_le(cr, x), std.bytes.load_u64_le(cr, x + 8))
+        if ((p ^ NO_COLOR) | (q ^ NO_COLOR) | (t ^ NO_COLOR) | (u ^ NO_COLOR)) == 0 {
+            put_gray(std.simd.u8x16.load(l, x), mut dst, x * 3)
+        } else {
+            let (r, g, b) = ycc16(l, cb, cr, x)
+            put3(r, g, b, mut dst, x * 3)
+        }
         x += 16
     }
     while x < w {

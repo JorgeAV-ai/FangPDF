@@ -148,6 +148,31 @@ fn unpenned(t: Tape, s: [u8]) -> bool {
     true
 }
 
+/// Reads the beginning of the content, `some` and as much more as it takes to say how the rest probably is. False if it is not for
+/// this way of reading, or as soon as there is text small enough to need letters if the plan is not `lettered`.
+fn Scan.glimpse(mut m: Scan, data: [u8], list: Vec<(u64, u64)>, some: Vec<u8>, lettered: bool) -> bool {
+    m.lead()
+    m.guessing = true
+    m.feed(some)
+    // Mostly text for the ordinary interpreter so far? Then what comes next decides, as big things are often drawn first.
+    let seen = some.len()
+    let text0: u64 = 0
+    let read0: u64 = 0
+    while m.bad == 0 {
+        if m.small && !lettered { return false }
+        let text = m.left + m.out.len() + m.soft.len()
+        if (text - text0) * 2 <= m.read - read0 { break }
+        if seen < GLIMPSE || seen >= GLIMPSE_MOST { return false }
+        text0 = text
+        read0 = m.read
+        let more = first_bytes(data, list, seen * 4)
+        if more.len() <= seen { return false }
+        m.feed(more[seen..more.len()])
+        seen = more.len()
+    }
+    m.bad == 0
+}
+
 /// Draws the page's content in parallel. False if some of it did not let itself: then `c` has to be thrown away and the page
 /// drawn the ordinary way.
 fn Ctx.flood(mut c: Ctx, mut d: cos.Doc, p: cos.Page, s: State) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
@@ -156,41 +181,32 @@ fn Ctx.flood(mut c: Ctx, mut d: cos.Doc, p: cos.Page, s: State) -> bool needs { 
     if c.device != [0u32, 1, 2] { return false }
     let list = flood_ranges(mut d, p.obj)
     if list.is_empty() { return false }
-    let top = Known { ctm: s.ctm, fill_ok: true, line_ok: true, fill_space: 0, line_space: 0, round: s.cap is .Round, set: S_ALL }
-    let plan = Plan { w: c.size[0].to_f64(), h: c.size[1].to_f64(), top: top, lead: true, start: top, saved: [], names: [], fonts: [] }
-    let fl = d.get(p.resources, "Font")
-    for i in 0..std.num.min(d.dict_len(fl), 32) {
-        let (key, raw) = d.dict_at(fl, i)
-        plan.names.push(std.bytes.of_str(key))
-        let k = c.font_of(mut d, raw)
-        plan.fonts.push(if k == NONE { Letters {} } else { c.letters(k.to_u64()) })
-    }
     // The beginning says how things probably are all along.
     let some = first_bytes(d.data, list, GLIMPSE)
     // Figures that repeat at a constant step fold into a few runs, which the tape reads faster and draws exactly (march, peel).
     let t = Tape.at(0)
     t.fill(some, some.len(), 0)
     if t.ops.len() * 256 < some.len() || unpenned(t, some) { return false }
-    let guess = Scan.new(plan)
-    guess.lead()
-    guess.guessing = true
-    guess.feed(some)
-    // Mostly text for the ordinary interpreter so far? Then what comes next decides, as big things are often drawn first.
-    let seen = some.len()
-    let text0: u64 = 0
-    let read0: u64 = 0
-    while guess.bad == 0 {
-        let text = guess.left + guess.out.len() + guess.soft.len()
-        if (text - text0) * 2 <= guess.read - read0 { break }
-        if seen < GLIMPSE || seen >= GLIMPSE_MOST { return false }
-        text0 = text
-        read0 = guess.read
-        let more = first_bytes(d.data, list, seen * 4)
-        if more.len() <= seen { return false }
-        guess.feed(more[seen..more.len()])
-        seen = more.len()
+    let top = Known { ctm: s.ctm, fill_ok: true, line_ok: true, fill_space: 0, line_space: 0, round: s.cap is .Round, set: S_ALL }
+    let plan = Plan { w: c.size[0].to_f64(), h: c.size[1].to_f64(), top: top, lead: true, start: top, saved: [], names: [], fonts: [] }
+    let fl = d.get(p.resources, "Font")
+    let ids: Vec<u32> = []
+    for i in 0..std.num.min(d.dict_len(fl), 32) {
+        let (key, raw) = d.dict_at(fl, i)
+        plan.names.push(std.bytes.of_str(key))
+        ids.push(c.font_of(mut d, raw))
+        plan.fonts.push(Letters {})
     }
-    if guess.bad != 0 { return false }
+    // The outlines of every letter take long: only when some text is small enough to need them.
+    let guess = Scan.new(plan)
+    let seen = guess.glimpse(d.data, list, some, false)
+    let fine = guess.small
+    if fine || seen { for i in 0..ids.len() { if ids[i] != NONE { plan.fonts[i] = c.letters(ids[i].to_u64()) } } }
+    if fine {
+        guess = Scan.new(plan)
+        seen = guess.glimpse(d.data, list, some, true)
+    }
+    if !seen { return false }
     guess.close_film()
     guess.harden()
     // With no `Q` for long, the rest is not objects with a state of their own but one big drawing in the state of now.

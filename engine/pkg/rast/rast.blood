@@ -31,14 +31,22 @@ pub struct Scratch {
     /// Rows holding a pixel that needs solving; all zero between calls.
     priv rows: Vec<u8> = []
     priv heads: Vec<u32> = []
-    priv links: Vec<u32> = []
+    priv links: Vec<Link> = []
+    priv loose: Vec<Link> = []
+    priv sorted: Vec<Piece> = []
     priv cell: Cell = Cell {}
     priv ids: Vec<u32> = []
     priv dense: Dense = Dense {}
+    /// Memory of masks that are gone, for the next ones.
+    pub masks: Vec<Vec<u8>> = []
 }
+/// An empty mask on memory that is there already, if there is any.
+pub fn Scratch.mask(mut s: Scratch) -> Mask { Mask { box: geo.IRect {}, data: s.masks.try_pop().unwrap_or([]) } }
+/// Keeps the memory of a mask that is not needed.
+pub fn Scratch.drop_mask(mut s: Scratch, move m: Mask) { if s.masks.len() < 8 { s.masks.push(move m.data) } }
 pub fn Scratch.new() -> Scratch { Scratch { cells: [], edges: [] } }
 /// About how much memory it holds.
-pub fn Scratch.bytes(s: Scratch) -> u64 { (s.cells.len() + s.tags.len() + s.heads.cap() + s.links.cap() + s.ids.cap()) * 4 + (s.edges.cap() + s.bits.len()) * 8 + s.dense.bytes() }
+pub fn Scratch.bytes(s: Scratch) -> u64 { (s.cells.len() + s.tags.len() + s.heads.cap() + (s.links.cap() + s.loose.cap() + s.sorted.cap()) * 6 + s.ids.cap()) * 4 + (s.edges.cap() + s.bits.len()) * 8 + s.dense.bytes() }
 
 /// Flattened, device-space edges, so one path can be drawn by many bands without flattening again.
 /// `lines` holds x0, y0, x1, y1 per edge in the original direction; `box` bounds them.
@@ -85,7 +93,11 @@ pub fn Spans.new() -> Spans { Spans { box: geo.IRect {}, rows: [], runs: [], dat
 
 /// `m *= n` over `m.box`; outside `n.box` the result is 0.
 @overflow(wrap)
-pub fn Mask.intersect(mut m: Mask, n: Mask) {
+pub fn Mask.intersect(mut m: Mask, n: Mask) { m.intersect_but(n, geo.IRect {}) }
+/// [[Mask.intersect]] when `n` is known to be whole in the pixels of `core`: they stay as they are.
+@overflow(wrap)
+pub fn Mask.intersect_but(mut m: Mask, n: Mask, core: geo.IRect) {
+    if !core.is_empty() && core.x0 <= m.box.x0 && core.x1 >= m.box.x1 && core.y0 <= m.box.y0 && core.y1 >= m.box.y1 { return }
     let w = m.box.w().to_u64()
     let h = m.box.h().to_u64()
     let both = m.box.meet(n.box)
@@ -109,8 +121,26 @@ pub fn Mask.intersect(mut m: Mask, n: Mask) {
         std.slice.fill(mut dst[o..o + a], 0u8)
         std.slice.fill(mut dst[o + a + len..o + w], 0u8)
         let at = (ay - n.box.y0).to_u64() * nw + (both.x0 - n.box.x0).to_u64()
-        mul_bytes(mut dst[o + a..o + a + len], src[at..at + len])
+        if ay >= core.y0 && ay < core.y1 {
+            let k0 = std.num.clamp(core.x0, both.x0, both.x1)
+            let i = (k0 - both.x0).to_u64()
+            let j = (std.num.clamp(core.x1, k0, both.x1) - both.x0).to_u64()
+            mul_bytes(mut dst[o + a..o + a + i], src[at..at + i])
+            mul_bytes(mut dst[o + a + j..o + a + len], src[at + j..at + len])
+        } else { mul_bytes(mut dst[o + a..o + a + len], src[at..at + len]) }
     }
+}
+/// The pixels that a path covers whole, when it is a rectangle; none otherwise.
+pub fn Edges.core(e: Edges, box: geo.IRect) -> geo.IRect {
+    if !e.rect || e.lines.len() < 16 { return geo.IRect {} }
+    let (x0, y0, x1, y1) = (e.lines[0], e.lines[1], e.lines[0], e.lines[1])
+    for i in 1..4u64 {
+        x0 = std.f32.min(x0, e.lines[i * 4])
+        x1 = std.f32.max(x1, e.lines[i * 4])
+        y0 = std.f32.min(y0, e.lines[i * 4 + 1])
+        y1 = std.f32.max(y1, e.lines[i * 4 + 1])
+    }
+    box.meet(geo.IRect { x0: std.f32.ceil(x0).to_i32(), y0: std.f32.ceil(y0).to_i32(), x1: std.f32.floor(x1).to_i32(), y1: std.f32.floor(y1).to_i32() })
 }
 
 /// `d = round(d * s / 255)`, byte by byte.

@@ -61,8 +61,9 @@ fn row_join(mut dst: [f32], src: [f32], cov: [u8]) {
         if cov[i] == 0 { continue }
         let k = cov[i].to_f32() / 255.0f32
         let had = dst[i * 4 + 3]
-        let left = 1.0f32 - src[i * 4 + 3] * k
-        let keep = if had > left { std.f32.max(left, 0.0) / had } else { 1.0f32 }
+        // Rounding may take what is opaque a hair past 1.
+        let left = std.f32.max(1.0f32 - src[i * 4 + 3] * k, 0.0)
+        let keep = if had > left { left / had } else { 1.0f32 }
         let s = std.simd.f32x4.load_slice(src, i * 4) * std.simd.f32x4.splat(k)
         std.simd.f32x4.store_slice(s + std.simd.f32x4.load_slice(dst, i * 4) * std.simd.f32x4.splat(keep), mut dst, i * 4)
     }

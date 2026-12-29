@@ -114,6 +114,47 @@ pub fn icc_space(move alt: Box<Space>, profile: [u8]) -> Space {
     Space.Icc { n: n, alt: alt, model: icc_model(profile, n) }
 }
 
+/// What there is to know of the profile of a space from [[icc_space]], for [[icc_again]].
+pub fn Space.icc_notes(s: Space) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if s is .Icc { model, .. } {
+        match model {
+            .Device => out.push(1)
+            .Lab => out.push(2)
+            .Gray { curve } => { out.push(3); put_curve(mut out, curve) }
+            .Matrix(p) => {
+                out.push(4)
+                for v in p.m { let b = v.to_bits(); for k in 0..8u64 { out.push(((b >> (8 * k)) & 255).to_u8()) } }
+                put_curve(mut out, p.r)
+                put_curve(mut out, p.g)
+                put_curve(mut out, p.b)
+            }
+            _ => ()
+        }
+    }
+    out
+}
+priv fn put_curve(mut out: Vec<u8>, c: [f32]) { for v in c { let b = v.to_bits(); for k in 0..4u32 { out.push(((b >> (8 * k)) & 255).to_u8()) } } }
+priv fn get_curve(d: [u8], at: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity(CURVE + 1)
+    for i in 0..CURVE + 1 { let p = at + 4 * i; v.push(std.f32.from_bits(d[p].to_u32() | (d[p + 1].to_u32() << 8) | (d[p + 2].to_u32() << 16) | (d[p + 3].to_u32() << 24))) }
+    v
+}
+/// The same space as [[icc_space]] made, from its notes.
+pub fn icc_again(move alt: Box<Space>, notes: [u8]) -> Space {
+    let n = alt.view().comps()
+    let long = 4 * (CURVE + 1)
+    let model = IccModel.Device
+    if notes[0] == 2 { model = .Lab }
+    if notes[0] == 3 && notes.len() == 1 + long { model = .Gray { curve: get_curve(notes, 1) } }
+    if notes[0] == 4 && notes.len() == 73 + 3 * long {
+        let m: [f64; 9] = [0.0; 9]
+        for i in 0..9u64 { let b: u64 = 0; for k in 0..8u64 { b |= notes[1 + 8 * i + k].to_u64() << (8 * k) }; m[i] = std.f64.from_bits(b) }
+        model = .Matrix(IccMatrix { r: get_curve(notes, 73), g: get_curve(notes, 73 + long), b: get_curve(notes, 73 + 2 * long), m: m })
+    }
+    Space.Icc { n: n, alt: alt, model: model }
+}
+
 /// Largest difference (in levels of 255) that is still drawn as plain sRGB or gray.
 const ICC_NEAR: f64 = 5.0
 

@@ -975,6 +975,7 @@ test "shapes keep their lines and box wherever these are kept" {
         let x = (i % 90).to_i32()
         assert b.box_of(k) == geo.IRect { x0: x, y0: 1, x1: x + 4, y1: 8 }
         assert b.cast(k, mut out) == (i % 3 != 0)
+        assert b.is_pooled(k) == (i % 3 != 0) && (i % 3 == 0 || b.pooled(k) == out.lines.view_of())
         if i % 3 != 0 { assert out.box == b.box_of(k) && out.lines.len() == 12 } else { assert b.edges[b.own(k)].lines.len() == 12 }
     }
 }
@@ -1104,5 +1105,82 @@ test "clips keep their lines when there are thousands of pictures" {
         let a = shot("", "", "$many$last", "")
         let b = shot("", "", last, "")
         for y in 25..55u64 { for x in 15..60u64 { assert at(a, x, y) == at(b, x, y) } }
+    }
+}
+
+test "a photo with margins, a clip and things after it" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let more = "11 0 obj<</Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode/Length 7>>stream\n204080>\nendstream endobj\n"
+        let photo = "1 0 0 rg 0 0 100 100 re f q 1 0 97 100 re W n 98 0 0 100 1 0 cm /I Do Q"
+        for page in ["", "/Group<</S/Transparency/CS/DeviceRGB>>"] {
+            let v = shot(page, "/XObject<</I 11 0 R>>", photo, more)
+            for y in 0..100u64 {
+                assert at(v, 0, y) == [255, 0, 0] && at(v, 98, y) == [255, 0, 0] && at(v, 99, y) == [255, 0, 0]
+                for x in 1..98u64 { assert at(v, x, y) == [32, 64, 128] }
+            }
+            // Over the photo, and only beside it.
+            let w = shot(page, "/XObject<</I 11 0 R>>", "$photo 0 1 0 rg 0 40 1 20 re f 50 10 5 5 re f", more)
+            assert at(w, 0, 50) == [0, 255, 0] && at(w, 0, 10) == [255, 0, 0] && at(w, 52, 87) == [0, 255, 0] && at(w, 60, 87) == [32, 64, 128] && at(w, 52, 50) == [32, 64, 128]
+        }
+    }
+}
+
+test "samples of four bits and inverted ones are what /Decode says" {
+    let r = std.rand.seeded(31)
+    for w in [255u64, 256, 257, 300, 1001] {
+        let h: u64 = 3
+        let row = (w + 1) / 2
+        let src: Vec<u8> = []
+        for _ in 0..row * h - 7 { src.push(r.below(256).to_u8()) }
+        for (lo, hi) in [(0.0f64, 1.0f64), (1.0, 0.0), (0.2, 0.7)] {
+            let v: Vec<u8> = []
+            unpack(src, w, h, 1, 4, [lo, hi], false, mut v)
+            assert v.len() == w * h
+            for y in 0..h { for x in 0..w {
+                let at = y * row + x / 2
+                let q = if at >= src.len() { 0u64 } else if x % 2 == 0 { src[at].to_u64() >> 4 } else { src[at].to_u64() & 15 }
+                let is = std.f64.clamp((lo + (hi - lo) * q.to_f64() / 15.0) * 255.0 + 0.5, 0.0, 255.0).to_u8()
+                assert v[y * w + x] == (if at >= src.len() { 0 } else { is })
+            } }
+        }
+    }
+    for comps in [1u64, 3, 4] {
+        let src: Vec<u8> = []
+        for _ in 0..comps * 100 - 9 { src.push(r.below(256).to_u8()) }
+        let decode: Vec<f64> = []
+        for _ in 0..comps { decode.push(1.0); decode.push(0.0) }
+        let v: Vec<u8> = []
+        unpack(src, 50, 2, comps, 8, decode, false, mut v)
+        for i in 0..comps * 100 { assert v[i] == (if i < src.len() { 255 - src[i] } else { 0 }) }
+    }
+}
+
+test "states used again paint like as many states used once" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let says = [
+            "/LW 6", "/LW 2/LC 2", "/ca .5", "/ca 1/CA .3", "/BM/Multiply", "/BM/Normal/ca 1", "/LW/None/ca .8", "/D[[4 2]0]", "/D[[]0]", "/SMask/None", "/LJ 1/ML 3",
+            "/SMask<</S/Luminosity/G 10 0 R>>", "/BM[/Nope/Screen]", "/ca/None", "/LC 7", "/BM/Nope", "/CA 1/ca .6", "/LW 9/LJ 2", "/LW 1", "/LC 0/LW 4", "/ML 1",
+        ]
+        let r = std.rand.seeded(37)
+        let mask = form(10, "/Group<</S/Transparency/CS/DeviceGray>>", ".5 g 0 0 100 100 re f")
+        for _ in 0..12u64 {
+            let one = "/ExtGState<<"
+            for k in 0..says.len() { one.push("/S$k<<${says[k]}>>") }
+            one.push(">>")
+            let two = "/ExtGState<<"
+            let (a, b) = ("1 0 0 rg 0 0 1 RG ", "1 0 0 rg 0 0 1 RG ")
+            for i in 0..80u64 {
+                let k = if i % 3 == 0 { r.below(3) } else { r.below(says.len()) }
+                let (x, y) = (r.below(80), r.below(80))
+                let draw = " gs $x $y 15 12 re B $y $x m ${x + 20} $y l S "
+                let (open, close) = if i % 5 == 0 { ("q ", " Q ") } else { ("", "") }
+                a.push("$open/S$k$draw$close")
+                b.push("$open/T$i$draw$close")
+                two.push("/T$i<<${says[k]}>>")
+            }
+            two.push(">>")
+            let v = shot("", one, a, mask)
+            assert v.len() == 30000 && v == shot("", two, b, mask)
+        }
     }
 }

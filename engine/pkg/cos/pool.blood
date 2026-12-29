@@ -1,0 +1,72 @@
+/// Streams that several workers want, each for its own pages: only the first one decodes them.
+namespace cos
+
+/// Compressed bytes from which it is worth it.
+priv const POOL_LEAST: u64 = 8192
+/// Bytes kept at once for those who have not come yet. They may never come.
+priv const POOL_MOST: u64 = 12 << 20
+priv const POOL_SLOTS: u64 = 64
+
+/// `key` is where the stream starts, plus one; `left`, how many have not taken it.
+priv struct Loan { key: u64 = 0, bytes: Vec<u8> = [], complete: bool = false, left: u64 = 0 }
+pub struct Pool { priv slots: Vec<std.sync.Mutex<Loan>>, priv held: std.sync.Atomic<u64>, priv takers: u64 }
+/// For `takers` documents, all of the same file.
+pub fn Pool.new(takers: u64) -> Pool {
+    let slots = Vec.new_linear<std.sync.Mutex<Loan>>()
+    for _ in 0..POOL_SLOTS { slots.push_linear(std.sync.Mutex.new(Loan {})) }
+    Pool { slots: move slots, held: std.sync.Atomic.new(0u64), takers }
+}
+
+pub fn Pool.close(move p: Pool) {
+    let q = move p
+    q.slots.drain_with { move m => { let _ = std.sync.Mutex.into_inner(move m) } }
+}
+
+/// The stream itself, or nothing when its place is taken by another.
+priv fn Pool.take(pool: Pool, key: u64, packed: [u8], max_out: u64, pred: [i64; 4]) -> Option<Decoded> {
+    let room = POOL_MOST - std.num.min(POOL_MOST, pool.held.load(.Relaxed))
+    let (got, more, less) = pool.slots[(key ^ (key >> 7) ^ (key >> 15)) % POOL_SLOTS].with { mut loan => take_loan(mut loan, key, packed, max_out, pred, room, pool.takers) }
+    pool.held.fetch_add(more, .Relaxed)
+    pool.held.fetch_sub(less, .Relaxed)
+    got
+}
+/// Also the bytes that are kept from now on, and those that no longer are.
+priv fn take_loan(mut loan: Loan, key: u64, packed: [u8], max_out: u64, pred: [i64; 4], room: u64, takers: u64) -> (Option<Decoded>, u64, u64) {
+    if loan.key == key {
+        loan.left -= 1
+        if loan.left > 0 { return (.Some(Decoded { data: loan.bytes.clone(), codec: .None, complete: loan.complete }), 0, 0) }
+        loan.key = 0
+        let last = std.mem.take(mut loan.bytes)
+        let n = last.len()
+        return (.Some(Decoded { data: move last, codec: .None, complete: loan.complete }), 0, n)
+    }
+    if loan.key != 0 { return (.None, 0, 0) }
+    // Whoever wants the same waits meanwhile.
+    let out: Vec<u8> = []
+    let ok = codec.inflate(packed, max_out, mut out)
+    if !undo_predictor(mut out, pred) { ok = false }
+    let n = out.len()
+    if n == 0 || n > room { return (.Some(Decoded { data: move out, codec: .None, complete: ok }), 0, 0) }
+    loan.key = key
+    loan.bytes = out.clone()
+    loan.complete = ok
+    loan.left = takers - 1
+    (.Some(Decoded { data: move out, codec: .None, complete: ok }), n, 0)
+}
+
+/// The same as [[Doc.stream]], for what other pages are likely to want too, like a font.
+pub fn Doc.stream_shared(mut d: Doc, s: Obj, max_out: u64) -> Decoded needs { std.tasks.Tasks } {
+    let o = d.resolve(s)
+    if d.pool is .None { return d.stream(o, max_out) }
+    let .Stream(id) = o else { return nothing() }
+    let (from, len) = stream_range(mut d, id)
+    let r = d.ar.streams[id.to_u64()]
+    let fs = filters_of(mut d, r.dict, false)
+    let plain = cipher_for(mut d, r, fs) is .None && fs.len() == 1 && fs[0].kind is .Flate
+    if len < POOL_LEAST || !plain { return d.stream(o, max_out) }
+    let pred = predictor_of(mut d, fs[0].parms)
+    let found: Option<Decoded> = .None
+    if d.pool is .Some(pool) { found = pool.take(from + 1, d.data[from..from + len], max_out, pred) }
+    if found is .None { return d.stream(o, max_out) }
+    found ?? nothing()
+}

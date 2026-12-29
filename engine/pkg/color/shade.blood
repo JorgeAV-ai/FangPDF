@@ -134,18 +134,20 @@ pub fn Mesh.parameter_range(m: Mesh) -> (f64, f64) {
 /// Colors for every pixel center of `box`: `out` becomes 4 floats per pixel (r, g, b, a premultiplied, a = 0 where nothing is painted).
 /// `inv` maps device pixels to shading space and `fwd` is its inverse. Called at once by many workers on different bands.
 /// With a background, every pixel the geometry leaves out gets it. /BBox clips both, as everybody does.
-pub fn Shading.paint(s: Shading, inv: geo.Mat, fwd: geo.Mat, box: geo.IRect, mut out: Vec<f32>, ramps: [Option<Ramp>]) {
+pub fn Shading.paint(s: Shading, inv: geo.Mat, fwd: geo.Mat, box: geo.IRect, mut out: Vec<f32>, ramps: [Option<Ramp>]) { s.paint_under(inv, fwd, box, b"", mut out, ramps) }
+/// The same where `cover`, a byte for each pixel or nothing, is not 0: the others may be left out.
+pub fn Shading.paint_under(s: Shading, inv: geo.Mat, fwd: geo.Mat, box: geo.IRect, cover: [u8], mut out: Vec<f32>, ramps: [Option<Ramp>]) {
     if box.is_empty() { out.clear(); return }
     let w = box.w().to_u64()
     let h = box.h().to_u64()
     zeros(mut out, 4 * w * h)
-    if s.common is .Some(k) { s.paint_with(ramps[k.to_u64()], .None, inv, fwd, box, mut out) } else if s.ready is .Some(r) {
-        if r.fwd == fwd { s.paint_ready(r, inv, box, mut out) } else {
+    if s.common is .Some(k) { s.paint_with(ramps[k.to_u64()], .None, inv, fwd, box, cover, mut out) } else if s.ready is .Some(r) {
+        if r.fwd == fwd { s.paint_ready(r, inv, box, cover, mut out) } else {
             // Another matrix: only the colors are still good.
-            s.paint_with(r.ramp, .None, inv, fwd, box, mut out)
+            s.paint_with(r.ramp, .None, inv, fwd, box, cover, mut out)
         }
     } else {
-        s.paint_with(s.make_ramp(), .None, inv, fwd, box, mut out)
+        s.paint_with(s.make_ramp(), .None, inv, fwd, box, cover, mut out)
     }
     if s.background is .Some(c) {
         for i in 0..w * h {
@@ -157,19 +159,20 @@ pub fn Shading.paint(s: Shading, inv: geo.Mat, fwd: geo.Mat, box: geo.IRect, mut
             }
         }
     }
-    if s.bbox is .Some(r) { clip(r, inv, box, mut out) }
+    // Axial and radial ones look at it before painting.
+    if s.bbox is .Some(r) { if s.background is .Some(_) || !(s.geometry is .Axial { .. } | .Radial { .. }) { clip(r, inv, box, mut out) } }
 }
-priv fn Shading.paint_ready(s: Shading, r: Ready, inv: geo.Mat, box: geo.IRect, mut out: [f32]) {
+priv fn Shading.paint_ready(s: Shading, r: Ready, inv: geo.Mat, box: geo.IRect, cover: [u8], mut out: [f32]) {
     if s.geometry is .Plane { .. } && !r.image.is_empty() && r.box.meet(box) == box { return r.copy_image(box, mut out) }
-    s.paint_with(r.ramp, r.bins, inv, r.fwd, box, mut out)
+    s.paint_with(r.ramp, r.bins, inv, r.fwd, box, cover, mut out)
 }
-priv fn Shading.paint_with(s: Shading, ramp: Option<Ramp>, bins: Option<Binned>, inv: geo.Mat, fwd: geo.Mat, box: geo.IRect, mut out: [f32]) {
+priv fn Shading.paint_with(s: Shading, ramp: Option<Ramp>, bins: Option<Binned>, inv: geo.Mat, fwd: geo.Mat, box: geo.IRect, cover: [u8], mut out: [f32]) {
     match s.geometry {
         .Plane { .. } => provide { Jit.Off } { s.plane(inv, box, mut out) }
-        .Axial { p, t0, t1, extend0, extend1 } => s.axial(inv, box, p, t0, t1, extend0, extend1, ramp, mut out)
-        .Radial { p, t0, t1, extend0, extend1 } => s.radial(inv, box, p, t0, t1, extend0, extend1, ramp, mut out)
-        .Mesh(m) => if bins is .Some(b) { paint_mesh(m, b, s.func, s.space, ramp, box, mut out) } else {
-            paint_mesh(m, Binned.new(m, s.space, s.func, fwd), s.func, s.space, ramp, box, mut out)
+        .Axial { p, t0, t1, extend0, extend1 } => s.axial(inv, box, p, t0, t1, extend0, extend1, ramp, cover, mut out)
+        .Radial { p, t0, t1, extend0, extend1 } => s.radial(inv, box, p, t0, t1, extend0, extend1, ramp, cover, mut out)
+        .Mesh(m) => if bins is .Some(b) { paint_mesh(m, b, s.func, s.space, ramp, box, cover, mut out) } else {
+            paint_mesh(m, Binned.new(m, s.space, s.func, fwd), s.func, s.space, ramp, box, cover, mut out)
         }
     }
 }
@@ -284,10 +287,31 @@ priv fn Shading.plane_image(s: Shading, inv: geo.Mat, box: geo.IRect) -> Vec<f32
     out[i + 2] = c[2]
     out[i + 3] = 1.0
 }
+/// The first and last columns of row `y` that `cover` and /BBox let see: outside of them nothing has to be painted.
+priv fn Shading.seen(s: Shading, inv: geo.Mat, box: geo.IRect, y: i32, cover: [u8]) -> (i32, i32) {
+    let lo: i32 = 0
+    let hi = box.w()
+    if !cover.is_empty() {
+        let w = hi.to_u64()
+        let r = (y - box.y0).to_u64() * w
+        let row = cover[r..r + w]
+        while lo < hi && row[lo.to_u64()] == 0 { lo += 1 }
+        while hi > lo && row[(hi - 1).to_u64()] == 0 { hi -= 1 }
+    }
+    if s.bbox is .Some(r) {
+        while lo < hi && !holds(r, inv, box.x0 + lo, y) { lo += 1 }
+        while hi > lo && !holds(r, inv, box.x0 + hi - 1, y) { hi -= 1 }
+    }
+    (lo, hi)
+}
+@inline priv fn holds(r: geo.Rect, inv: geo.Mat, x: i32, y: i32) -> bool {
+    let (u, v) = inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+    u >= r.x0 && u <= r.x1 && v >= r.y0 && v <= r.y1
+}
 priv fn Shading.ramp_color(s: Shading, ramp: Option<Ramp>, t: f64) -> [f32; 3] {
     match ramp { .Some(r) => r.color(s.func, s.space, t), .None => s.space.rgb([t]) }
 }
-priv fn Shading.axial(s: Shading, inv: geo.Mat, box: geo.IRect, p: [f64; 4], t0: f64, t1: f64, extend0: bool, extend1: bool, ramp: Option<Ramp>, mut out: [f32]) {
+priv fn Shading.axial(s: Shading, inv: geo.Mat, box: geo.IRect, p: [f64; 4], t0: f64, t1: f64, extend0: bool, extend1: bool, ramp: Option<Ramp>, cover: [u8], mut out: [f32]) {
     let dx = p[2] - p[0]
     let dy = p[3] - p[1]
     let len = dx * dx + dy * dy
@@ -297,7 +321,9 @@ priv fn Shading.axial(s: Shading, inv: geo.Mat, box: geo.IRect, p: [f64; 4], t0:
     for y in box.y0..box.y1 {
         let (u, v) = inv.apply(box.x0.to_f64() + 0.5, y.to_f64() + 0.5)
         let first = ((u - p[0]) * dx + (v - p[1]) * dy) / len
-        for x in 0..box.w() {
+        let (lo, hi) = s.seen(inv, box, y, cover)
+        i = 4 * ((y - box.y0).to_u64() * box.w().to_u64() + lo.to_u64())
+        for x in lo..hi {
             let q = first + kx * x.to_f64()
             let r = if q < 0.0 { if !extend0 { i += 4; continue }; 0.0 } else if q > 1.0 { if !extend1 { i += 4; continue }; 1.0 } else { q }
             if r == r { store(mut out, i, s.ramp_color(ramp, t0 + (t1 - t0) * r)) }
@@ -333,7 +359,7 @@ priv fn circle_at(x: f64, y: f64, dx: f64, dy: f64, r0: f64, dr: f64, a: f64, ex
 }
 @inline priv fn circle_ok(s: f64, r0: f64, dr: f64, extend0: bool, extend1: bool) -> bool { (s >= 0.0 || extend0) && (s <= 1.0 || extend1) && r0 + s * dr >= 0.0 }
 
-priv fn Shading.radial(s: Shading, inv: geo.Mat, box: geo.IRect, p: [f64; 6], t0: f64, t1: f64, extend0: bool, extend1: bool, ramp: Option<Ramp>, mut out: [f32]) {
+priv fn Shading.radial(s: Shading, inv: geo.Mat, box: geo.IRect, p: [f64; 6], t0: f64, t1: f64, extend0: bool, extend1: bool, ramp: Option<Ramp>, cover: [u8], mut out: [f32]) {
     let r0 = p[2]
     let dx = p[3] - p[0]
     let dy = p[4] - p[1]
@@ -346,7 +372,9 @@ priv fn Shading.radial(s: Shading, inv: geo.Mat, box: geo.IRect, p: [f64; 6], t0
     if std.f64.abs(a) <= 2.0e-6 * (dx * dx + dy * dy + dr * dr) { a = 0.0 }
     let i: u64 = 0
     for y in box.y0..box.y1 {
-        for x in box.x0..box.x1 {
+        let (lo, hi) = s.seen(inv, box, y, cover)
+        i = 4 * ((y - box.y0).to_u64() * box.w().to_u64() + lo.to_u64())
+        for x in box.x0 + lo..box.x0 + hi {
             let (u, v) = inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
             if circle_at(u - p[0], v - p[1], dx, dy, r0, dr, a, extend0, extend1) is .Some(q) { store(mut out, i, s.ramp_color(ramp, t0 + (t1 - t0) * unit(q))) }
             i += 4

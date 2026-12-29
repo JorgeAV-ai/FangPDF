@@ -17,12 +17,15 @@ struct Job { dpi: f64, jpeg: bool, prefix: str }
 /// Threads that draw one page. More of them end it hardly any sooner, because it always has parts that wait for others, and they
 /// cost a third more cycles: they take turns for the memory they ask for, and some end up in the slow cores.
 const MAX_THREADS: u64 = 4
-/// The tasks there are, with fewer threads.
-layer Few(most: u64): std.tasks.Tasks needs { std.tasks.Tasks } {
-    fn width() -> u64 { std.num.min(std.tasks.Tasks.width(), most) }
-    fn carrier_limit() -> u64 { std.num.min(std.tasks.Tasks.carrier_limit(), most) }
+/// Threads for all the pages that are being drawn at once: with more, some end up in the slow cores and all fight for memory.
+const ALL_THREADS: u64 = 8
+/// The tasks there are, with fewer threads: a share for each of the `busy` pages, which grows as the others end.
+layer Few(move busy: std.sync.Shared<std.sync.Atomic<u64>>): std.tasks.Tasks needs { std.tasks.Tasks } {
+    fn width() -> u64 { std.num.min(std.tasks.Tasks.width(), share_of(busy)) }
+    fn carrier_limit() -> u64 { std.num.min(std.tasks.Tasks.carrier_limit(), share_of(busy)) }
     ..
 }
+fn share_of(busy: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 { std.num.clamp(ALL_THREADS / std.num.max(1, busy.with { q => q.load(.Relaxed) }), 1, MAX_THREADS) }
 
 /// On a Mac, where long functions run as native code or on the GPU; elsewhere, `portable.main`.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
@@ -60,14 +63,22 @@ pub fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tas
             let job = Job { dpi, jpeg: args[3] == "jpeg", prefix: args[4].clone() }
             let next = std.sync.Atomic.new(0u64)
             let failed = std.sync.Mutex.new(Vec<u32>.new())
+            let door = std.sync.Mutex.new(0u64)
             let workers = std.num.min(pages.len(), std.num.min(std.tasks.Tasks.width(), MAX_WORKERS))
+            let busy = std.sync.Shared.new(std.sync.Atomic.new(workers))
+            let pool = cos.Pool.new(workers)
             let ids: Vec<u64> = []
             for k in 0..workers { ids.push(k) }
             std.tasks.par_for(ids, |_| {
-                // It opened before, so it opens now.
-                if (try cos.Doc.open_with(data, password)) is .Ok(d) { work(mut d, job, order, next, failed) }
+                // What is known of the document is copied: finding it all again takes longer.
+                let d = doc.twin(if workers > 1 { .Some(pool) } else { .None })
+                work(mut d, job, order, next, failed, door, busy)
+                busy.with { q => { let _ = q.fetch_sub(1, .Relaxed) } }
             })
+            std.sync.Shared.release(move busy)
+            pool.close()
             let missing = std.sync.Mutex.into_inner(move failed)
+            let _ = std.sync.Mutex.into_inner(move door)
             if next.load(.Relaxed) < pages.len() { return refuse("damaged")? }
             for n in missing { std.sys.Stdio.write_out("failed $n\n")? }
         },
@@ -112,7 +123,7 @@ fn size_of(mut d: cos.Doc, o: cos.Obj, key: str) -> u64 needs { std.tasks.Tasks 
 }
 
 /// Draws the next page nobody has taken until there are none.
-fn work(mut d: cos.Doc, job: Job, pages: [u32], next: std.sync.Atomic<u64>, failed: std.sync.Mutex<Vec<u32>>) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+fn work(mut d: cos.Doc, job: Job, pages: [u32], next: std.sync.Atomic<u64>, failed: std.sync.Mutex<Vec<u32>>, door: std.sync.Mutex<u64>, busy: std.sync.Shared<std.sync.Atomic<u64>>) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let keep = engine.Keep.new()
     loop {
         let i = next.fetch_add(1, .Relaxed)
@@ -120,12 +131,13 @@ fn work(mut d: cos.Doc, job: Job, pages: [u32], next: std.sync.Atomic<u64>, fail
         let n = pages[i]
         // While others wait for a worker, splitting the page only makes them trip over each other.
         let alone = pages.len() - i > MAX_WORKERS
-        let good = if alone { provide { std.tasks.Tasks.Deterministic } { page(mut d, mut keep, job, n) } } else { provide { Few(MAX_THREADS) } { page(mut d, mut keep, job, n) } }
+        let good = if alone { provide { std.tasks.Tasks.Deterministic } { page(mut d, mut keep, job, n, door) } } else { provide { Few(std.sync.Shared.share(busy)) } { page(mut d, mut keep, job, n, door) } }
         if !good { failed.with { mut v => v.push(n) } }
     }
 }
 
-fn page(mut d: cos.Doc, mut keep: engine.Keep, job: Job, n: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+/// Pages are written one at a time, through `door`: the system takes three times as long over several files at once.
+fn page(mut d: cos.Doc, mut keep: engine.Keep, job: Job, n: u32, door: std.sync.Mutex<u64>) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let r = try d.page(n)
     let .Ok(p) = move r else { return false }
     let points = std.f64.max(p.crop[2] - p.crop[0], p.crop[3] - p.crop[1]) * job.dpi / 72.0
@@ -139,10 +151,14 @@ fn page(mut d: cos.Doc, mut keep: engine.Keep, job: Job, n: u32) -> bool needs {
     if job.jpeg {
         let bytes = try jpeg(b)
         let .Ok(out) = move bytes else { return false }
-        (try std.sys.Fs.write_atomic("${job.prefix}-$number.jpg", out)) is .Ok(_)
+        put(door, "${job.prefix}-$number.jpg", out)
     } else {
-        (try std.sys.Fs.write_atomic("${job.prefix}-$number.png", png.file(b.w, b.h, b.strips))) is .Ok(_)
+        put(door, "${job.prefix}-$number.png", png.file(b.w, b.h, b.strips))
     }
+}
+
+fn put(door: std.sync.Mutex<u64>, name: str, data: [u8]) -> bool needs { std.sys.Fs } {
+    door.with { mut n => { n += 1; (try std.sys.Fs.write_atomic(name, data)) is .Ok(_) } }
 }
 
 fn jpeg(b: engine.Bitmap) -> Vec<u8> fails { image.Error } {

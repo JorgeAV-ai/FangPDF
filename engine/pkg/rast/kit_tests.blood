@@ -1,0 +1,93 @@
+namespace rast
+
+/// Wanders in and out of a small frame, most of it far from it.
+priv fn walk(seed: u64, n: u64) -> geo.Path {
+    let p = geo.Path.new()
+    let r = seed
+    for i in 0..n {
+        r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let x = ((r >> 33) % 900).to_f64() * 0.1 - 30.0
+        let y = ((r >> 45) % 700).to_f64() * 0.1 - 20.0
+        if i % 13 == 0 { p.move_to(x, y) } else if i % 5 == 0 { p.cubic_to(x, y, y, x, x * 0.5, y * 0.7) } else { p.line_to(x, y) }
+    }
+    p
+}
+priv fn far(a: Mask, b: Mask) -> u32 {
+    assert a.box == b.box && a.data.len() == b.data.len()
+    let most: u32 = 0
+    for i in 0..a.data.len() { most = std.num.max(most, std.num.max(a.data[i], b.data[i]).to_u32() - std.num.min(a.data[i], b.data[i]).to_u32()) }
+    most
+}
+
+test "what is flattened with lists used before is the same as with new ones" {
+    let kit = Kit.new()
+    let view = geo.IRect { x1: 40, y1: 30 }
+    for n in 1..40u64 {
+        let p = walk(n, n * 3)
+        let a = flatten_in(p, geo.Mat.identity(), 0.05, view)
+        let b = flatten_by(mut kit, p, geo.Mat.identity(), 0.05, view)
+        assert a.lines == b.lines && a.box == b.box && a.safe == b.safe && a.rect == b.rect
+        let pen = Stroke { width: 1.0 + (n % 4).to_f64(), join: if n % 2 == 0 { .Round } else { .Miter } }
+        let c = stroke_ink(p, pen, geo.Mat.identity(), 0.05, 1.0, view)
+        let d = stroke_ink_by(mut kit, p, pen, geo.Mat.identity(), 0.05, 1.0, view)
+        assert c.edges.lines == d.edges.lines && c.edges.box == d.edges.box && c.alpha == d.alpha
+    }
+}
+
+test "what runs outside the frame counts the same as in a bigger one" {
+    let s = Scratch.new()
+    let view = geo.IRect { x1: 40, y1: 30 }
+    let big = geo.IRect { x0: -200, y0: -200, x1: 300, y1: 300 }
+    for n in 1..60u64 { for rule in [Rule.NonZero, Rule.EvenOdd] {
+        let p = walk(n * 77, 40)
+        let (a, b) = (Mask.new(), Mask.new())
+        fill(flatten_in(p, geo.Mat.identity(), 0.01, view), rule, view, true, mut s, mut a)
+        fill(flatten_in(p, geo.Mat.identity(), 0.01, big), rule, view, true, mut s, mut b)
+        // Where many edges meet, coverage is taken along lines, and curves cut elsewhere fall a little apart.
+        assert far(a, b) <= 5
+    } }
+}
+
+test "a clip that is whole inside is only looked at along its border" {
+    let s = Scratch.new()
+    let view = geo.IRect { x1: 40, y1: 30 }
+    for q in [(3.3f64, 4.6f64, 20.5f64, 11.2f64), (0.0, 0.0, 40.0, 30.0), (-5.0, 7.5, 60.0, 3.0), (10.2, 10.2, 0.5, 0.5), (12.0, 3.0, 8.0, 9.0)] {
+        let r = geo.Path.new()
+        r.rect(q.0, q.1, q.2, q.3)
+        let e = flatten_in(r, geo.Mat.identity(), 0.05, view)
+        let clip = Mask.new()
+        fill(e, .NonZero, view, true, mut s, mut clip)
+        for box in [view, geo.IRect { x0: 8, y0: 6, x1: 17, y1: 12 }, geo.IRect { x0: 1, y0: 2, x1: 9, y1: 29 }] {
+            let (a, b) = (Mask.new(), Mask.new())
+            fill(flatten_in(walk(5, 60), geo.Mat.identity(), 0.05, view), .NonZero, box, true, mut s, mut a)
+            fill(flatten_in(walk(5, 60), geo.Mat.identity(), 0.05, view), .NonZero, box, true, mut s, mut b)
+            a.intersect(clip)
+            b.intersect_but(clip, e.core(clip.box))
+            assert a.data == b.data
+        }
+    }
+}
+
+test "a letter inside one pixel covers what filling it says" {
+    let s = Scratch.new()
+    let p = geo.Path.new()
+    p.move_to(0.1, 0.1); p.line_to(0.6, 0.15); p.line_to(0.5, 0.7); p.line_to(0.15, 0.55); p.close()
+    let .Some(q) = Mold.of(p, geo.Mat.identity(), 0.01) else { assert false; return }
+    let seen: u64 = 0
+    for i in 0..40u64 {
+        let (dx, dy) = (5.0f32 + (i % 8).to_f32() * 0.1f32, 3.0f32 + (i / 8).to_f32() * 0.1f32)
+        let home = q.box_at(dx, dy)
+        assert q.speck(geo.IRect { x0: home.x0, y0: home.y1, x1: home.x1, y1: home.y1 + 1 }, dx, dy, .NonZero) is .None
+        if q.speck(home, dx, dy, .NonZero) is .Some(v) {
+            seen += 1
+            let e = Edges.new()
+            let box = home
+            q.fill_in(box, dx, dy, mut e)
+            let m = Mask.new()
+            fill(e, .NonZero, box, true, mut s, mut m)
+            assert m.data.len() == 1
+            assert std.num.max(m.data[0], v) - std.num.min(m.data[0], v) <= 1
+        }
+    }
+    assert seen > 5
+}

@@ -291,7 +291,7 @@ priv struct Heap { from: u64, next: u64, data: Vec<u8>, whole: bool }
 impl Rows for Heap {
     fn fresh(proto: Self) -> Self { Heap { from: 0, next: 0, data: [], whole: true } }
     fn rows(mut s: Self, y: u64, line: u64, data: [u8]) { s.from = y; s.next = y + data.len() / line; s.data.push_bytes(data) }
-    fn join(mut s: Self, move next: Self) { s.whole = s.whole && next.whole && next.from == s.next; s.next = next.next; s.data.push_bytes(next.data) }
+    fn join(mut s: Self, move next: Self) { s.whole = s.whole && next.whole && (s.data.is_empty() || next.from == s.next); s.next = next.next; s.data.push_bytes(next.data) }
 }
 
 test "rows handed out as they come are those of the whole image" {
@@ -318,5 +318,86 @@ test "rows handed out as they come are those of the whole image" {
             }
         }
         assert flowed >= 60
+    }
+}
+
+test "with only some rows asked for, those are the same" {
+    let files: Vec<Vec<u8>> = []
+    for luma in [0x11u8, 0x21, 0x12, 0x22] { files.push(noise(700, 900, 3, luma, false, 0)) }
+    // With restart markers too.
+    files.push(noise(700, 900, 3, 0x22, false, 50))
+    files.push(noise(700, 900, 1, 0x11, false, 7))
+    let cut = files[3].clone()
+    cut.truncate(cut.len() / 2)
+    files.push(move cut)
+    provide { std.tasks.PoolTasks } {
+        for data in files {
+            for denom in [1u64, 2, 4, 8] {
+                let im = decode_scaled(data, -1, 100000000, denom)?
+                let line = im.w * im.comps
+                for part in [(0u64, 1u64), (0, im.h / 3), (im.h / 3, im.h / 2), (im.h / 2, im.h / 2 + 1), (im.h - 1, im.h), (5, im.h + 9)] {
+                    let .Some(f) = Flow.open(data, 100000000, denom) else { assert false; continue }
+                    f.only(part.0, part.1)
+                    let got = f.run(-1, Heap { from: 0, next: 0, data: [], whole: true })
+                    let to = std.num.min(part.1, im.h)
+                    assert got.whole && got.next >= to
+                    let first = got.next - got.data.len() / line
+                    assert first <= part.0
+                    assert got.data.view_of()[(part.0 - first) * line..(to - first) * line] == im.data.view_of()[part.0 * line..to * line]
+                }
+            }
+        }
+    }
+}
+
+test "blocks read two coefficients at a time are the same blocks" {
+    let r: u64 = 0x9e3779b97f4a7c15
+    for (counts, from) in [(AC_LUMA_COUNTS, AC_LUMA), (AC_CHROMA_COUNTS, AC_CHROMA)] {
+        let (n, symbols) = std_table(counts, from)
+        let ac = Huffman.empty()
+        ac.set(n, symbols, true)
+        let (dn, ds) = std_table(DC_LUMA_COUNTS, DC_SYMBOLS)
+        let dc = Huffman.empty()
+        dc.set(dn, ds, false)
+        let twins = ac.twins()
+        assert twins.len() == 2048
+        for _ in 0..20_000u64 {
+            // Any bits at all, wrong ones and blocks that overflow too.
+            let d: Vec<u8> = []
+            for _ in 0..40u64 { r ^= r << 13; r ^= r >> 7; r ^= r << 17; d.push((r >> 32 & 255).to_u8()) }
+            let a = Vec.filled<i16>(64, 0)
+            let b = Vec.filled<i16>(64, 0)
+            let start = Bits.at_bit(d, r % 8)
+            let none: Vec<u64> = []
+            let (p, v, k) = decode_block(d, dc, ac, none, start, 0, mut a.items.slice_mut(0, 64))
+            let (q, w, j) = decode_block(d, dc, ac, twins, start, 0, mut b.items.slice_mut(0, 64))
+            assert p.pos() == q.pos() && v == w && a == b
+            // Runs of zeros at the end may count, but nothing is ever left out.
+            assert j >= k
+        }
+    }
+}
+
+test "sixteen pixels at a time have the colors of one by one" {
+    let r = std.rand.seeded(17)
+    let (l, cb, cr): (Vec<u8>, Vec<u8>, Vec<u8>) = ([], [], [])
+    // Every blue with every red, then stretches with no color, and some with it in one pixel of sixteen.
+    for i in 0..65536u64 { l.push(r.below(256).to_u8()); cb.push((i & 255).to_u8()); cr.push((i >> 8).to_u8()) }
+    for i in 0..4096u64 {
+        l.push((i & 255).to_u8())
+        let odd = i % 64 >= 48 && i % 16 == (i / 64) % 16
+        cb.push(if odd { r.below(256).to_u8() } else { 128 })
+        cr.push(if odd { r.below(256).to_u8() } else { 128 })
+    }
+    for w in [l.len(), l.len() - 5, 15, 16, 17] {
+        let from = l.len() - w
+        let out: Vec<u8> = Vec.filled(w * 3, 0)
+        ycc_row(l.view_of()[from..], cb.view_of()[from..], cr.view_of()[from..], w, mut out)
+        let same = true
+        for x in 0..w {
+            let (a, b, c) = ycc_px(l[from + x], cb[from + x], cr[from + x])
+            if out[x * 3] != a || out[x * 3 + 1] != b || out[x * 3 + 2] != c { same = false }
+        }
+        assert same
     }
 }

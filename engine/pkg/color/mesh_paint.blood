@@ -238,6 +238,21 @@ priv fn Free.new(box: geo.IRect) -> Free {
     if w % 64 != 0 { for y in 0..box.h().to_u64() { f.bits[(y + 1) * words - 1] = (1u64 << (w % 64)) - 1 } }
     f
 }
+/// Leaves out the pixels that will not be seen.
+@overflow(wrap) priv fn Free.only(mut f: Free, cover: [u8]) {
+    let w = f.box.w().to_u64()
+    f.left = 0
+    for y in 0..f.box.h().to_u64() {
+        let row = cover[y * w..y * w + w]
+        for i in 0..f.words {
+            let bits: u64 = 0
+            let part = row[i * 64..std.num.min(w, i * 64 + 64)]
+            for k in 0..part.len() { bits |= (if part[k] != 0 { 1u64 } else { 0 }) << k }
+            f.bits[y * f.words + i] = bits
+            f.left += bits.popcount()
+        }
+    }
+}
 /// Bits lo..hi of word `i`, for columns lo..hi of the band.
 @inline @overflow(wrap) priv fn span_mask(i: u64, lo: u64, hi: u64) -> u64 {
     let m = std.u64.MAX
@@ -258,12 +273,13 @@ priv fn Free.any(f: Free, r: geo.IRect) -> bool {
 }
 
 /// Paints the triangles that touch `box` over `out` (4 floats per pixel).
-priv fn paint_mesh(m: Mesh, b: Binned, func: Func, space: Space, ramp: Option<Ramp>, box: geo.IRect, mut out: [f32]) {
+priv fn paint_mesh(m: Mesh, b: Binned, func: Func, space: Space, ramp: Option<Ramp>, box: geo.IRect, cover: [u8], mut out: [f32]) {
     let x: Vec<i32> = []
     let y: Vec<i32> = []
     let per = groups_per_strip(m)
     let live: Vec<u64> = []
     let free = Free.new(box)
+    if !cover.is_empty() { free.only(cover) }
     let s = b.strips.len()
     while s > 0 && free.left > 0 {
         s -= 1
@@ -305,6 +321,8 @@ priv fn paint_mesh(m: Mesh, b: Binned, func: Func, space: Space, ramp: Option<Ra
             }
         }
     }
+    // Until here they had the value of the parameter.
+    if ramp is .Some(t) { t.color_all(func, space, mut out) }
 }
 const NO_VERTEX: u64 = 0xffff_ffff_ffff_ffff
 
@@ -435,7 +453,6 @@ const NO_VERTEX: u64 = 0xffff_ffff_ffff_ffff
         let kb = vertex_color(m, b, v[which + 1])
         let kc = vertex_color(m, b, v[which + 2])
         let c: [f32; 3] = [p * ka[0] + q * kb[0] + s * kc[0], p * ka[1] + q * kb[1] + s * kc[1], p * ka[2] + q * kb[2] + s * kc[2]]
-        if ramp is .Some(t) { c = t.color(func, space, c[0].to_f64()) }
         let at = (line * box.w().to_u64() + first + k) * 4
         out[at] = c[0]
         out[at + 1] = c[1]

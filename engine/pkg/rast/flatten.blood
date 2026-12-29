@@ -12,7 +12,19 @@ pub fn flatten(p: geo.Path, m: geo.Mat, tol: f64) -> Edges {
 /// in f64 before going to f32. Inside `view` the result is the same.
 pub fn flatten_in(p: geo.Path, m: geo.Mat, tol: f64, view: geo.IRect) -> Edges {
     let s = Sink.new(view)
-    if view.is_empty() { return s.finish() }
+    let stack: Vec<f64> = []
+    if !view.is_empty() { s.pour(p, m, tol, mut stack) }
+    s.finish()
+}
+/// [[flatten_in]] with the lists of others.
+pub fn flatten_by(mut kit: Kit, p: geo.Path, m: geo.Mat, tol: f64, view: geo.IRect) -> Edges {
+    let s = kit.sink(view)
+    let stack = std.mem.take(mut kit.stack)
+    if !view.is_empty() { s.pour(p, m, tol, mut stack) }
+    kit.stack = kept(move stack)
+    kit.finish(move s)
+}
+priv fn Sink.pour(mut s: Sink, p: geo.Path, m: geo.Mat, tol: f64, mut stack: Vec<f64>) {
     let t = sane_tol(tol)
     let pts: [f64] = p.pts
     let np = pts.len
@@ -20,7 +32,6 @@ pub fn flatten_in(p: geo.Path, m: geo.Mat, tol: f64, view: geo.IRect) -> Edges {
     let (sx, sy): (f64, f64) = (0.0, 0.0)
     let (cx, cy): (f64, f64) = (0.0, 0.0)
     let open = false
-    let stack: Vec<f64> = []
     let seen = [s.x0, s.y0, s.x1, s.y1]
     for op in p.ops {
         if op == geo.LINE && open {
@@ -74,7 +85,6 @@ pub fn flatten_in(p: geo.Path, m: geo.Mat, tol: f64, view: geo.IRect) -> Edges {
         }
     }
     s.end()
-    s.finish()
 }
 
 @inline fn sane_tol(tol: f64) -> f64 { if tol > 1.0e-4 && tol < 1.0e3 { tol } else { 0.02 } }

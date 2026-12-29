@@ -10,12 +10,8 @@ pub fn fill(e: Edges, rule: Rule, clip: geo.IRect, anti_alias: bool, mut s: Scra
     let box = usable(e, clip)
     out.box = box
     let n = box.w().to_u64() * box.h().to_u64()
-    if out.data.len() < n {
-        out.data = Vec.filled(n, 0u8)
-    } else {
-        out.data.truncate(n)
-        std.slice.fill(mut out.data.slice_mut(0, n), 0u8)
-    }
+    out.data.clear()
+    out.data.resize_u8(n, 0)
     if n == 0 { return }
     let rows: Vec<u32> = []
     let runs: Vec<Run> = []
@@ -212,6 +208,7 @@ priv fn solve_shared(lines: [f32], bins: [Bin], sh: Sheet, rule: Rule, mut s: Sc
     let flags: [u8] = s.rows
     s.heads.clear()
     s.links.clear()
+    s.loose.clear()
     for r in 0..sh.h {
         if flags[r] == 0 { continue }
         let o = r * sh.stride
@@ -233,7 +230,8 @@ priv fn solve_shared(lines: [f32], bins: [Bin], sh: Sheet, rule: Rule, mut s: Sc
                 sum += acc[o + i]
                 acc[o + i] = sum
                 if tags[r * sh.w + i] == MANY {
-                    tags[r * sh.w + i] = SOLVE | s.heads.len().to_u32()
+                    tags[r * sh.w + i] = SOLVE | (s.heads.len() >> 1).to_u32()
+                    s.heads.push(0)
                     s.heads.push(0)
                 }
             }
@@ -243,15 +241,27 @@ priv fn solve_shared(lines: [f32], bins: [Bin], sh: Sheet, rule: Rule, mut s: Sc
         acc[o + sh.w + 1] = 0.0
     }
     let y1 = sh.y0 + sh.h.to_i32()
-    if bins.len == 0 { link_edges(lines, 0, lines.len / 4, sh, tags, flags, mut s.heads, mut s.links) }
+    if bins.len == 0 { link_edges(lines, 0, lines.len / 4, sh, tags, flags, mut s.heads, mut s.links, mut s.loose) }
     for b in bins {
         if b.y1 <= sh.y0 || b.y0 >= y1 { continue }
-        link_edges(lines, b.from.to_u64(), b.to.to_u64(), sh, tags, flags, mut s.heads, mut s.links)
+        link_edges(lines, b.from.to_u64(), b.to.to_u64(), sh, tags, flags, mut s.heads, mut s.links, mut s.loose)
     }
-    let links: [u32] = s.links
+    // The pieces of each pixel together, the last first.
+    let some = s.heads.len() >> 1
+    let n = s.links.len()
+    if s.sorted.len() < n { s.sorted = Vec.filled(n + n / 4, Piece { u0: 0.0, v0: 0.0, v1: 0.0, slope: 0.0, w: 0 }) }
+    let hs = s.heads.view_of_mut()
+    let sum: u32 = 0
+    for h in 0..some { sum += hs[h * 2]; hs[h * 2] = sum }
+    let sorted = s.sorted.view_of_mut()
+    for q in s.links {
+        let at = hs[q.next.to_u64() * 2] - 1
+        hs[q.next.to_u64() * 2] = at
+        sorted[at.to_u64()] = Piece { u0: q.u0, v0: q.v0, v1: q.v1, slope: q.slope, w: q.w }
+    }
+    let loose: [Link] = s.loose
     for r in 0..sh.h {
         if flags[r] == 0 { continue }
-        let py = (sh.y0 + r.to_i32()).to_f32()
         let bits: [u64] = s.bits[r * sh.words..(r + 1) * sh.words]
         let blocks = if sh.words == 0 { 1u64 } else { (sh.w + 7) >> 3 }
         let b: u64 = 0
@@ -265,12 +275,17 @@ priv fn solve_shared(lines: [f32], bins: [Bin], sh: Sheet, rule: Rule, mut s: Sc
             for i in b << 3..j {
                 let t = tags[r * sh.w + i]
                 if t < SOLVE { continue }
-                let px = (sh.x0 + i.to_i32()).to_f32()
                 s.cell.clear()
-                let k = s.heads[(t - SOLVE).to_u64()].to_u64()
+                let h = (t - SOLVE).to_u64() * 2
+                let from = s.heads[h].to_u64()
+                let to = if h + 2 < s.heads.len() { s.heads[h + 2].to_u64() } else { n }
+                for q in s.sorted.view_of()[from..to] { s.cell.pieces.push(q) }
+                let k = s.heads[h + 1].to_u64()
                 while k != 0 {
-                    s.cell.add(lines, links[k - 1].to_u64(), px, py)
-                    k = links[k - 2].to_u64()
+                    let q = loose[k - 1]
+                    if q.v1 < 0.0 { s.cell.jumps.push(Jump { v: q.v0, w: q.w }) }
+                    else { s.cell.levels.push(Level { v: q.v0, u0: q.u0, u1: q.slope, w: q.w }) }
+                    k = q.next.to_u64()
                 }
                 acc[r * sh.stride + i] = s.cell.solve(acc[r * sh.stride + i], rule)
             }
@@ -279,47 +294,69 @@ priv fn solve_shared(lines: [f32], bins: [Bin], sh: Sheet, rule: Rule, mut s: Sc
     }
 }
 
-/// Lists the edges that touch each pixel to be solved: `links` holds (next, edge) pairs.
+/// What an edge does in a pixel to be solved: a [[Piece]] of it, and then `next` tells which pixel; or a [[Jump]] (`v1` is -1) or
+/// a [[Level]] (`v1` is 2, `slope` its right end), and then `next` is the one before there.
+@derive(Copy) struct Link { next: u32, w: i32, u0: f32, v0: f32, v1: f32, slope: f32 }
+
+@inline(always) @overflow(wrap)
+priv fn tie(mut heads: [u32], mut links: Vec<Link>, h: u64, q: Link) {
+    links.push(Link { next: heads[h], ..q })
+    heads[h] = links.len().to_u32()
+}
+
+/// Cuts the edges by the pixels to be solved. Leaves in `heads`, for each, how many pieces it has and the last of its `loose`.
 @overflow(wrap)
-priv fn link_edges(lines: [f32], from: u64, to: u64, sh: Sheet, tags: [u32], flags: [u8], mut heads: Vec<u32>, mut links: Vec<u32>) {
+priv fn link_edges(lines: [f32], from: u64, to: u64, sh: Sheet, tags: [u32], flags: [u8], mut heads: Vec<u32>, mut links: Vec<Link>, mut loose: Vec<Link>) {
     let top = sh.y0.to_f32()
     let bot = (sh.y0 + sh.h.to_i32()).to_f32()
-    let left = sh.x0.to_f32()
     let hs = heads.slice_mut(0, heads.len())
+    let left = sh.x0.to_f32()
     let i = from
     while i < to {
         let v = std.simd.f32x4.load_slice(lines, i * 4)
-        let id = i.to_u32()
         i += 1
         let down = v.lane(1) < v.lane(3)
         let (x0, y0, x1, y1) = if down { (v.lane(0), v.lane(1), v.lane(2), v.lane(3)) } else { (v.lane(2), v.lane(3), v.lane(0), v.lane(1)) }
         if !(y1 > top) || !(y0 < bot) { continue }
-        let level = y0 == y1
-        let slope = if level { 0.0 } else { (x1 - x0) / (y1 - y0) }
+        if y0 == y1 { link_level(v, sh, tags, flags, mut hs, mut loose); continue }
+        let way: i32 = if down { 1 } else { -1 }
+        let slope = (x1 - x0) / (y1 - y0)
+        let steep = (y1 - y0) / (x1 - x0)
         let ya = if y0 > top { y0 } else { top }
         let xa = if y0 > top { x0 } else { x0 + (top - y0) * slope }
         let row = std.f32.floor(ya)
-        if level && row == ya { continue }
+        let va = ya - row
         let r = (row - top).to_i32().to_u64()
         while r < sh.h {
             let next = row + 1.0
             let last = y1 <= next
             let xb = if last { x1 } else { x0 + (next - y0) * slope }
             if flags[r] != 0 {
-                let a = (if xa < xb { xa } else { xb }) - left
-                let b = (if xa < xb { xb } else { xa }) - left
-                let k = if a > 0.0 { a.to_i32().to_u64() } else { 0u64 }
-                if b >= 0.0 && k < sh.w {
-                    let j = b.to_i32().to_u64()
+                let vb = if last { y1 - row } else { 1.0f32 }
+                let lo = (if xa < xb { xa } else { xb }) - left
+                let hi = (if xa < xb { xb } else { xa }) - left
+                let k = if lo > 0.0 { lo.to_i32().to_u64() } else { 0u64 }
+                if hi >= 0.0 && k < sh.w {
+                    let j = hi.to_i32().to_u64()
                     if j >= sh.w { j = sh.w - 1 }
                     let o = r * sh.w
                     while k <= j {
                         let t = tags[o + k]
                         if t >= SOLVE {
-                            let h = (t - SOLVE).to_u64()
-                            links.push(hs[h])
-                            links.push(id)
-                            hs[h] = links.len().to_u32()
+                            let h = (t - SOLVE).to_u64() * 2
+                            let px = (sh.x0 + k.to_i32()).to_f32()
+                            let a = xa - px
+                            let b = xb - px
+                            if (a >= 0.0 || b >= 0.0) && (a < 1.0 || b < 1.0) {
+                                // Where it meets both borders: which of the two matter is as good as random, so little here depends on
+                                // guessing it. An upright edge meets none, and then these are not looked at.
+                                let cut0 = va - a * steep
+                                let cut1 = va + (1.0 - a) * steep
+                                if (a < 0.0) != (b < 0.0) { tie(mut hs, mut loose, h + 1, Link { next: 0, w: if a < 0.0 { -way } else { way }, u0: 0.0, v0: cut0, v1: -1.0, slope: 0.0 }) }
+                                let v0 = if a < 0.0 { cut0 } else if a > 1.0 { cut1 } else { va }
+                                let v1 = if b < 0.0 { cut0 } else if b > 1.0 { cut1 } else { vb }
+                                if v1 > v0 { links.push(Link { next: (t - SOLVE), w: way, u0: limit32(a), v0: v0, v1: v1, slope: slope }); hs[h] += 1 }
+                            }
                         }
                         k += 1
                     }
@@ -327,9 +364,38 @@ priv fn link_edges(lines: [f32], from: u64, to: u64, sh: Sheet, tags: [u32], fla
             }
             if last { break }
             xa = xb
+            va = 0.0
             row = next
             r += 1
         }
+    }
+}
+/// [[link_edges]] for a level edge. It has no area, but crossing the left border of a pixel it changes its winding number.
+@overflow(wrap)
+priv fn link_level(v: simd<f32, 4>, sh: Sheet, tags: [u32], flags: [u8], mut hs: [u32], mut links: Vec<Link>) {
+    let y = v.lane(1)
+    let row = std.f32.floor(y)
+    let r = (row - sh.y0.to_f32()).to_i32().to_u64()
+    if row == y || r >= sh.h || flags[r] == 0 { return }
+    let left = sh.x0.to_f32()
+    let lo = std.f32.min(v.lane(0), v.lane(2)) - left
+    let hi = std.f32.max(v.lane(0), v.lane(2)) - left
+    let k = if lo > 0.0 { lo.to_i32().to_u64() } else { 0u64 }
+    if hi < 0.0 || k >= sh.w { return }
+    let j = std.num.min(hi.to_i32().to_u64(), sh.w - 1)
+    while k <= j {
+        let t = tags[r * sh.w + k]
+        if t >= SOLVE {
+            let h = (t - SOLVE).to_u64() * 2 + 1
+            let px = (sh.x0 + k.to_i32()).to_f32()
+            let out = v.lane(0) < px
+            if out != (v.lane(2) < px) { tie(mut hs, mut links, h, Link { next: 0, w: if out { -1 } else { 1 }, u0: 0.0, v0: y - row, v1: -1.0, slope: 0.0 }) }
+            let a = limit32(v.lane(0) - px)
+            let b = limit32(v.lane(2) - px)
+            if a < b { tie(mut hs, mut links, h, Link { next: 0, w: -1, u0: a, v0: y - row, v1: 2.0, slope: b }) }
+            if b < a { tie(mut hs, mut links, h, Link { next: 0, w: 1, u0: b, v0: y - row, v1: 2.0, slope: a }) }
+        }
+        k += 1
     }
 }
 

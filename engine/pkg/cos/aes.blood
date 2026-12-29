@@ -150,6 +150,59 @@ priv fn cbc_decrypt(k: AesKey, iv: [u8], src: [u8], mut out: Vec<u8>) {
     let p3 = std.bytes.load_u32_le(iv, 12)
     let _ = out.write_zeroed_u8(n) { dst =>
         let at: u64 = 0
+        // Two at a time: each round of one block waits for its tables, and the other works meanwhile.
+        while at + 32 <= n {
+            let c0 = std.bytes.load_u32_le(src, at + 0)
+            let c1 = std.bytes.load_u32_le(src, at + 4)
+            let c2 = std.bytes.load_u32_le(src, at + 8)
+            let c3 = std.bytes.load_u32_le(src, at + 12)
+            let c4 = std.bytes.load_u32_le(src, at + 16)
+            let c5 = std.bytes.load_u32_le(src, at + 20)
+            let c6 = std.bytes.load_u32_le(src, at + 24)
+            let c7 = std.bytes.load_u32_le(src, at + 28)
+            let s0 = c0 ^ k.rk[0]
+            let s1 = c1 ^ k.rk[1]
+            let s2 = c2 ^ k.rk[2]
+            let s3 = c3 ^ k.rk[3]
+            let s4 = c4 ^ k.rk[0]
+            let s5 = c5 ^ k.rk[1]
+            let s6 = c6 ^ k.rk[2]
+            let s7 = c7 ^ k.rk[3]
+            let r: u64 = 4
+            while r < k.rounds * 4 {
+                let (k0, k1, k2, k3) = (k.rk[r], k.rk[r + 1], k.rk[r + 2], k.rk[r + 3])
+                let t0 = td_col(s0, s3, s2, s1, k0)
+                let t1 = td_col(s1, s0, s3, s2, k1)
+                let t2 = td_col(s2, s1, s0, s3, k2)
+                let t3 = td_col(s3, s2, s1, s0, k3)
+                let t4 = td_col(s4, s7, s6, s5, k0)
+                let t5 = td_col(s5, s4, s7, s6, k1)
+                let t6 = td_col(s6, s5, s4, s7, k2)
+                let t7 = td_col(s7, s6, s5, s4, k3)
+                s0 = t0
+                s1 = t1
+                s2 = t2
+                s3 = t3
+                s4 = t4
+                s5 = t5
+                s6 = t6
+                s7 = t7
+                r += 4
+            }
+            put_word(mut dst, at + 0, inv_col(s0, s3, s2, s1, k.rk[r + 0]) ^ p0)
+            put_word(mut dst, at + 4, inv_col(s1, s0, s3, s2, k.rk[r + 1]) ^ p1)
+            put_word(mut dst, at + 8, inv_col(s2, s1, s0, s3, k.rk[r + 2]) ^ p2)
+            put_word(mut dst, at + 12, inv_col(s3, s2, s1, s0, k.rk[r + 3]) ^ p3)
+            put_word(mut dst, at + 16, inv_col(s4, s7, s6, s5, k.rk[r + 0]) ^ c0)
+            put_word(mut dst, at + 20, inv_col(s5, s4, s7, s6, k.rk[r + 1]) ^ c1)
+            put_word(mut dst, at + 24, inv_col(s6, s5, s4, s7, k.rk[r + 2]) ^ c2)
+            put_word(mut dst, at + 28, inv_col(s7, s6, s5, s4, k.rk[r + 3]) ^ c3)
+            p0 = c4
+            p1 = c5
+            p2 = c6
+            p3 = c7
+            at += 32
+        }
         while at < n {
             let c0 = std.bytes.load_u32_le(src, at)
             let c1 = std.bytes.load_u32_le(src, at + 4)

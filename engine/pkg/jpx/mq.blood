@@ -41,29 +41,53 @@ pub const START: [u32; 47] = {
     out
 }
 
+/// `c` is annex C's register at the top of a word: Chigh in bits 48..64, and below it, `ct` bits read ahead of time. There are
+/// always enough of them for one decision, and most of the time four bytes come in at once.
 @derive(Copy)
-pub struct Mq { pub a: u32, pub c: u32, pub ct: u32, pub at: u64 }
+pub struct Mq { pub a: u32, pub c: u64, pub ct: u32, pub at: u64 }
 
 @inline(always)
 @overflow(wrap)
-priv fn byte_at(d: [u8], at: u64) -> u32 { if at < d.len() { d[at].to_u32() } else { 0xff } }
+priv fn byte_at(d: [u8], at: u64) -> u64 { if at < d.len() { d[at].to_u64() } else { 0xff } }
 
+@overflow(wrap)
 pub fn Mq.start(d: [u8]) -> Mq {
-    let m = Mq { a: 0x8000, c: byte_at(d, 0) << 16, ct: 0, at: 0 }
-    m = m.byte_in(d)
-    Mq { a: m.a, c: m.c << 7, ct: m.ct - 7, at: m.at }
+    let m = byte_in(d, Mq { a: 0x8000, c: byte_at(d, 0) << 48, ct: 0, at: 0 })
+    fill(d, Mq { a: m.a, c: m.c << 7, ct: m.ct - 7, at: m.at })
 }
 
-/// Past the end the decoder reads ones, as annex C asks.
-@inline
+/// Past the end the decoder reads ones, as annex C asks; there `at` goes on too, but not at a marker.
+@inline(always)
 @overflow(wrap)
-pub fn Mq.byte_in(m: Mq, d: [u8]) -> Mq {
+priv fn byte_in(d: [u8], m: Mq) -> Mq {
     let next = byte_at(d, m.at + 1)
     if byte_at(d, m.at) == 0xff {
-        if next > 0x8f { Mq { a: m.a, c: m.c + 0xff00, ct: 8, at: m.at } }
-        else { Mq { a: m.a, c: m.c + (next << 9), ct: 7, at: m.at + 1 } }
-    } else { Mq { a: m.a, c: m.c + (next << 8), ct: 8, at: m.at + 1 } }
+        if next > 0x8f { Mq { a: m.a, c: m.c + (0xffu64 << (40 - m.ct)), ct: m.ct + 8, at: if m.at + 1 >= d.len() { m.at + 1 } else { m.at } } }
+        // The bit stuffed after 0xff takes the carry: it falls on the last one read.
+        else { Mq { a: m.a, c: m.c + (next << (41 - m.ct)), ct: m.ct + 7, at: m.at + 1 } }
+    } else { Mq { a: m.a, c: m.c + (next << (40 - m.ct)), ct: m.ct + 8, at: m.at + 1 } }
 }
+
+/// Reads ahead, with less than 16 bits left.
+@inline(never)
+@overflow(wrap)
+priv fn fill(d: [u8], m_in: Mq) -> Mq {
+    let m = m_in
+    if m.at + 8 <= d.len() {
+        let x = std.bytes.load_u64_be(d, m.at)
+        // None of the first four is 0xff: the four that follow each of them are plain.
+        let y = ~(x >> 32) & 0xffff_ffff
+        if ((y - 0x0101_0101) & ~y & 0x8080_8080) == 0 {
+            return Mq { a: m.a, c: m.c + (((x >> 24) & 0xffff_ffff) << (16 - m.ct)), ct: m.ct + 32, at: m.at + 4 }
+        }
+    }
+    while m.ct < 32 { m = byte_in(d, m) }
+    m
+}
+
+/// The byte that is being used, as if none had been read ahead.
+@overflow(wrap)
+pub fn Mq.place(m: Mq) -> u64 { let k = ((m.ct + 7) >> 3).to_u64(); if k <= 1 { m.at } else if m.at + 1 > k { m.at + 1 - k } else { 0 } }
 
 /// Decodes one decision in context `i`.
 @inline(always)
@@ -72,8 +96,9 @@ pub fn Mq.bit(mut m: Mq, d: [u8], mut cx: [u32; 32], i: u64) -> u32 {
     let w = cx[i & 31]
     let qe = w & 0xffff
     let a = m.a - qe
-    if (m.c >> 16) >= qe {
-        let c = m.c - (qe << 16)
+    let cut = qe.to_u64() << 48
+    if m.c >= cut {
+        let c = m.c - cut
         if (a & 0x8000) != 0 {
             m.a = a
             m.c = c
@@ -93,17 +118,8 @@ pub fn Mq.bit(mut m: Mq, d: [u8], mut cx: [u32; 32], i: u64) -> u32 {
 
 @inline(always)
 @overflow(wrap)
-priv fn renorm(d: [u8], m_in: Mq) -> Mq {
-    let m = m_in
-    let need = (m.a << 16).leading_zeros()
-    while true {
-        let n = std.num.min(need, m.ct)
-        m.a <<= n
-        m.c <<= n
-        m.ct -= n
-        need -= n
-        if need == 0 { return m }
-        m = m.byte_in(d)
-    }
-    m
+priv fn renorm(d: [u8], m: Mq) -> Mq {
+    let n = (m.a << 16).leading_zeros()
+    let r = Mq { a: m.a << n, c: m.c << n, ct: m.ct - n, at: m.at }
+    if r.ct < 16 { fill(d, r) } else { r }
 }

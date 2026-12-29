@@ -57,7 +57,7 @@ test "bulk conversion gives the same colors as one at a time" {
         s.rgb8(src, count, mut out)
         assert out.len() == 3 * count
         let same: Vec<u8> = []
-        s.rgb8_with(s.lut8(), src, count, mut same)
+        s.rgb8_with(s.ready(), src, count, mut same)
         assert same == out
         let d = s.decode(8)
         let worst: i32 = 0
@@ -266,5 +266,79 @@ test "ICC: RGB profiles with a table go through it" {
             for _ in 0..4 { bad[128 + r.below(bad.len() - 128)] = r.below(256).to_u8() }
             let _ = cube_table(bad)
         }
+    }
+}
+
+test "a table of colors gives the same sixteen at a time" {
+    let r = std.rand.seeded(23)
+    let lut: Vec<u8> = []
+    for _ in 0..768u64 { lut.push(r.below(256).to_u8()) }
+    for n in [1u64, 63, 64, 65, 100, 511, 512, 700] { for top in [2u64, 16, 17, 256] {
+        let src: Vec<u8> = []
+        for _ in 0..n { src.push(r.below(top).to_u8()) }
+        // One that is too big, late.
+        if top == 17 { src[n - 1] = 16 }
+        let dst: Vec<u8> = Vec.filled(n * 3, 0)
+        map_bytes(lut, src, mut dst)
+        for i in 0..n { for k in 0..3u64 { assert dst[i * 3 + k] == lut[src[i].to_u64() * 3 + k] } }
+    } }
+}
+test "tables made once for a picture give the colors of those made for each row" {
+    let adobe: [[f64; 3]; 3] = [[0.6097, 0.3111, 0.0195], [0.2053, 0.6257, 0.0609], [0.1492, 0.0632, 0.7446]]
+    let spaces: Vec<Space> = [
+        icc_space(Box.new(Space.Rgb), profile(SIG_RGB, 2.2, adobe))
+        .CalRgb { gamma: [1.8, 1.8, 2.4], matrix: [0.4124, 0.2126, 0.0193, 0.3576, 0.7152, 0.1192, 0.1805, 0.0722, 0.9505], white: [0.9505, 1.0, 1.089] }
+        .CalRgb { gamma: [], matrix: [], white: [0.9505, 1.0, 1.089] }
+        Space.Rgb
+    ]
+    let r = std.rand.seeded(29)
+    for s in spaces {
+        let k = s.ready()
+        for n in [1u64, 5, 300, 2000] {
+            let src: Vec<u8> = []
+            for i in 0..n * 3 { src.push(if i < n { 77 } else { r.below(256).to_u8() }) }
+            let one: Vec<u8> = []
+            let two: Vec<u8> = []
+            s.rgb8(src, n, mut one)
+            s.rgb8_with(k, src, n, mut two)
+            assert one == two
+            // And less than what it says.
+            s.rgb8(src.view_of()[0..n * 3 - 1], n, mut one)
+            s.rgb8_with(k, src.view_of()[0..n * 3 - 1], n, mut two)
+            assert one == two
+        }
+    }
+}
+
+test "inks by fours have the colors of one by one, with black here and there and in runs" {
+    let r = std.rand.seeded(41)
+    for n in [1u64, 3, 4, 5, 6, 9, 400, 4001] { for mode in 0..4u64 {
+        let src: Vec<u8> = []
+        for i in 0..n {
+            if mode == 3 && i > 0 && r.below(4) != 0 { for k in 0..4u64 { src.push(src[(i - 1) * 4 + k]) }; continue }
+            for _ in 0..3 { src.push(r.below(256).to_u8()) }
+            src.push(if mode == 0 || (mode == 2 && r.below(3) != 0) { 0 } else { r.below(256).to_u8() })
+        }
+        let dst: Vec<u8> = Vec.filled(n * 3, 0)
+        cmyk_bytes(src, n, mut dst)
+        for i in 0..n {
+            let v = swop(swop_level(src[i * 4].to_f32()), swop_level(src[i * 4 + 1].to_f32()), swop_level(src[i * 4 + 2].to_f32()), swop_level(src[i * 4 + 3].to_f32())).to_array()
+            for k in 0..3u64 { assert (dst[i * 3 + k].to_i32() - (v[k] + 0.5).to_i32()).abs() <= 1 }
+        }
+    } }
+}
+test "many colors of a profile of four inks are those of one by one" {
+    let s = press_space(Box.new(Space.Cmyk), press_table(press_profile(20)))
+    let r = std.rand.seeded(43)
+    let n: u64 = 500
+    let xs: Vec<f32> = []
+    // Out of range too.
+    for i in 0..n * 4 { xs.push(if i % 97 == 0 { 1.5 } else if i % 89 == 0 { -0.5 } else if i % 7 == 0 { 1.0 } else { r.below(10001).to_f32() / 10000.0 }) }
+    let out: Vec<f32> = []
+    s.rgb_many(xs, n, mut out)
+    assert out.len() == 3 * n
+    for i in 0..n {
+        let c = s.rgb([xs[i].to_f64(), xs[n + i].to_f64(), xs[2 * n + i].to_f64(), xs[3 * n + i].to_f64()])
+        for k in 0..3u64 { assert (out[k * n + i] - c[k]).abs() < 1.0e-4 }
     }
 }

@@ -11,6 +11,8 @@ fn span(u: f64, du: f64, lo: f64, hi: f64, a: i32, b: i32) -> (i32, i32) {
     (from, std.num.max(from, to))
 }
 
+/// The two texels of a row that a pixel sees, from where each begins, and how many times.
+@derive(Copy) struct Pair { a: u32, b: u32, k: f32, q: f32 }
 /// Most samples of [[sample_near]] each way.
 const NEAR_MOST: u64 = 8
 /// `n` x `n` samples per pixel, each from the texel it falls in; past the edges, the texel at the edge. `clear`: there is
@@ -25,7 +27,7 @@ fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut
     let raw = t.raw.view_of()
     let tone = t.tone.view_of()
     let bytes = t.grain()
-    if out.len() < total { out = Vec.filled(total, 0.0f32) } else { out.truncate(total) }
+    if out.len() < total { out = Vec.filled(total, 0.0f32) }
     let step = 1.0 / n.to_f64()
     // Offsets of the samples from the corner of the pixel, padded with copies that are not added.
     // These small tables are not vectors: those of several workers would share a line of the cache, and each write to one would
@@ -50,13 +52,46 @@ fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut
     let dst = out.slice_mut(0, total)
     // With its sides along those of the page, the samples of a column fall in the same column of the texture all the way down.
     let square = m.b == 0.0 && m.c == 0.0
+    if !square && !clear && total >= KERNEL_MIN && tw >= 16 && (bytes == 0 || bytes == 2 || bytes == 4 || is_even(tone)) {
+        let kern = Kernels.new(m, bytes, bytes == 3 || (bytes == 1 && tone[3] == tone[1023]))
+        if kern.cols > 0 { by_kernels(t, m, mut kern, box, mut dst); return }
+    }
     let cols: Vec<u32> = []
     let rows = [0u64; 8]
     let was = [std.u64.MAX; 8]
+    let was_span = [0i32, 0]
+    // Of each pixel of a row, the sum of the texels its samples see in row `held`; and those that see the same as the one before.
+    let sums: Vec<f32> = []
+    let held = std.u64.MAX
+    let twin: Vec<bool> = []
+    // Texels seen more than once are looked up in the table only once.
+    let lit: Vec<f32> = []
+    let first: u64 = 0
+    let pairs: Vec<Pair> = []
     if square {
         let u0 = m.apply(box.x0.to_f64(), box.y0.to_f64()).0
         cols.reserve(w * n)
         for x in 0..w { let u = (u0 + m.a * x.to_f64()).to_f32(); for i in 0..n { cols.push(std.f32.clamp(u + us[i], 0.0, umax).to_u32()) } }
+        sums = Vec.filled(w * 4, 0.0f32)
+        if bytes != 0 && w > 0 {
+            let (l, r) = (cols[0].to_u64(), cols[w * n - 1].to_u64())
+            first = std.num.min(l, r)
+            let across = std.num.max(l, r) + 1 - first
+            if across * 3 < w * n * 2 {
+                lit = Vec.filled(across * 4, 0.0f32)
+                // Enlarged, a pixel sees one texel or two next to each other, each some times.
+                if std.f64.abs(m.a) <= 1.0 {
+                    for x in 0..w {
+                        let (a, b) = (cols[x * n], cols[(x + 1) * n - 1])
+                        let some: u64 = 0
+                        for c in cols.view_of()[x * n..(x + 1) * n] { if c == a { some += 1 } }
+                        if std.num.max(a, b) - std.num.min(a, b) > 1 { pairs.clear(); break }
+                        pairs.push(Pair { a: ((a.to_u64() - first) * 4).to_u32(), b: ((b.to_u64() - first) * 4).to_u32(), k: some.to_f32(), q: (n - some).to_f32() })
+                    }
+                }
+            }
+        }
+        for x in 0..w { twin.push(x > 0 && cols.view_of()[x * n..(x + 1) * n] == cols.view_of()[(x - 1) * n..x * n]) }
     }
     for y in 0..box.h().to_u64() {
         let (u0, v0) = m.apply(box.x0.to_f64(), box.y0.to_f64() + y.to_f64())
@@ -74,16 +109,40 @@ fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut
             let v = v0.to_f32()
             for j in 0..n { rows[j] = std.f32.clamp(v + vs[j * n], 0.0, vmax).to_u64() * tw }
             // In enlargements many rows of the page see the same ones, and many columns too.
-            if !clear && was == rows { dst.copy_within(y * w * 4, (y - 1) * w * 4, w * 4); continue }
+            if was == rows && was_span == [from, to] { dst.copy_within(y * w * 4, (y - 1) * w * 4, w * 4); continue }
             was = rows
-            for x in from.to_u64()..to.to_u64() {
-                let here = cols.view_of()[x * n..(x + 1) * n]
-                if x > from.to_u64() && here == cols.view_of()[(x - 1) * n..x * n] { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(dst, (y * w + x - 1) * 4), mut dst, (y * w + x) * 4); continue }
-                let acc = std.simd.f32x4.splat(0.0)
-                if bytes == 0 { for r in rows[0..n] { for c in here { acc = acc + std.simd.f32x4.load_slice(px, (r + c.to_u64()) * 4) } } }
-                else if bytes == 1 { for r in rows[0..n] { for c in here { acc = acc + std.simd.f32x4.load_slice(tone, raw[r + c.to_u64()].to_u64() * 4) } } }
-                else { for r in rows[0..n] { for c in here { acc = acc + t.tone_at(r + c.to_u64(), bytes) } } }
-                std.simd.f32x4.store_slice(acc * k, mut dst, (y * w + x) * 4)
+            was_span = [from, to]
+            let a = from.to_u64()
+            let b = to.to_u64()
+            let line = y * w * 4
+            let j: u64 = 0
+            while j < n {
+                // Rows of samples that fall in the same row of texels.
+                let e = j + 1
+                while e < n && rows[e] == rows[j] { e += 1 }
+                if held != rows[j] {
+                    held = rows[j]
+                    for i in 0..lit.len() / 4 { std.simd.f32x4.store_slice(t.tone_at(held + first + i, bytes), mut lit, i * 4) }
+                    if !pairs.is_empty() {
+                        for x in a..b {
+                            let q = pairs[x]
+                            std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(lit, q.a.to_u64()) * std.simd.f32x4.splat(q.k) + std.simd.f32x4.load_slice(lit, q.b.to_u64()) * std.simd.f32x4.splat(q.q), mut sums, x * 4)
+                        }
+                    } else { for x in a..b {
+                        if x > a && twin[x] { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(sums, (x - 1) * 4), mut sums, x * 4); continue }
+                        let acc = std.simd.f32x4.splat(0.0)
+                        let here = cols.view_of()[x * n..(x + 1) * n]
+                        if !lit.is_empty() { for c in here { acc = acc + std.simd.f32x4.load_slice(lit, (c.to_u64() - first) * 4) } }
+                        else if bytes == 0 { for c in here { acc = acc + std.simd.f32x4.load_slice(px, (held + c.to_u64()) * 4) } }
+                        else if bytes == 1 { for c in here { acc = acc + std.simd.f32x4.load_slice(tone, raw[held + c.to_u64()].to_u64() * 4) } }
+                        else { for c in here { acc = acc + t.tone_at(held + c.to_u64(), bytes) } }
+                        std.simd.f32x4.store_slice(acc, mut sums, x * 4)
+                    } }
+                }
+                let times = std.simd.f32x4.splat((e - j).to_f32()) * k
+                if j == 0 { for x in a..b { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(sums, x * 4) * times, mut dst, line + x * 4) } }
+                else { for x in a..b { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(dst, line + x * 4) + std.simd.f32x4.load_slice(sums, x * 4) * times, mut dst, line + x * 4) } }
+                j = e
             }
             continue
         }
@@ -114,6 +173,183 @@ fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut
     }
 }
 
+/// How much of a pixel falls in each texel around, for every place its corner may have in one, in steps of 1/`PHASES`: each texel
+/// is then read once, with its weight. It is what the mean of samples comes to when there are more and more of them.
+struct Kernels {
+    m: geo.Mat = geo.Mat.identity(),
+    /// The sides of the pixel go along the texels, or nearly: how many parts its weights have each way. 0: they do not.
+    parts: [u32; 2] = [0, 0],
+    /// What the weights of a place add up to.
+    all: u32 = 0,
+    /// How many texels there are, four by four in a row. None: they are too many.
+    cols: u64 = 0, rows: u64 = 0,
+    /// For each place, whether it has been worked out and the first texel from that of the corner.
+    made: Vec<bool> = [], x: Vec<i32> = [], y: Vec<i32> = [],
+    /// Sixteen bytes for each four texels of a row, as [[std.simd.u8x16.udot]] takes them: the same four for every channel.
+    w: Vec<u8> = [],
+    /// The same as numbers, one for each texel, for textures of numbers.
+    f: Vec<f32> = [],
+    /// Where the channels of four texels go for that, and what a channel that is not there adds.
+    order: [u8; 16] = [0; 16], base: u32 = 0,
+}
+const PHASES: u64 = 16
+/// Least floats of a picture that are worth the kernels.
+const KERNEL_MIN: u64 = 8192
+@overflow(wrap)
+fn Kernels.new(m: geo.Mat, bytes: u64, solid: bool) -> Kernels {
+    let wide = std.f64.abs(m.a) + std.f64.abs(m.c)
+    let tall = std.f64.abs(m.b) + std.f64.abs(m.d)
+    if !(wide < 7.0) || !(tall < 7.0) { return Kernels {} }
+    let cols = wide.to_u64() + 2
+    let rows = tall.to_u64() + 2
+    if cols > 8 || rows > 8 { return Kernels {} }
+    let order: [u8; 16] = [0; 16]
+    for c in 0..4u64 { for i in 0..4u64 {
+        order[c * 4 + i] = if solid && c == 3 { 255u64 } else if bytes == 1 { i } else if bytes == 2 { i * 2 + (if c == 3 { 1u64 } else { 0u64 }) } else { i * bytes + c }.to_u8()
+    } }
+    let u = std.f64.max(std.f64.abs(m.a), std.f64.abs(m.c))
+    let v = std.f64.max(std.f64.abs(m.b), std.f64.abs(m.d))
+    // No texel gets more than fifteen parts of its row and column, one of them by rounding: the product fits a byte.
+    let near = wide - u < TILT && tall - v < TILT
+    let parts = if near { [std.f64.max(15.0, std.f64.floor(u * 14.0)).to_u32(), std.f64.max(15.0, std.f64.floor(v * 14.0)).to_u32()] } else { [0u32, 0] }
+    let all = if near { parts[0] * parts[1] } else { (LEANING * LEANING).to_u32() }
+    let n = PHASES * PHASES
+    let four = (cols + 3) / 4
+    Kernels { m: m, parts: parts, all: all, cols: four * 4, rows: rows, made: Vec.filled(n, false), x: Vec.filled(n, 0i32), y: Vec.filled(n, 0i32), w: Vec.zeroed_u8(n * four * rows * 16), f: if bytes == 0 { Vec.filled(n * four * rows * 4, 0.0f32) } else { [] }, order: order, base: if solid { all * 255 } else { 0 } }
+}
+/// Most texels the sides of a pixel may lean and still be taken as straight.
+const TILT: f64 = 0.0625
+/// Samples each way of a pixel that leans more: fifteen, so that a texel with all of them fits a byte.
+const LEANING: u64 = 15
+/// The parts of `[from, from + size]` in each texel from that of `from` on, out of `parts`.
+@overflow(wrap)
+fn shares_of(from: f64, size: f64, parts: u32) -> [u32; 8] {
+    let v: [u32; 8] = [0; 8]
+    let first = std.f64.floor(from)
+    let last: u32 = 0
+    for i in 0..8u64 {
+        let k = std.f64.clamp((first + i.to_f64() + 1.0 - from) / size, 0.0, 1.0)
+        let e = (k * parts.to_f64() + 0.5).to_u32()
+        v[i] = e - last
+        last = e
+    }
+    v
+}
+@inline(never) @overflow(wrap)
+fn Kernels.make(mut k: Kernels, q: u64) {
+    let m = k.m
+    let u = ((q % PHASES).to_f64() + 0.5) / PHASES.to_f64()
+    let v = ((q / PHASES).to_f64() + 0.5) / PHASES.to_f64()
+    k.made[q] = true
+    if k.parts[0] > 0 {
+        let du = std.f64.max(std.f64.abs(m.a), std.f64.abs(m.c))
+        let dv = std.f64.max(std.f64.abs(m.b), std.f64.abs(m.d))
+        let x = u + (m.a + m.c - du) * 0.5
+        let y = v + (m.b + m.d - dv) * 0.5
+        let xs = shares_of(x, du, k.parts[0])
+        let ys = shares_of(y, dv, k.parts[1])
+        k.x[q] = std.f64.floor(x).to_i32()
+        k.y[q] = std.f64.floor(y).to_i32()
+        for b in 0..k.rows { for a in 0..k.cols { k.put(q, a, b, xs[a & 7] * ys[b & 7]) } }
+        return
+    }
+    let x = std.f64.floor(u + std.f64.min(0.0, m.a) + std.f64.min(0.0, m.c))
+    let y = std.f64.floor(v + std.f64.min(0.0, m.b) + std.f64.min(0.0, m.d))
+    let n = [0u32; 64]
+    for j in 0..LEANING { for i in 0..LEANING {
+        let (du, dv) = m.vec((i.to_f64() + 0.5) / LEANING.to_f64(), (j.to_f64() + 0.5) / LEANING.to_f64())
+        n[(std.num.min((v + dv - y).to_u64(), k.rows - 1) * 8 + std.num.min((u + du - x).to_u64(), k.cols - 1)) & 63] += 1
+    } }
+    k.x[q] = x.to_i32()
+    k.y[q] = y.to_i32()
+    for b in 0..k.rows { for a in 0..k.cols { k.put(q, a, b, n[(b * 8 + a) & 63]) } }
+}
+@inline @overflow(wrap)
+fn Kernels.put(mut k: Kernels, q: u64, a: u64, b: u64, n: u32) {
+    let at = (q * k.rows + b) * k.cols
+    if !k.f.is_empty() { k.f[at + a] = n.to_f32() }
+    for c in 0..4u64 { k.w[at * 4 + a / 4 * 16 + c * 4 + a % 4] = n.to_u8() }
+}
+/// [[sample_near]] with them. Rounding must not take anything past 1: what blends counts on it.
+@inline(never) @overflow(wrap)
+fn by_kernels(t: Texture, m: geo.Mat, mut k: Kernels, box: geo.IRect, mut dst: [f32]) {
+    let bytes = t.grain()
+    let raw = t.raw.view_of()
+    let px = t.px.view_of()
+    let (tw, th) = (t.w.to_i64(), t.h.to_i64())
+    let w = box.w().to_u64()
+    let each = 1.0f32 / k.all.to_f32()
+    let full = std.simd.f32x4.splat(each / 255.0f32) * (if bytes == 1 || bytes == 3 { std.simd.f32x4.load_slice(t.tone, 1020) } else { std.simd.f32x4.splat(1.0) })
+    let order = std.simd.u8x16.from_array(k.order)
+    let size = if bytes == 0 { 1u64 } else { bytes }
+    let line = t.w.to_u64() * size
+    let (cols, rows) = (k.cols, k.rows)
+    let step = rows * cols * 4
+    for y in 0..box.h().to_u64() {
+        let (u0, v0) = m.apply(box.x0.to_f64(), box.y0.to_f64() + y.to_f64())
+        for x in 0..w {
+            let u = u0 + m.a * x.to_f64()
+            let v = v0 + m.b * x.to_f64()
+            let c = std.f64.floor(u)
+            let r = std.f64.floor(v)
+            // A hair below a whole number is a whole one away from the one before.
+            let q = std.num.min(((v - r) * PHASES.to_f64()).to_u64(), PHASES - 1) * PHASES + std.num.min(((u - c) * PHASES.to_f64()).to_u64(), PHASES - 1)
+            if !k.made[q] { k.make(q) }
+            let a = c.to_i64() + k.x[q].to_i64()
+            let b = r.to_i64() + k.y[q].to_i64()
+            let e = q * step
+            let out = (y * w + x) * 4
+            if a < 0 || b < 0 || a + cols.to_i64() > tw || b + rows.to_i64() >= th {
+                // Past the edges, the texels at the edge.
+                let sum = std.simd.f32x4.splat(0.0)
+                for j in 0..rows { for i in 0..cols {
+                    let f = k.w[e + j * cols * 4 + i / 4 * 16 + i % 4]
+                    if f == 0 { continue }
+                    let at = std.num.clamp(b + j.to_i64(), 0, th - 1).to_u64() * t.w.to_u64() + std.num.clamp(a + i.to_i64(), 0, tw - 1).to_u64()
+                    sum = sum + (if bytes == 0 { std.simd.f32x4.load_slice(px, at * 4) } else { t.tone_at(at, bytes) }) * std.simd.f32x4.splat(f.to_f32())
+                } }
+                std.simd.f32x4.store_slice(std.simd.f32x4.min(sum * std.simd.f32x4.splat(each), std.simd.f32x4.splat(1.0)), mut dst, out)
+                continue
+            }
+            let at = b.to_u64() * line + a.to_u64() * size
+            if bytes == 0 {
+                let sum = std.simd.f32x4.splat(0.0)
+                for j in 0..rows {
+                    let o = (at + j * line) * 4
+                    let g = q * rows * cols + j * cols
+                    let i: u64 = 0
+                    while i < cols {
+                        sum = std.simd.f32x4.fma(std.simd.f32x4.load_slice(px, o + i * 4), std.simd.f32x4.splat(k.f[g + i]), sum)
+                        i += 1
+                    }
+                }
+                std.simd.f32x4.store_slice(std.simd.f32x4.min(sum * std.simd.f32x4.splat(each), std.simd.f32x4.splat(1.0)), mut dst, out)
+                continue
+            }
+            let acc = std.simd.u32x4.from_array([0, 0, 0, k.base])
+            for j in 0..rows {
+                let i: u64 = 0
+                while i < cols {
+                    acc = std.simd.u8x16.udot(acc, std.simd.u8x16.swizzle(std.simd.u8x16.load_slice(raw, at + j * line + i * bytes), order), std.simd.u8x16.load_slice(k.w, e))
+                    e += 16
+                    i += 4
+                }
+            }
+            let s = std.simd.u32x4.to_array(acc)
+            std.simd.f32x4.store_slice(std.simd.f32x4.min(std.simd.f32x4.from_array([s[0].to_f32(), s[1].to_f32(), s[2].to_f32(), s[3].to_f32()]) * full, std.simd.f32x4.splat(1.0)), mut dst, out)
+        }
+    }
+}
+/// Whether each color of a table is its last one in proportion to the byte, and the opacity too unless it is always the same.
+fn is_even(tone: [f32]) -> bool {
+    if tone.len() < 1024 { return false }
+    for c in 0..4u64 {
+        let q = if c == 3 && tone[3] == tone[1023] { 0.0f32 } else { tone[1020 + c] / 255.0f32 }
+        let first = if c == 3 { tone[3] } else { 0.0f32 }
+        for i in 0..256u64 { if std.f32.abs(tone[i * 4 + c] - first - i.to_f32() * q) > 1.0e-6f32 { return false } }
+    }
+    true
+}
 /// [[sample]] with smooth enlargement and its sides along those of the page: each row of texels is stretched once and serves all
 /// the rows of the page that fall by it.
 @overflow(wrap)
@@ -129,7 +365,7 @@ fn sample_smooth(t: Texture, m: geo.Mat, n: u64, box: geo.IRect, mut out: Vec<f3
         cols.push((f.to_i64(), (u - 0.5 - f).to_f32()))
     } }
     let total = area4(box)
-    if out.len() < total { out = Vec.filled(total, 0.0f32) } else { out.truncate(total) }
+    if out.len() < total { out = Vec.filled(total, 0.0f32) }
     let k = std.simd.f32x4.splat((1.0 / (n * n).to_f64()).to_f32())
     let sums: Vec<f32> = Vec.filled(w * 4, 0.0f32)
     // The last two rows of texels, stretched, and which they are.
@@ -162,13 +398,22 @@ fn sample_smooth(t: Texture, m: geo.Mat, n: u64, box: geo.IRect, mut out: Vec<f3
 /// Row `y` of the texture at each of `cols`: between which texels, and how far along.
 @overflow(wrap)
 fn stretch(t: Texture, cols: [(i64, f32)], y: i64, w: i64, h: i64, mut out: [f32]) {
+    // Enlarged, one sample falls between the same two as the last, or one further on.
+    let at = std.i64.MIN
+    let (a, b) = (std.simd.f32x4.splat(0.0), std.simd.f32x4.splat(0.0))
     for i in 0..cols.len() {
-        let a = texel(t, cols[i].0, y, w, h)
-        std.simd.f32x4.store_slice(a + (texel(t, cols[i].0 + 1, y, w, h) - a) * std.simd.f32x4.splat(cols[i].1), mut out, i * 4)
+        let k = cols[i].0
+        if k != at {
+            a = if k == at + 1 { b } else { texel(t, k, y, w, h) }
+            b = texel(t, k + 1, y, w, h)
+            at = k
+        }
+        std.simd.f32x4.store_slice(a + (b - a) * std.simd.f32x4.splat(cols[i].1), mut out, i * 4)
     }
 }
 
 /// Bytes of [[Texture.raw]] in a texel: 0 when there are none, 1, 3 or, with an opacity, 2 or 4.
+@inline(always)
 fn Texture.grain(t: Texture) -> u64 {
     let n = t.w.to_u64() * t.h.to_u64()
     if t.raw.is_empty() { 0 } else if t.raw.len() >= n * 4 { 4 } else if t.raw.len() >= n * 3 { 3 } else if t.tone.is_empty() { 2 } else { 1 }

@@ -74,10 +74,24 @@ fn Sink.clip(mut s: Sink) {
     out.clear()
     let ax = src[n - 2]
     let ay = src[n - 1]
+    let side: u32 = 0
     let i: u64 = 0
     while i + 1 < n {
         let bx = src[i]
         let by = src[i + 1]
+        // Beyond one side all the way it only slides along it, and so does what comes after there: one line is enough for all.
+        let away = beyond(ax, bx, ay, by, x0, y0, x1, y1, side)
+        if away != 0 {
+            let (px, py) = (limit(bx, x0, x1), limit(by, y0, y1))
+            let k = out.len()
+            if away == side { out[k - 2] = px; out[k - 1] = py } else { out.push(px); out.push(py) }
+            side = away
+            ax = bx
+            ay = by
+            i += 2
+            continue
+        }
+        side = 0
         let dx = bx - ax
         let dy = by - ay
         // Where the segment crosses the four lines of the frame, in order, and which line each one is. Seen from very far
@@ -109,6 +123,17 @@ fn Sink.clip(mut s: Sink) {
         i += 2
     }
     s.tmp = std.mem.replace(mut s.pts, move out)
+}
+
+/// Past which side of the frame both ends are: `was`, if it is one of them; 0, none.
+@inline(always) @overflow(wrap)
+priv fn beyond(ax: f64, bx: f64, ay: f64, by: f64, x0: f64, y0: f64, x1: f64, y1: f64, was: u32) -> u32 {
+    let l = ax < x0 && bx < x0
+    let r = ax > x1 && bx > x1
+    let u = ay < y0 && by < y0
+    let d = ay > y1 && by > y1
+    let all = (if l { 1u32 } else { 0 }) | (if r { 2u32 } else { 0 }) | (if u { 4u32 } else { 0 }) | (if d { 8u32 } else { 0 })
+    if (all & was) != 0 { was } else { all & (~all + 1) }
 }
 
 @inline fn limit(v: f64, lo: f64, hi: f64) -> f64 { if v < lo { lo } else if v > hi { hi } else { v } }
@@ -242,11 +267,12 @@ fn Sink.store(mut s: Sink) {
 }
 
 /// Finishes the edges: box, shortcuts and, for big paths, the sort into bins. No edges when nobody would see them.
-fn Sink.finish(move s: Sink) -> Edges {
+fn Sink.finish(move s: Sink) -> Edges { s.close() }
+fn Sink.close(mut s: Sink) -> Edges {
     let safe = s.apart
     let e = std.mem.replace(mut s.e, Edges.new())
     if e.lines.is_empty() { return e }
-    if unseen(s.bx0, s.by0, s.bx1, s.by1) { return Edges.new() }
+    if unseen(s.bx0, s.by0, s.bx1, s.by1) { e.lines.clear(); e.keys.clear(); return e }
     e.box = pixel_box(s.bx0, s.by0, s.bx1, s.by1)
     e.safe = safe || is_simple(e.lines, e.keys, s.starts)
     e.rect = e.lines.len() == 16 && is_rect(e.lines)

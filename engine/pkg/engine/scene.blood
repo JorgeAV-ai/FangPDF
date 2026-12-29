@@ -175,14 +175,25 @@ pub fn Book.cast(b: Book, k: u32, mut out: rast.Edges) -> bool {
     }
     let v = b.pools[(s.kind ^ POOLED).to_u64()].view_of()[s.at.to_u64()..v_end(s)]
     let n = s.p.to_u64()
-    if out.lines.len() > n { out.lines.truncate(n) } else { while out.lines.len() < n { out.lines.push(0.0) } }
+    if out.lines.len() < n { out.lines = Vec.filled(n + n / 2, 0.0f32) }
+    out.lines.truncate(n)
     let _ = std.slice.copy_from(mut out.lines.view_of_mut(), v[0..n])
-    out.keys.clear()
-    for x in v[n..v.len()] { out.keys.push(x.to_bits()) }
+    let m = v.len() - n
+    if out.keys.len() < m { out.keys = Vec.filled(m + m / 2, 0u32) }
+    out.keys.truncate(m)
+    let keys = out.keys.view_of_mut()
+    for i in 0..m { keys[i] = v[n + i].to_bits() }
     out.box = b.box_of(k)
     out.safe = s.q & SAFE != 0
     out.rect = s.q & RECT != 0
     true
+}
+/// [[rast.Mold.speck]] in `box` for shape `k`, if it is a letter with one.
+@inline @overflow(wrap)
+fn Book.speck(b: Book, k: u32, box: geo.IRect, rule: rast.Rule) -> Option<u8> {
+    let s = b.spots.at(k)
+    if s.kind == 0 || s.kind & POOLED != 0 { return .None }
+    if b.molds[s.kind.to_u64() - 1] is .Some(q) { q.speck(box, f32.from_bits(s.p), f32.from_bits(s.q), rule) } else { .None }
 }
 fn v_end(s: Spot) -> u64 { s.at.to_u64() + s.p.to_u64() + if s.q & KEYED != 0 { s.p.to_u64() / 4 } else { 0 } }
 /// The pixels that shape `k` may touch.
@@ -197,25 +208,31 @@ pub fn Book.box_of(b: Book, k: u32) -> geo.IRect {
 }
 /// Where in `edges` the lines of a shape are; the empty one when it shares them.
 @inline pub fn Book.own(b: Book, k: u32) -> u64 { let s = b.spots.at(k); if s.kind == 0 { s.at.to_u64() } else { 0 } }
+/// Is it a small shape, whose lines are with those of others?
+@inline pub fn Book.is_pooled(b: Book, k: u32) -> bool { let s = b.spots.at(k); s.kind & POOLED != 0 }
+/// The lines of one.
+pub fn Book.pooled(b: Book, k: u32) -> [f32] { let s = b.spots.at(k); b.pools[(s.kind ^ POOLED).to_u64()].view_of()[s.at.to_u64()..s.at.to_u64() + s.p.to_u64()] }
 /// Is it a letter that shares its outline?
 @inline pub fn Book.is_letter(b: Book, k: u32) -> bool { let s = b.spots.at(k); s.kind != 0 && s.kind & POOLED == 0 }
 /// Does an f32 hold each side as it is?
 fn exact(b: geo.IRect) -> bool { let m = 1i32 << 24; b.x0 > -m && b.y0 > -m && b.x1 < m && b.y1 < m }
+/// Puts the lines of a small shape at the end of `pool`, and says where they are in it: `kind` is still to be told. None if they
+/// have to stay as they are.
+fn pack(e: rast.Edges, mut pool: Vec<f32>) -> Option<Spot> {
+    let n = e.lines.len()
+    if !(e.bins.is_empty() && e.heaps.is_empty() && pool.len() < 0x7000_0000 && n < 0x100_0000 && (e.safe || e.keys.len() * 4 == n) && exact(e.box)) { return .None }
+    let s = Spot { kind: POOLED, at: pool.len().to_u32(), p: n.to_u32(), q: (if e.safe { SAFE } else { 0 }) | (if e.rect { RECT } else { 0 }) }
+    pool.append_copy(e.lines)
+    // Nobody asks which edges may cross where none do.
+    if !e.safe { s.q = s.q | KEYED; for x in e.keys { pool.push(f32.from_bits(x)) } }
+    for x in [e.box.x0, e.box.y0, e.box.x1, e.box.y1] { pool.push(x.to_f32()) }
+    .Some(s)
+}
 /// Gives shape `k` its lines. `small`: with the others of the last pool, if it is as small as they are.
 fn Book.place(mut b: Book, k: u32, move e: rast.Edges, small: bool) {
+    if small && b.pools.len() > 0 { let last = b.pools.len() - 1; if pack(e, mut b.pools[last]) is .Some(s) { let q = s; q.kind = POOLED | last.to_u32(); b.spots.set(k, q); return } }
     let s = Spot {}
-    let n = e.lines.len()
-    if small && b.pools.len() > 0 && e.bins.is_empty() && e.heaps.is_empty() && b.pools[b.pools.len() - 1].len() < 0x7000_0000 && n < 0x100_0000 && (e.safe || e.keys.len() * 4 == n) && exact(e.box) {
-        let last = b.pools.len() - 1
-        s.kind = POOLED | last.to_u32()
-        s.at = b.pools[last].len().to_u32()
-        s.p = n.to_u32()
-        s.q = (if e.safe { SAFE } else { 0 }) | (if e.rect { RECT } else { 0 })
-        b.pools[last].append_copy(e.lines)
-        // Nobody asks which edges may cross where none do.
-        if !e.safe { s.q = s.q | KEYED; for x in e.keys { b.pools[last].push(f32.from_bits(x)) } }
-        for x in [e.box.x0, e.box.y0, e.box.x1, e.box.y1] { b.pools[last].push(x.to_f32()) }
-    } else if n > 0 || !e.heaps.is_empty() || !e.box.is_empty() {
+    if e.lines.len() > 0 || !e.heaps.is_empty() || !e.box.is_empty() {
         s.at = b.edges.len().to_u32()
         b.edges.push(move e)
     }

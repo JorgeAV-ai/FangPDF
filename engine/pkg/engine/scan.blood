@@ -217,6 +217,8 @@ struct Scan {
     joined: bool = false,
     read: u64 = 0,
     /// For the scan that guesses: how things were after its last `Q`.
+    /// There is text small enough for its letters to be points or outlines of the plan.
+    small: bool = false,
     guessing: bool = false,
     calm: Vec<Known> = [],
     /// How much had been read by then.
