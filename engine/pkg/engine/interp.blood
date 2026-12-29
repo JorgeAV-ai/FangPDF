@@ -987,7 +987,7 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     let h = std.num.clamp(image_int(mut d, o, "Height", "H", 0), 0, 1_000_000).to_u64()
     let id = ref_key(o)
     let tint: u64 = if stencil { (ink[0] * 255.0f32).to_u64() | ((ink[1] * 255.0f32).to_u64() << 8) | ((ink[2] * 255.0f32).to_u64() << 16) | (1u64 << 24) } else { 0 }
-    let key = (id, if w * h < STREAM_MIN { (block(w, dw) << 32) ^ block(h, dh) } else { (texels_for(w, dw) << 32) ^ texels_for(h, dh) ^ (1u64 << 63) }, tint)
+    let key = (id, if w * h < BLOCKS_MIN { (block(w, dw) << 32) ^ block(h, dh) } else { (texels_for(w, dw) << 32) ^ texels_for(h, dh) ^ (1u64 << 63) }, tint)
     let at = if id == 0 { NONE } else { c.rasters.get_cloned(key) ?? NONE }
     let source = NONE
     // A letter made of dots is small and comes many times: its exact picture takes less than its samples, however often it does.

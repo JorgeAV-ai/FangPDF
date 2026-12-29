@@ -297,8 +297,6 @@ fn Plane.bytes(move p: Plane) -> Vec<u8> {
     for y in 0..p.rows.len() { out.push_bytes(p.row(y)) }
     out
 }
-/// The same from 0 to 1.
-fn Plane.flat(move p: Plane) -> Vec<f32> { [UNIT[v.to_u64()] for v in p.bytes()] }
 priv fn build_unit() -> [f32; 256] { let t = [0.0f32; 256]; for i in 0..256u64 { t[i] = i.to_f32() / 255.0f32 }; t }
 /// What each byte stands for.
 priv const UNIT: [f32; 256] = build_unit()
@@ -727,7 +725,9 @@ fn area_rows(move proto: Area, g: SampleGrid, data: [u8], stride: u64, pad: u8) 
 }
 
 /// Fewer samples than this fit in memory and in the cache of the ordinary way.
-const STREAM_MIN: u64 = 4_000_000
+const STREAM_MIN: u64 = 2_000_000
+/// Fewer than this are drawn exactly only once, and then the ordinary way has them whole.
+const BLOCKS_MIN: u64 = 4_000_000
 
 /// The averages of an image still in the file, decoded without ever holding it. For anything out of the ordinary, None.
 /// `kind`: 0 the colors, 1 an opacity plane, 2 a stencil's opacity. `rough`: bytes will do, if they are to be had, for an even grid.
@@ -873,24 +873,6 @@ fn area_memory(mut d: cos.Doc, o: cos.Obj, mut s: Samples, at: Place, kind: u32)
 }
 fn no_samples() -> Samples { Samples { w: 0, h: 0, comps: 1, bpc: 8, data: [], space: .None, alpha: [], rw: 0.0, rh: 0.0 } }
 
-/// Colors (one or three per pixel) and opacities, together as premultiplied texels.
-@overflow(wrap)
-fn texels_of(v: [f32], a: [f32], count: u64) -> Vec<f32> needs { std.tasks.Tasks } {
-    let out: Vec<f32> = Vec.filled(count * 4, 0.0f32)
-    let gray = v.len() < count * 3
-    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 16384) { k, mut part =>
-        let i = k * 4096
-        for j in 0..part.len() / 4 {
-            let t = if a.is_empty() { 1.0f32 } else { a[i + j] }
-            if gray { let c = v[i + j] * t; part[j * 4] = c; part[j * 4 + 1] = c; part[j * 4 + 2] = c } else {
-                for c in 0..3u64 { part[j * 4 + c] = v[(i + j) * 3 + c] * t }
-            }
-            part[j * 4 + 3] = t
-        }
-    }
-    out
-}
-
 /// The averages of a big fax, row by row. None when the ordinary way has to see to it.
 fn area_fax(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, p: codec.Fax, g: SampleGrid, kind: u32) -> Option<Plane> needs { std.tasks.Tasks } {
     // As in `samples`.
@@ -927,6 +909,28 @@ fn unmatte(mut px: Vec<f32>, a: [f32], matte: [f64]) needs { std.tasks.Tasks } {
             part[j * 4 + 3] = t
         }
     }
+}
+/// The same for the colors `v` of an exact picture and its opacities, straight to bytes: four premultiplied ones to a pixel.
+@overflow(wrap)
+fn unmatted_plane(move v: Plane, move a: Plane, matte: [f64]) -> Plane needs { std.tasks.Tasks } {
+    let one = v.n < 3
+    let m = [matte[0].to_f32(), matte[if one { 0 } else { 1 }].to_f32(), matte[if one { 0 } else { 2 }].to_f32()]
+    let (w, h, n) = (v.w, std.num.min(v.rows.len(), a.rows.len()), v.n)
+    let color = v.bytes()
+    let veil = a.bytes()
+    let out = Vec.zeroed_u8(w * h * 4)
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 16384) { k, mut part =>
+        for j in 0..part.len() / 4 {
+            let i = k * 4096 + j
+            let t = UNIT[veil[i].to_u64()]
+            for c in 0..3u64 {
+                let q = UNIT[color[if one { i } else { i * 3 + c }].to_u64()]
+                part[j * 4 + c] = (std.f32.clamp(q - m[c] * (1.0f32 - t), 0.0f32, t) * 255.0f32 + 0.5f32).to_u8()
+            }
+            part[j * 4 + 3] = veil[i]
+        }
+    }
+    Plane.of(move out, 4, w)
 }
 /// The exact picture of an image for the pixels of the page in `box`: one number or three for the color of each, with its
 /// opacity in `a` if it has any, or four premultiplied ones. A stencil has only opacities, for `ink`.
@@ -1025,7 +1029,6 @@ const MARK_MOST: u64 = 1 << 12
 /// The exact picture of an image under the page pixels of `at.box`. `src` is decoded only when it is
 /// needed. None when the image has to go the ordinary way.
 fn area_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Decoded>, at: Place, ink: [f32; 3], dw: f64, dh: f64, stencil: bool, mut keep: Again) -> Option<Picture> needs { std.tasks.Tasks } {
-    let count = at.box.w().to_u64() * at.box.h().to_u64()
     let sm = d.get(o, "SMask")
     let mk = d.get(o, "Mask")
     // Holes and an opacity of its own go sample by sample.
@@ -1044,11 +1047,7 @@ fn area_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
         if area_plane(mut d, res, mask, .None, at, if hard { 2 } else { 1 }, dw, dh, mut none) is .Some(m) { a = move m }
     }
     if matte.len() != v.n || a.rows.is_empty() { return .Some(Picture { box: at.box, v: move v, a: move a }) }
-    let px = texels_of(v.flat(), [], count)
-    unmatte(mut px, a.flat(), matte)
-    let out = Vec.zeroed_u8(px.len())
-    put_dots(px, mut out.view_of_mut())
-    .Some(Picture { box: at.box, v: Plane.of(move out, 4, at.box.w().to_u64()) })
+    .Some(Picture { box: at.box, v: unmatted_plane(move v, move a, matte) })
 }
 fn area_plane(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Decoded>, at: Place, kind: u32, dw: f64, dh: f64, mut keep: Again) -> Option<Plane> needs { std.tasks.Tasks } {
     let w = std.num.max(1, image_int(mut d, o, "Width", "W", 0)).to_u64()
@@ -1072,7 +1071,7 @@ fn area_plane(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Dec
     v
 }
 /// Fewer samples than this may as well be all in memory.
-const FLOW_MIN: u64 = 1 << 20
+const FLOW_MIN: u64 = 1 << 19
 /// The averages of a JPEG whose rows are done with as soon as they come out: the same as [[samples]] and [[area_memory]] give.
 /// None for what is out of the ordinary.
 fn area_flow(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, transform: i64, at: Place, kind: u32, spare: u64) -> Option<Plane> needs { std.tasks.Tasks } {
@@ -1162,7 +1161,7 @@ fn area_blocks(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, dw: f64, dh: f64, ink: 
     if !stencil && (!(sm is .Null) || !(mk is .Null) || int_of(mut d, o, "SMaskInData", 0) != 0) { return .None }
     let w = std.num.clamp(image_int(mut d, o, "Width", "W", 0), 1, AREA_SPAN.to_i64() + 1).to_u64()
     let h = std.num.clamp(image_int(mut d, o, "Height", "H", 0), 1, AREA_SPAN.to_i64() + 1).to_u64()
-    if w * h < STREAM_MIN { return .None }
+    if w * h < BLOCKS_MIN { return .None }
     let .Some(g) = even_grid(w, h, texels_for(w, dw), texels_for(h, dh)) else { return .None }
     let .Some(v) = area_stream(mut d, res, o, g, if stencil { 2 } else { 0 }, true) else { return .None }
     let iv = image_key(mut d, o, "Interpolate", "I")
@@ -1235,7 +1234,7 @@ fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: O
             return at
         }
     }
-    if used >= (if w * h < STREAM_MIN.to_f64() { 1 } else { EXACT_TIMES }) { return NONE }
+    if used >= (if w * h < BLOCKS_MIN.to_f64() { 1 } else { EXACT_TIMES }) { return NONE }
     // Smooth enlargement is for the sampler.
     let iv = image_key(mut d, o, "Interpolate", "I")
     if iv is .Bool(true) && w < dw && h < dh && !fine_mask(mut d, o, dw, dh) { return NONE }

@@ -49,7 +49,7 @@ pub fn Flow.open(d: [u8], max_pixels: u64, denom: u64) -> Option<Flow> {
 }
 
 /// Bytes of planes worked on at a time.
-const WINDOW: u64 = 2u64 << 20
+const WINDOW: u64 = 1u64 << 20
 
 /// The planes of MCU rows `top..`, of which those from `next` on are not in `all` yet.
 struct Window<T> {

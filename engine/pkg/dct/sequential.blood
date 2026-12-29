@@ -10,7 +10,7 @@
 namespace dct
 
 /// Compressed bytes one worker takes per round.
-const PART_BYTES: u64 = 32768
+const PART_BYTES: u64 = 16384
 /// Scans shorter than this are decoded by one worker.
 /// From this size on it pays to make tables of two coefficients.
 const TWIN_BYTES: u64 = 16384

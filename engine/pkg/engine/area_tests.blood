@@ -362,3 +362,25 @@ test "rows that count whole weigh as the others" {
         assert a.first[0] == 255 * (4u64 << a.bits) * (a.ys[1] - a.ys[0])
     }
 }
+
+/// All the numbers of a plane, from 0 to 1.
+fn Plane.flat(move p: Plane) -> Vec<f32> { [v.to_f32() / 255.0f32 for v in p.bytes()] }
+
+test "colors lose their matte in bytes as they do in texels" {
+    provide { std.tasks.PoolTasks } {
+        let r = std.rand.seeded(9)
+        let (w, h) = (131u64, 97u64)
+        for n in [1u64, 3] {
+            let v: Vec<u8> = [r.below(256).to_u8() for _ in 0..w * h * n]
+            let a: Vec<u8> = [std.num.min(r.below(320).saturating_sub(32), 255).to_u8() for _ in 0..w * h]
+            let matte: Vec<f64> = if n == 1 { [0.8] } else { [1.0, 0.25, 0.0] }
+            let px: Vec<f32> = []
+            for i in 0..w * h { for c in 0..3u64 { px.push(v[if n == 1 { i } else { i * 3 + c }].to_f32() / 255.0f32) }; px.push(1.0) }
+            let veil: Vec<f32> = [t.to_f32() / 255.0f32 for t in a]
+            unmatte(mut px, veil, matte)
+            let want = Vec.zeroed_u8(px.len())
+            put_dots(px, mut want.view_of_mut())
+            assert unmatted_plane(Plane.of(move v, n, w), Plane.of(move a, 1, w), matte).bytes() == want
+        }
+    }
+}
