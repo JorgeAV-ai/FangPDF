@@ -192,7 +192,7 @@ test "a big fax read row by row gives the averages of the whole image" {
         let b = std.bytes.of_str("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>\nendobj\ntrailer<</Root 1 0 R>>\n")
         let opened = try cos.Doc.open(b)
         let .Ok(d) = move opened else { assert false; return }
-        let .Some(got) = area_fax(mut d, .Null, .Null, z, p, g, 2) else { assert false; return }
+        let .Some(got) = area_fax(mut d, .Null, .Null, cos.Decoded { data: z.clone(), codec: .None, complete: true }, p, g, 2) else { assert false; return }
         let a = got.flat()
         let t = area_means(Area.of(g, .Bits, 1, [1.0, 0.0]), g, whole, 500, 255).flat()
         assert a == t

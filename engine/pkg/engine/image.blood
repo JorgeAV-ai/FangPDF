@@ -194,7 +194,11 @@ fn image_int(mut d: cos.Doc, o: cos.Obj, long: str, short: str, other: i64) -> i
 }
 
 /// Writes the height `h` in the frame header of a JPEG.
-fn lower(mut v: Vec<u8>, h: u64) -> bool {
+fn lower(mut src: cos.Decoded, file: [u8], h: u64) -> bool {
+    if src.long > 0 { src.data = src.bytes(file).to_vec(); src.long = 0 }
+    lower_in(mut src.data, h)
+}
+fn lower_in(mut v: Vec<u8>, h: u64) -> bool {
     let i: u64 = 2
     while i + 9 < v.len() {
         if v[i] != 255 { return false }
@@ -244,13 +248,13 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
             // Color keys compare exact samples, unless there are too many to keep.
             let part: u64 = if (key is .Arr(_) && w * h <= MAX_EXACT) || spare < 2 { 1 } else if spare < 4 { 2 } else if spare < 8 { 4 } else { 8 }
             // One far bigger than the dictionary says, or whose coefficients would not fit, shows only its averages.
-            let head = try dct.probe(src.data)
+            let head = try dct.probe(src.bytes(d.data))
             let .Ok(info) = head else { return .None }
             // Some scanners do not know the height when they begin and leave the greatest there is.
-            if info.h == 65535 && info.w == w && h > 0 && h < 65535 && lower(mut src.data, h) { info.h = h }
+            if info.h == 65535 && info.w == w && h > 0 && h < 65535 && lower(mut src, d.data, h) { info.h = h }
             let real = info.w * info.h
             if (real > MAX_EXACT && real / 2 > w * h) || (info.progressive && real > MAX_EXACT * 4) { part = 8 }
-            let r = try dct.decode_scaled(src.data, transform, MAX_PIXELS, part)
+            let r = try dct.decode_scaled(src.bytes(d.data), transform, MAX_PIXELS, part)
             let .Ok(im) = move r else { return .None }
             out.w = im.w; out.h = im.h; out.comps = im.comps; out.bpc = 8
             out.rw = real_size(w, part, im.w); out.rh = real_size(h, part, im.h)
@@ -262,13 +266,13 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
         },
         .Jpx => {
             // `fit_comps` drops the components beyond those of the space, and without a space more than five are RGB and something else.
-            let head = try jpx.probe(src.data)
+            let head = try jpx.probe(src.bytes(d.data))
             let .Ok(info) = head else { return .None }
             let halves = halves_for(spare, info.bits)
             // The mean of two indexes says nothing when the colors between them have nothing to do with theirs.
             if out.space is .Some(.Indexed { .. }) && halves > 0 { if out.space is .Some(q) { if !is_ramp(q.lut8()) { halves = 0 } } }
             let colours: u64 = if out.space is .Some(s) { s.comps().to_u64() } else if info.comps > 5 { 3 } else { 0 }
-            let r = try jpx.decode_with(src.data, jpx.Options { max_pixels: MAX_JPX, reduce: halves, colours: colours, indexed: out.space is .Some(.Indexed { .. }) })
+            let r = try jpx.decode_with(src.bytes(d.data), jpx.Options { max_pixels: MAX_JPX, reduce: halves, colours: colours, indexed: out.space is .Some(.Indexed { .. }) })
             let .Ok(im) = move r else { return .None }
             out.w = im.w; out.h = im.h; out.bpc = 8; out.comps = im.comps
             let part = 1u64 << halves.to_u32()
@@ -291,8 +295,9 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
         },
         .Jbig2 { globals } => {
             // Embedded streams must not carry the file header (ISO 32000-1, 7.4.7); other readers refuse them too.
-            if src.data.len() > 4 && src.data[0] == 151 && src.data[1] == 'J' && src.data[2] == 'B' && src.data[3] == '2' { return .None }
-            let r = try jbig2.decode(src.data, globals, w, h)
+            let raw = src.bytes(d.data)
+            if raw.len() > 4 && raw[0] == 151 && raw[1] == 'J' && raw[2] == 'B' && raw[3] == '2' { return .None }
+            let r = try jbig2.decode(src.bytes(d.data), globals, w, h)
             let .Ok(v) = move r else { return .None }
             out.data = move v
             out.bpc = 1
@@ -301,7 +306,7 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
             let q = p
             if q.rows == 0 { q.rows = h.to_i64() }
             if q.columns > MAX_PIXELS.to_i64() { return .None }
-            let _ = codec.ccitt(src.data, q, (w + 7) / 8 * h + 65536, mut out.data)
+            let _ = codec.ccitt(src.bytes(d.data), q, (w + 7) / 8 * h + 65536, mut out.data)
             // What is missing gets filled in below, which must not hide that nearly all of it is.
             if out.data.len() < SCANT && w * h > SCANT_FOR { return .None }
             if q.columns.to_u64() != w && q.columns > 0 {
@@ -730,7 +735,7 @@ fn part_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, dw: f
     let w = std.num.max(0, image_int(mut d, o, "Width", "W", 0)).to_u64()
     let h = std.num.max(0, image_int(mut d, o, "Height", "H", 0)).to_u64()
     if w == 0 || h == 0 || w > MAX_PIXELS / h || w * h < PART_MIN { return .None }
-    let head = try dct.probe(src.data)
+    let head = try dct.probe(src.bytes(d.data))
     let .Ok(info) = head else { return .None }
     if info.progressive || info.w != w || info.h != h || (info.comps != 1 && info.comps != 3) || image_int(mut d, o, "BitsPerComponent", "BPC", 8) != 8 { return .None }
     let cs = image_key(mut d, o, "ColorSpace", "CS")
@@ -739,7 +744,7 @@ fn part_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, dw: f
     let (sx, sy) = blocks(w, h, dw, dh)
     let spare = std.num.min(sx, sy)
     let shrunk: u64 = if spare < 2 { 1 } else if spare < 4 { 2 } else if spare < 8 { 4 } else { 8 }
-    let .Some(f) = dct.Flow.open(src.data, MAX_PIXELS, shrunk) else { return .None }
+    let .Some(f) = dct.Flow.open(src.bytes(d.data), MAX_PIXELS, shrunk) else { return .None }
     if blocks(f.w, f.h, dw, dh) != (1, 1) { return .None }
     let mw = std.num.max(0, int_of(mut d, mask, "Width", 0)).to_u64()
     let mh = std.num.max(0, int_of(mut d, mask, "Height", 0)).to_u64()

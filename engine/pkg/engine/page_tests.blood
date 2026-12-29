@@ -434,9 +434,9 @@ test "the box of a shading bounds its background too" {
 
 test "the height of a JPEG is put where its frame says it" {
     let v = b"\xff\xd8\xff\xe0\x00\x04\xff\xc0\xff\xc2\x00\x0b\x08\xff\xff\x00\x10\x01\x01\x11\x00\x00".to_vec()
-    assert lower(mut v, 0x318) && v[13] == 3 && v[14] == 0x18 && v[7] == 0xc0
+    assert lower_in(mut v, 0x318) && v[13] == 3 && v[14] == 0x18 && v[7] == 0xc0
     let w = b"\xff\xd8\xff\xe0\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00".to_vec()
-    assert !lower(mut w, 5)
+    assert !lower_in(mut w, 5)
 }
 
 test "Brotli streams, with their predictor" {

@@ -730,3 +730,21 @@ test "openings that are never closed are not all read to the end" {
         assert o is .Dict(_) && end == 8
     }
 }
+
+test "a picture is read where it is in the file, unless something else packs it" {
+    provide { std.tasks.PoolTasks } {
+        let s = "%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\n"
+        s.push("3 0 obj<</Filter/DCTDecode/Length 6>>stream\nabcdef\nendstream endobj\n")
+        s.push("4 0 obj<</Filter[/ASCIIHexDecode/DCTDecode]/Length 7>>stream\n616263>\nendstream endobj\n")
+        s.push("5 0 obj<</Length 3>>stream\nxyz\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF")
+        let r = try Doc.open(std.bytes.of_str(s))
+        let .Ok(d) = move r else { assert false; return }
+        for (num, want, there) in [(3u32, "abcdef", true), (4, "abc", false), (5, "xyz", false)] {
+            let p = d.picture(.Ref { num: num, gen: 0 }, 1000)
+            let q = d.stream(.Ref { num: num, gen: 0 }, 1000)
+            assert p.data.is_empty() == there
+            assert p.bytes(d.data) == std.bytes.of_str(want) && q.data.view_of() == std.bytes.of_str(want)
+            assert (p.codec is .Dct { .. }) == (q.codec is .Dct { .. })
+        }
+    }
+}

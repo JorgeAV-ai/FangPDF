@@ -3,7 +3,26 @@ namespace cos
 
 /// What is left of a filter chain at the first image codec.
 pub enum Codec { None, Dct { transform: i64 }, Jpx, Jbig2 { globals: Vec<u8> }, Fax(codec.Fax) }
-pub struct Decoded { pub data: Vec<u8>, pub codec: Codec, pub complete: bool }
+/// `from` and `long` are where the bytes are in the file, and how many, when they are there as they are: see [[Doc.picture]].
+pub struct Decoded { pub data: Vec<u8>, pub codec: Codec, pub complete: bool, pub from: u64 = 0, pub long: u64 = 0 }
+/// The bytes themselves, from the `data` of the document.
+pub fn Decoded.bytes(s: Decoded, file: [u8]) -> [u8] from { s, file } { if s.long > 0 { file[s.from..s.from + s.long] } else { s.data } }
+
+/// The same as [[Doc.stream]], without a copy of what only an image codec has to read.
+pub fn Doc.picture(mut d: Doc, s: Obj, max_out: u64) -> Decoded needs { std.tasks.Tasks } {
+    let o = d.resolve(s)
+    let .Stream(id) = o else { return nothing() }
+    let r = d.ar.streams[id.to_u64()]
+    let fs = filters_of(mut d, r.dict, false)
+    if fs.len() == 1 && (fs[0].kind is .Dct | .Jpx | .Jbig2 | .Fax) {
+        let (from, len) = stream_range(mut d, id)
+        if len > 0 && cipher_for(mut d, r, fs) is .None {
+            let c = image_codec(mut d, fs[0])
+            return Decoded { data: [], codec: move c, complete: true, from: from, long: len }
+        }
+    }
+    d.stream(o, max_out)
+}
 
 @derive(Copy, Eq) priv enum Kind { Flate, Lzw, Brotli, A85, Hex, Rle, Crypt, Dct, Jpx, Jbig2, Fax, Unknown }
 @derive(Copy) priv struct Filter { kind: Kind, parms: Obj }
