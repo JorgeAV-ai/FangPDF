@@ -196,7 +196,7 @@ fn sample(t: Texture, inv_: geo.Mat, taps: u32, bilinear: bool, box: geo.IRect, 
         }
     }
 }
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 fn texel(t: Texture, u: i64, v: i64, w: i64, h: i64) -> simd<f32, 4> {
     let x = u
     let y = v
@@ -642,6 +642,8 @@ fn rasterize_on(move paper: Vec<u8>, book: Book, scene: u32, w: u32, h: u32, fin
     let bins = bin(book.scenes[scene.to_u64()].items, h)
     let idle = std.sync.Mutex.new(std.mem.take(mut crew))
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), line * BAND) { k, mut rows =>
+        // Without a worker if there is nothing to draw: getting one is a wait for the others.
+        if fine == 1 && touched(book, scene, bins, k, w, h).is_empty() { return }
         let wk = crew_take(idle)
         let _ = some_rows(book, scene, bins, k, w, h, fine, mut rows, mut wk)
         crew_put(idle, move wk)
@@ -761,6 +763,12 @@ fn one_band(book: Book, scene: u32, bins: [Vec<u32>], k: u64, w: u32, box: geo.I
                 if p.x1 < box.x1 { one_band(book, scene, bins, k, w, geo.IRect { x0: p.x1, ..box }, mut rows, mut wk) }
                 return
             }
+        }
+    }
+    if !book.clear && wk.shares.is_empty() && !(bins.len() > 0 && bins[k].is_empty()) {
+        if if bins.is_empty() { is_plain(book, scene, every, false, box) } else { is_plain(book, scene, bins[k], true, box) } {
+            if bins.is_empty() { plain_band(book, scene, every, false, w, box, mut rows, mut wk) } else { plain_band(book, scene, bins[k], true, w, box, mut rows, mut wk) }
+            return
         }
     }
     let px = std.mem.take(mut wk.band)

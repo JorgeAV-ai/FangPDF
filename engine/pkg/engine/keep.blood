@@ -143,6 +143,9 @@ fn Ctx.frieze_note(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s: Stat
 
 /// Draws the films that this page makes: every shape has to be flat already.
 fn Ctx.frieze_bake(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
+    let due = false
+    for l in c.keep.loans { if l.scene != NONE { due = true } }
+    if due { c.develop() }
     for l in c.keep.loans {
         if l.scene == NONE { continue }
         let book: view Book = c.book

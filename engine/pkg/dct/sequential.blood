@@ -9,14 +9,18 @@
 /// always the serial one.
 namespace dct
 
-/// Compressed bytes one worker takes per round.
+/// Compressed bytes one worker takes per round: more than the least only if one round is then enough, or to have fewer of them.
+const LEAST_BYTES: u64 = 8192
 const PART_BYTES: u64 = 16384
-/// Scans shorter than this are decoded by one worker.
 /// From this size on it pays to make tables of two coefficients.
 const TWIN_BYTES: u64 = 16384
 /// And from so many bits a block: with fewer most have nothing after their first entry.
 const TWIN_BITS: u64 = 24
-const PARALLEL_BYTES: u64 = 98304
+/// Scans shorter than this are decoded by one worker.
+const PARALLEL_BYTES: u64 = 24576
+/// Bytes of planes that one worker may have to itself, and all of them before what they made is put together.
+const STRIPS_MOST: u64 = 4 << 20
+const STRIPS_ROUND: u64 = 16 << 20
 /// Coefficients one serial round decodes before it hands them to the IDCT.
 const ROUND_COEFFS: u64 = 262144
 
@@ -269,13 +273,129 @@ pub fn sequential_scan<T: Rows + std.Clone + std.Portable + std.Shareable>(ecs: 
     let width = std.num.min(std.tasks.Tasks.width(), 64)
     if ecs.data.len() >= PARALLEL_BYTES && width > 1 {
         if dec.restart > 0 {
-            if ecs.in_order(dec.restart, all) { by_intervals(ecs, dec, plan, width, mut to); return }
+            if ecs.in_order(dec.restart, all) { if to.flows && by_strips(ecs, dec, plan, mut to) { return }; by_intervals(ecs, dec, plan, width, mut to); return }
         } else if ecs.segs.len() == 1 {
             by_guessing(ecs.data, dec, plan, width, mut to)
             return
         }
     }
     serially(ecs, dec, plan, mut to)
+}
+
+/// When some intervals together are whole rows of MCUs, whoever reads them can take them to the end, and nobody waits for
+/// anybody. If smoothing needs the samples next to them, the two rows where one group meets another are left for later.
+/// False, and nothing done, if they are not whole rows.
+priv fn by_strips<T: Rows + std.Clone + std.Portable + std.Shareable>(ecs: Entropy, dec: Decoder, plan: Plan, mut to: Window<T>) -> bool needs { std.tasks.Tasks } {
+    for i in 0..dec.comps.len() { if to.ups[i] is .Nearest { return false } }
+    let every = dec.restart
+    let row = plan.mcus_x * plan.rows
+    let segs = std.num.min(ecs.segs.len(), (plan.total + every - 1) / every)
+    // Each group has tables of its own: no more of them than keep everybody busy.
+    let least = std.num.max(LEAST_BYTES, ecs.data.len() / (std.tasks.Tasks.width() * 4))
+    // Intervals, first and end.
+    let groups: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let bytes: u64 = 0
+    for i in 0..segs {
+        bytes += ecs.segs[i].end - ecs.segs[i].start
+        let done = std.num.min((i + 1) * every, plan.total)
+        if i + 1 < segs && (done % row != 0 || bytes < least) { continue }
+        if (div_up(done, row) - from * every / row) * dec.strip > STRIPS_MOST { return false }
+        if div_up(done, row) > to.top { groups.push((from, i + 1)) }
+        from = i + 1
+        bytes = 0
+    }
+    if groups.len() < 2 { return false }
+    let model = Rows.fresh(to.all)
+    let (top, stop, per, edge, w, h, ups, convert) = (to.top, to.stop, to.per, to.near, to.w, to.h, to.ups, to.convert)
+    // The rows of the image that are asked for.
+    let lo = to.next * per
+    let hi = std.num.min(h, (if stop == dec.mcus_y { stop } else { stop - edge }) * per)
+    // The last MCU row of the round before.
+    let tail: Vec<u8> = []
+    let at: u64 = 0
+    while at < groups.len() {
+        let until = at + 1
+        while until < groups.len() && (div_up(std.num.min(groups[until].1 * every, plan.total), row) - groups[at].0 * every / row) * dec.strip <= STRIPS_ROUND { until += 1 }
+        let made = std.tasks.par_map_dynamic(groups.view_of()[at..until], 1) { g =>
+            let one: T = Rows.fresh(model)
+            let parts: Vec<Part> = [Part.new()]
+            let first = g.0 * every
+            let end = std.num.min(g.1 * every, plan.total)
+            let a = std.num.max(first / row, top)
+            let b = std.num.min(div_up(end, row), stop)
+            if a >= b { return Strips { got: move one, from: a, ends: [] } }
+            let size = dec.strip
+            let planes: Vec<u8> = Vec.zeroed_u8((b - a) * size)
+            // As soon as there are whole rows, their coefficients are not needed.
+            let from_mcu = first
+            for i in g.0..g.1 {
+                let done = std.num.min((i + 1) * every, end)
+                parts[0].interval(ecs.seg(i), dec, plan, done - i * every)
+                if done % row != 0 && done < end { continue }
+                let pieces: Vec<Piece> = [Piece { part: 0, from: 0, count: (done - from_mcu) * plan.count, first: from_mcu * plan.count, dc_add: [0; 4] }]
+                for k in std.num.max(a, from_mcu / row)..std.num.min(b, div_up(done, row)) { place_row_of(dec, plan, parts, pieces, k, row * plan.count, mut planes.slice_mut((k - a) * size, (k - a + 1) * size)) }
+                parts[0].empty()
+                from_mcu = done
+            }
+            let from = std.num.max(lo, if a == top { a * per } else { a * per + edge })
+            let till = std.num.min(hi, if b == stop { b * per } else { b * per - edge })
+            pass_rows(dec, planes, a, ups, convert, w, h, from, till, mut one)
+            let ends: Vec<u8> = []
+            if edge > 0 { ends.push_bytes(planes[0..size]); ends.push_bytes(planes[planes.len() - size..planes.len()]) }
+            Strips { got: move one, from: a, ends: move ends }
+        }
+        // Each goes before the rows of its group.
+        let seams: Vec<u64> = []
+        if edge > 0 { for i in 0..made.len() { seams.push(i) } }
+        let sewn = std.tasks.par_map_dynamic(seams, 4) { i =>
+            let one: T = Rows.fresh(model)
+            let size = dec.strip
+            let above = if i == 0 { tail.view_of() } else if made[i - 1].ends.is_empty() { made[i - 1].ends.view_of() } else { made[i - 1].ends[size..size * 2] }
+            if above.is_empty() || made[i].ends.is_empty() { return one }
+            let planes: Vec<u8> = Vec.with_capacity(size * 2)
+            planes.push_bytes(above)
+            planes.push_bytes(made[i].ends[0..size])
+            let b = made[i].from
+            pass_rows(dec, planes, b - 1, ups, convert, w, h, std.num.max(lo, b * per - edge), std.num.min(hi, b * per + edge), mut one)
+            one
+        }
+        let last = made[made.len() - 1].ends.view_of()
+        let kept: Vec<u8> = if last.is_empty() { [] } else { last[dec.strip..dec.strip * 2].to_vec() }
+        tail = move kept
+        sewn.reverse()
+        for one in move made {
+            let seam = try sewn.pop()
+            if seam.ok() is .Some(q) { Rows.join(mut to.all, move q) }
+            Rows.join(mut to.all, move one.got)
+        }
+        at = until
+    }
+    to.next = stop
+    to.top = stop
+    true
+}
+
+/// What came of a group of intervals from MCU row `from` on: its rows, and if they are needed its first and last MCU rows.
+struct Strips<T> { got: T, from: u64, ends: Vec<u8> }
+
+/// Rows `from..to` of the image, from planes that begin at MCU row `top`.
+priv fn pass_rows<T: Rows>(dec: Decoder, planes: [u8], top: u64, ups: [Up; 4], convert: Convert, w: u64, h: u64, from: u64, to: u64, mut one: T) {
+    if from >= to { return }
+    let line = w * dec.comps.len()
+    let out: Vec<u8> = Vec.zeroed_u8((to - from) * line)
+    render_rows(dec, planes, top, ups, convert, w, h, from, mut out.view_of_mut())
+    Rows.rows(mut one, from, line, out)
+}
+
+/// Reads an interval of `n` MCUs onto the end; those missing are blank.
+priv fn Part.interval(mut p: Part, d: [u8], dec: Decoder, plan: Plan, n: u64) {
+    let goal = p.count + n
+    p.bits = Bits.at_bit(d, 0)
+    p.pred = [0; 4]
+    decode_mcus(d, dec, plan, mut p, n, std.u64.MAX)
+    let missing = goal - p.count
+    p.push_blank(missing, plan.count)
 }
 
 /// Every restart interval is where it should be: hand them out.
@@ -303,14 +423,7 @@ priv fn by_intervals<T: Rows + std.Clone + std.Portable + std.Shareable>(ecs: En
         std.tasks.par_for_chunks_mut(mut busy, 1) { _, mut ps =>
             ps[0].empty()
             for i in ps[0].from..ps[0].to {
-                let d = ecs.seg(i)
-                let n = std.num.min(every, plan.total - i * every)
-                let goal = ps[0].count + n
-                ps[0].bits = Bits.at_bit(d, 0)
-                ps[0].pred = [0; 4]
-                decode_mcus(d, dec, plan, mut ps[0], n, std.u64.MAX)
-                let missing = goal - ps[0].count
-                ps[0].push_blank(missing, plan.count)
+                ps[0].interval(ecs.seg(i), dec, plan, std.num.min(every, plan.total - i * every))
             }
         }
         to.put(dec, plan, parts, pieces)
@@ -344,6 +457,7 @@ priv fn by_guessing<T: Rows + std.Clone + std.Portable + std.Shareable>(d: [u8],
     for _ in 0..width { parts.push(Part.new()) }
     let blocks = plan.count
     let end = d.len() * 8
+    let size = std.num.clamp(d.len() / width + 1, LEAST_BYTES, PART_BYTES)
     let pos: u64 = 0
     let pred: [i32; 4] = [0; 4]
     let sorter = Sorter { chain: 0, pred: [0; 4] }
@@ -353,8 +467,8 @@ priv fn by_guessing<T: Rows + std.Clone + std.Portable + std.Shareable>(d: [u8],
         pieces.clear()
         let left = plan.total - mcu
         let bytes = d.len() - std.num.min(pos / 8, d.len())
-        let used = std.num.clamp((bytes + PART_BYTES / 2) / PART_BYTES, 1, parts.len())
-        let step = if used < parts.len() { bytes / used } else { PART_BYTES }
+        let used = std.num.clamp((bytes + size / 2) / size, 1, parts.len())
+        let step = if used < parts.len() { bytes / used } else { size }
         for i in 0..used {
             parts[i].restart(d, if i == 0 { pos } else { (pos / 8 + i * step) * 8 })
             parts[i].stop = if i + 1 == used && used < parts.len() { end + 1 } else { (pos / 8 + (i + 1) * step) * 8 }

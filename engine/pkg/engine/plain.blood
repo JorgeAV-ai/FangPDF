@@ -1,0 +1,268 @@
+/// Bands of solid colors, letters and photos, straight on the bytes of the page.
+namespace engine
+
+/// Colors that let through what is under them, in a band. Each one rounds, and a faint one may round to nothing: many would add up.
+const FAINT_MOST: u64 = 4
+/// How many times over, on average, the items may paint the band, for the same reason with the edges of thin lines.
+const PLAIN_DEPTH: u64 = 6
+
+/// How many items may reach a part of the band 16 pixels wide. Each one rounds by half a level at most, so where all of them
+/// meet the color is off by 8.
+const PLAIN_PILE: u64 = 16
+
+/// Whether every item of `order` that reaches `box` is one that [[plain_band]] knows how to draw.
+fn is_plain(book: Book, scene: u32, order: [u32], some: bool, box: geo.IRect) -> bool {
+    let items = book.scenes[scene.to_u64()].items.view_of()
+    let n = if some { order.len() } else { items.len() }
+    let faint: u64 = 0
+    let area: u64 = 0
+    let pile: Vec<u64> = Vec.filled(box.w().to_u64() / 16 + 1, 0u64)
+    for k in 0..n {
+        let it: view Item = items[if some { order[k].to_u64() } else { k }]
+        if it.op is .Skip { continue }
+        let b = it.box.meet(box)
+        if b.is_empty() { continue }
+        if !(it.blend is .Normal) || it.smask != NONE { return false }
+        area += area4(b)
+        if it.alpha < 1.0 { faint += 1 }
+        if faint > FAINT_MOST || area > area4(box) * PLAIN_DEPTH { return false }
+        let (from, to) = ((b.x0 - box.x0).to_u64() / 16, (b.x1 - 1 - box.x0).to_u64() / 16)
+        // The letters of a text, spread over it.
+        let more = if it.op is .Text { it.mate.to_u64() / (to - from + 1) + 1 } else { 1u64 }
+        for c in from..to + 1 { pile[c] += more; if pile[c] > PLAIN_PILE { return false } }
+        if it.op is .Text { if it.source != NONE { return false }; continue }
+        if it.op is .Fill && it.source == NONE && it.shape != NONE && it.mate == 0 { continue }
+        if it.op is .Image && it.mate == 0 && it.source != NONE && is_photo_source(book, it.source, b) { continue }
+        return false
+    }
+    true
+}
+/// Whether [[photo_bytes]] can draw source `k` over `b`.
+fn is_photo_source(book: Book, k: u32, b: geo.IRect) -> bool {
+    match book.sources[k.to_u64()] {
+        .Texture(_) => true,
+        .Tile(u) => u.tint[0] * u.tint[1] * u.tint[2] == 1.0 && book.sources[u.texture.to_u64()] is .Texture(_),
+        .Picture(pb) => {
+            let p = pb.view()
+            p.box.meet(b) == b && p.ink is .None && p.a.rows.is_empty() && (p.v.n == 3 || p.v.n == 1) && p.v.raw.is_empty()
+        },
+        _ => false,
+    }
+}
+/// Draws one of those under the coverage of `m`. `rows` as in [[plain_band]].
+@overflow(wrap)
+fn photo_bytes(book: Book, it: Item, m: rast.Mask, w: u32, mut rows: [u8], mut wk: Worker) {
+    let b = m.box
+    let wide = b.w().to_u64()
+    let line = w.to_u64() * 3
+    let first = ((b.y0.to_u64() % BAND) * w.to_u64() + b.x0.to_u64()) * 3
+    let high = b.h().to_u64()
+    if book.sources[it.source.to_u64()] is .Picture(pb) {
+        let p = pb.view()
+        let from = (b.x0 - p.box.x0).to_u64()
+        for y in 0..high {
+            let v = p.v.row((b.y0 - p.box.y0).to_u64() + y)
+            photo_row(mut rows[first + y * line..first + y * line + wide * 3], v[from * p.v.n..(from + wide) * p.v.n], p.v.n, m.data.view_of()[y * wide..(y + 1) * wide], it.alpha)
+        }
+        return
+    }
+    let whole = it.alpha >= 1.0 && uniform(m.data) && m.data[0] == 255
+    let px = std.mem.take(mut wk.rows)
+    match book.sources[it.source.to_u64()] {
+        .Texture(q) => {
+            let t = q.view()
+            if whole && near_bytes(t, t.inv, t.taps, t.bilinear, b, line, mut rows[first..]) { wk.rows = move px; return }
+            sample(t, t.inv, t.taps, t.bilinear, b, mut px)
+        },
+        .Tile(u) => if book.sources[u.texture.to_u64()] is .Texture(q) {
+            let t = q.view()
+            if whole && near_bytes(t, u.inv, u.taps, u.bilinear, b, line, mut rows[first..]) { wk.rows = move px; return }
+            sample(t, u.inv, u.taps, u.bilinear, b, mut px)
+        },
+        _ => {},
+    }
+    if px.len() >= area4(b) { for y in 0..high {
+        colors_row(mut rows[first + y * line..first + y * line + wide * 3], px.view_of()[y * wide * 4..(y + 1) * wide * 4], m.data.view_of()[y * wide..(y + 1) * wide], it.alpha)
+    } }
+    wk.rows = move px
+}
+/// Opaque pixels of `n` bytes over those of the page.
+@overflow(wrap)
+fn photo_row(mut dst: [u8], src: [u8], n: u64, cov: [u8], alpha: f32) {
+    if n == 3 && alpha >= 1.0 && uniform(cov) && cov[0] == 255 { let _ = std.slice.copy_bytes(mut dst, src); return }
+    let k = share_of(alpha)
+    for i in 0..cov.len() {
+        let c = cov[i].to_u64()
+        if c == 0 { continue }
+        let s = if n == 3 { src[i * 3].to_u64() | src[i * 3 + 1].to_u64() << 21 | src[i * 3 + 2].to_u64() << 42 } else { src[i].to_u64() * 0x0000_0400_0020_0001 }
+        lay_word(mut dst, i * 3, s, (c * k + 32768) >> 16)
+    }
+}
+/// Premultiplied colors over the bytes of the page.
+@overflow(wrap)
+fn colors_row(mut dst: [u8], src: [f32], cov: [u8], alpha: f32) {
+    if alpha >= 1.0 {
+        // The edges of a photo may cover part of a pixel: what is between them goes as it is.
+        let (lo, hi) = (0u64, cov.len())
+        while lo < hi && cov[lo] != 255 { lo += 1 }
+        while hi > lo && cov[hi - 1] != 255 { hi -= 1 }
+        if hi > lo && uniform(cov[lo..hi]) && all_opaque(src[lo * 4..hi * 4]) {
+            row_rgb8(src[lo * 4..hi * 4], mut dst[lo * 3..hi * 3])
+            if lo > 0 { colors_over(mut dst[0..lo * 3], src[0..lo * 4], cov[0..lo], alpha) }
+            if hi < cov.len() { colors_over(mut dst[hi * 3..], src[hi * 4..], cov[hi..], alpha) }
+            return
+        }
+    }
+    colors_over(mut dst, src, cov, alpha)
+}
+@overflow(wrap)
+fn colors_over(mut dst: [u8], src: [f32], cov: [u8], alpha: f32) {
+    let k = alpha / 255.0f32
+    let (top, half, zero, one) = (std.simd.f32x4.splat(255.0), std.simd.f32x4.splat(0.5), std.simd.f32x4.splat(0.0), std.simd.f32x4.splat(1.0))
+    // As in [[row_rgb8]], and the four bytes after them as they were.
+    let sorted = std.simd.u8x16.from_array([0, 4, 8, 1, 5, 9, 2, 6, 10, 3, 7, 11, 255, 255, 255, 255])
+    let after = std.simd.u8x16.from_array([255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 12, 13, 14, 15])
+    let bytes = [0u8; 16]
+    let n = cov.len()
+    let i: u64 = 0
+    while i < n {
+        if i + 6 <= n {
+            let (c0, c1, c2, c3) = (cov[i].to_f32() * k, cov[i + 1].to_f32() * k, cov[i + 2].to_f32() * k, cov[i + 3].to_f32() * k)
+            let (a0, a1, a2, a3) = (src[i * 4 + 3] * c0, src[i * 4 + 7] * c1, src[i * 4 + 11] * c2, src[i * 4 + 15] * c3)
+            if a0 + a1 + a2 + a3 <= 0.0 { i += 4; continue }
+            let s0 = std.simd.f32x4.load_slice(src, i * 4) * std.simd.f32x4.splat(c0) * top
+            let s1 = std.simd.f32x4.load_slice(src, i * 4 + 4) * std.simd.f32x4.splat(c1) * top
+            let s2 = std.simd.f32x4.load_slice(src, i * 4 + 8) * std.simd.f32x4.splat(c2) * top
+            let s3 = std.simd.f32x4.load_slice(src, i * 4 + 12) * std.simd.f32x4.splat(c3) * top
+            let old = std.simd.u8x16.load_slice(dst, i * 3)
+            if a0 < 1.0 || a1 < 1.0 || a2 < 1.0 || a3 < 1.0 {
+                s0 = s0 + under(dst, i * 3) * (one - std.simd.f32x4.splat(a0))
+                s1 = s1 + under(dst, i * 3 + 3) * (one - std.simd.f32x4.splat(a1))
+                s2 = s2 + under(dst, i * 3 + 6) * (one - std.simd.f32x4.splat(a2))
+                s3 = s3 + under(dst, i * 3 + 9) * (one - std.simd.f32x4.splat(a3))
+            }
+            let (a, b, c, d) = (whole_u8(s0 + half, zero, top), whole_u8(s1 + half, zero, top), whole_u8(s2 + half, zero, top), whole_u8(s3 + half, zero, top))
+            std.simd.u32x4.store(a | (b << std.simd.u32x4.splat(8)) | (c << std.simd.u32x4.splat(16)) | (d << std.simd.u32x4.splat(24)), mut bytes, 0)
+            std.simd.u8x16.store_slice(std.simd.u8x16.swizzle(std.simd.u8x16.load(bytes, 0), sorted) | std.simd.u8x16.swizzle(old, after), mut dst, i * 3)
+            i += 4
+            continue
+        }
+        let c = cov[i].to_f32() * k
+        let a = src[i * 4 + 3] * c
+        if a > 0.0 {
+            let v = whole_u8(std.simd.f32x4.load_slice(src, i * 4) * std.simd.f32x4.splat(c) * top + under(dst, i * 3) * std.simd.f32x4.splat(1.0f32 - a) + half, zero, top)
+            for j in 0..3u64 { dst[i * 3 + j] = std.simd.u32x4.to_array(v)[j].to_u8() }
+        }
+        i += 1
+    }
+}
+@inline(always) @overflow(wrap)
+fn under(dst: [u8], at: u64) -> simd<f32, 4> { std.simd.f32x4.from_array([dst[at].to_f32(), dst[at + 1].to_f32(), dst[at + 2].to_f32(), 0.0]) }
+@overflow(wrap)
+fn all_opaque(px: [f32]) -> bool {
+    let i: u64 = 0
+    while i + 16 <= px.len() {
+        if px[i + 3] < 1.0 || px[i + 7] < 1.0 || px[i + 11] < 1.0 || px[i + 15] < 1.0 { return false }
+        i += 16
+    }
+    while i + 4 <= px.len() { if px[i + 3] < 1.0 { return false }; i += 4 }
+    true
+}
+/// What a step of coverage is worth under `alpha`, in 4096ths of 65536ths.
+fn share_of(alpha: f32) -> u64 { (std.f32.clamp(alpha, 0.0, 1.0).to_f64() * 268435456.0 / 255.0 + 0.5).to_u64() }
+/// `a` 4096ths of a color over that of the page. Its three bytes go in a word, 21 bits each: one times that takes 20.
+@inline(always) @overflow(wrap)
+fn lay_word(mut dst: [u8], at: u64, word: u64, a: u64) {
+    let d = dst[at].to_u64() | dst[at + 1].to_u64() << 21 | dst[at + 2].to_u64() << 42
+    let v = (d * (4096 - a) + word * a + (2048u64 | 2048u64 << 21 | 2048u64 << 42)) >> 12
+    dst[at] = (v & 255).to_u8()
+    dst[at + 1] = ((v >> 21) & 255).to_u8()
+    dst[at + 2] = ((v >> 42) & 255).to_u8()
+}
+
+/// Draws the band. `rows`: its bytes, white, `w` pixels to a row.
+@overflow(wrap)
+fn plain_band(book: Book, scene: u32, order: [u32], some: bool, w: u32, box: geo.IRect, mut rows: [u8], mut wk: Worker) needs { color.Jit } {
+    let stack: Vec<ClipEntry> = []
+    let n = if some { order.len() } else { book.scenes[scene.to_u64()].items.len() }
+    let at: u64 = 0
+    let letter: u32 = 0
+    while at < n {
+        let i = if some { order[at].to_u64() } else { at }
+        at += 1
+        wk.ticks += 1
+        if (wk.ticks & 7) == 0 && book.deadline.late() { break }
+        let it = book.scenes[scene.to_u64()].items[i]
+        if it.op is .Skip { continue }
+        if it.op is .Text {
+            let all = it.box.meet(box)
+            let k = letter
+            while k <= it.mate && book.box_of(it.shape + k).meet(all).is_empty() { k += 1 }
+            if k > it.mate { letter = 0; continue }
+            if k < it.mate { letter = k + 1; at -= 1 } else { letter = 0 }
+            it.shape += k
+            it.mate = 0
+            it.box = book.box_of(it.shape).meet(all)
+        }
+        let b = it.box.meet(box)
+        if b.is_empty() || (it.clip != NONE && !clip_mask(book, scene, it.clip, i.to_i64(), box, mut stack, wk.shares, mut wk.scratch)) { continue }
+        if it.shape != NONE && it.smooth && it.source == NONE && b.w() == 1 && b.h() == 1 && it.clip == NONE {
+            if book.speck(it.shape, b, if it.even_odd { rast.Rule.EvenOdd } else { rast.Rule.NonZero }) is .Some(v) {
+                let to = ((b.y0.to_u64() % BAND) * w.to_u64() + b.x0.to_u64()) * 3
+                solid_bytes(mut rows[to..to + 3], [v], it.rgb, it.alpha)
+                continue
+            }
+        }
+        let rule = if it.even_odd { rast.Rule.EvenOdd } else { rast.Rule.NonZero }
+        let shared = it.shape != NONE && book.cast(it.shape, mut wk.spare)
+        if it.shape == NONE || it.source != NONE {} else if !shared { b = rast.narrow(book.edges[book.own(it.shape)], b) } else if !book.is_letter(it.shape) { b = rast.narrow(wk.spare, b) }
+        if b.is_empty() { continue }
+        let m = std.mem.replace(mut wk.mask, rast.Mask.new())
+        if it.shape == NONE { solid_mask(b, mut m) } else if shared { rast.fill(wk.spare, rule, b, it.smooth, mut wk.scratch, mut m) } else { rast.fill(book.edges[book.own(it.shape)], rule, b, it.smooth, mut wk.scratch, mut m) }
+        limit(book, it, stack, box, mut m, mut wk)
+        b = m.box
+        let wide = b.w().to_u64()
+        if b.is_empty() {} else if it.source != NONE { photo_bytes(book, it, m, w, mut rows, mut wk) } else { for y in b.y0..b.y1 {
+            let r = (y - b.y0).to_u64() * wide
+            let to = ((y.to_u64() % BAND) * w.to_u64() + b.x0.to_u64()) * 3
+            solid_bytes(mut rows[to..to + wide * 3], m.data.view_of()[r..r + wide], it.rgb, it.alpha)
+        } }
+        wk.mask = move m
+    }
+    drop_clips(mut stack, 0, mut wk.scratch)
+}
+
+/// [[row_solid]] on bytes.
+@overflow(wrap)
+fn solid_bytes(mut dst: [u8], cov: [u8], rgb: [f32; 3], alpha: f32) {
+    let n = cov.len()
+    if dst.len() < n * 3 { return }
+    let ink = [0u32; 3]
+    for c in 0..3u64 { ink[c] = (std.f32.clamp(rgb[c], 0.0, 1.0) * 255.0f32 + 0.5f32).to_u32() }
+    let pat = [0u8; 48]
+    for i in 0..48u64 { pat[i] = ink[i % 3].to_u8() }
+    let (p, q, r) = (std.simd.u8x16.load(pat, 0), std.simd.u8x16.load(pat, 16), std.simd.u8x16.load(pat, 32))
+    let word = ink[0].to_u64() | ink[1].to_u64() << 21 | ink[2].to_u64() << 42
+    let k = share_of(alpha)
+    let opaque = alpha >= 1.0
+    let i: u64 = 0
+    while i < n {
+        if i + 16 <= n {
+            let v = std.simd.u8x16.load_slice(cov, i)
+            if std.simd.boolx16.all(v == std.simd.u8x16.splat(0)) { i += 16; continue }
+            if opaque && std.simd.boolx16.all(v == std.simd.u8x16.splat(255)) {
+                std.simd.u8x16.store_slice(p, mut dst, i * 3)
+                std.simd.u8x16.store_slice(q, mut dst, i * 3 + 16)
+                std.simd.u8x16.store_slice(r, mut dst, i * 3 + 32)
+                i += 16
+                continue
+            }
+        }
+        let e = std.num.min(n, i + 16)
+        while i < e {
+            let c = cov[i].to_u64()
+            if c != 0 { lay_word(mut dst, i * 3, word, (c * k + 32768) >> 16) }
+            i += 1
+        }
+    }
+}

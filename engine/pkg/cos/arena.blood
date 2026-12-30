@@ -30,6 +30,9 @@ priv struct Arena {
     /// The dictionary and the array that stand for all the empty ones, plus one.
     no_dict: u32 = 0
     no_arr: u32 = 0
+    /// Values an object may have open at once, and whether the last one had more and was dropped.
+    most: u64 = 0xffff_ffff_ffff
+    burst: bool = false
 }
 /// Bytes that what was parsed takes, more or less.
 priv fn arena_bytes(ar: Arena) -> u64 { (ar.items.len() + ar.arrs.len() + ar.dicts.len() + ar.strs.len()) * 16 + ar.entries.len() * 24 + ar.index.len() * 4 + ar.bytes.len() }
@@ -332,7 +335,15 @@ priv fn parse_value(s: [u8], from: u64, mut ar: Arena) -> (Obj, u64) {
             }
         }
         if ar.frames.len() == floor { return (v, at) }
-        if over == 0 { ar.stack.push(v) }
+        if over == 0 {
+            if ar.stack.len() - base >= ar.most {
+                ar.stack = []
+                ar.frames.truncate(floor)
+                ar.burst = true
+                return (.Null, at)
+            }
+            ar.stack.push(v)
+        }
     }
     // Unfinished: close what is open.
     let v: Obj = .Null

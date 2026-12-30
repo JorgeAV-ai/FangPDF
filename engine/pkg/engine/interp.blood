@@ -111,6 +111,15 @@ pub struct Ctx {
     exact: Map<u64, Exact>,
     kept: Again,
     exact_bytes: u64 = 0,
+    /// Photos to be worked out before anything is drawn, with their sources, and the packed bytes they hold.
+    negatives: Vec<(u32, Negative)> = [],
+    negative_bytes: u64 = 0,
+    /// Images that the page uses, but for the smallest.
+    photos: u64 = 0,
+    /// And those with [[STAMP_MIN]] samples or more.
+    stamps: u64 = 0,
+    /// How much waits: see [[NEGATIVES]].
+    negative_load: u64 = 0,
     joining: Joining = Joining {},
     /// Form tiles still to be drawn, how many of them are inside one another, and the most so far in what is being read.
     ovens: Vec<Oven>,

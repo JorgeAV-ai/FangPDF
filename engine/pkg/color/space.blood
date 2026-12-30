@@ -170,6 +170,7 @@ const SWOP_WIDE: [f32; 26244] = {
 /// Bytes of sRGB for each value of a byte-sized component.
 priv fn level(v: f32) -> u8 { if v > 0.0 { if v < 1.0 { (v * 255.0 + 0.5).to_u8() } else { 255 } } else { 0 } }
 priv fn rgb_lut(s: Space, entries: u64, scale: f64) -> Vec<u8> {
+    if tint_lut(s, entries, scale) is .Some(v) { return move v }
     let lut = Vec.with_capacity_u8(entries * 3)
     for i in 0..entries {
         let c: [f64; 1] = [i.to_f64() * scale]
@@ -179,6 +180,32 @@ priv fn rgb_lut(s: Space, entries: u64, scale: f64) -> Vec<u8> {
         lut.push(level(v[2]))
     }
     lut
+}
+/// [[rgb_lut]] of a tint worked out by a program, or of a palette of them: the program runs once for all, with the same results.
+priv fn tint_lut(s: Space, entries: u64, scale: f64) -> Option<Vec<u8>> {
+    let base: view Space = s
+    if s is .Indexed { base: b, .. } { base = b.view() }
+    let .Tint { n, alt, func, .. } = base else { return .None }
+    let .Calc { domain, range, prog } = func.view() else { return .None }
+    let ins = prog.inputs.to_u64()
+    let outs = prog.outputs.to_u64()
+    if entries > BATCH { return .None }
+    let xs = Vec.filled(ins * entries, 0.0f64)
+    for i in 0..entries {
+        let v = i.to_f64() * scale
+        let c: Vec<f64> = match s { .Indexed { base, hival, table } => palette_color(base.view(), table, if v > 0.0 { std.num.min((v + 0.5).to_u64(), hival.to_u64()) } else { 0 }), _ => [v] }
+        for j in 0..ins { xs[j * entries + i] = bound(if j < std.num.min(n, MAX_COMPS).to_u64() { unit(at_or(c, j, 0.0)) } else { 0.0 }, domain, j) }
+    }
+    let ws = Work.new()
+    let got: Vec<f64> = []
+    provide { Jit.Off } { prog.run(xs, entries, mut ws, mut got) }
+    if got.len() != outs * entries { return .None }
+    let lut = Vec.with_capacity_u8(entries * 3)
+    for i in 0..entries {
+        let y: Vec<f64> = [bound(got[k * entries + i], range, k) for k in 0..outs]
+        for x in rgb_at(alt.view(), y, 1) { lut.push(level(x)) }
+    }
+    .Some(move lut)
 }
 /// Are they all below sixteen?
 @overflow(wrap) priv fn all_small(src: [u8]) -> bool {
@@ -406,6 +433,8 @@ pub struct Toned {
     priv light: Vec<Light> = []
 }
 priv struct Light { r: [f32; 256], g: [f32; 256], b: [f32; 256], to: [f64; 9] }
+/// None of them yet.
+pub fn Toned.none() -> Toned { Toned { lut: [] } }
 pub fn Space.ready(s: Space) -> Toned {
     let k = Toned { lut: s.lut8() }
     match s {

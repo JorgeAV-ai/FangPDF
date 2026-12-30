@@ -371,3 +371,45 @@ test "points dropped near a corner do not move its tip" {
     let fine = stroke_ink(p, st, geo.Mat.identity(), 0.0001, 0.0, view)
     assert apart_most(a, mask_of(fine.edges, .NonZero, view), view) <= 4
 }
+
+test "thin lines side by side are one thick line" (seed: u64) {
+    let s = seed * 613 + 5
+    for round in 0..10u64 {
+        // Upright or lying, one way or the other, and turned over.
+        let lying = round % 2 == 1
+        let m = if round % 3 == 0 { geo.Mat.identity() } else if round % 3 == 1 { geo.Mat { a: 0.9, d: -1.1, e: 2.3, f: 52.7 } } else { geo.Mat { a: 0.0, b: 0.8, c: -1.2, d: 0.0, e: 54.1, f: 3.9 } }
+        let st = Stroke { width: 0.3 + rnd(mut s) * 2.0, cap: if round % 4 < 2 { .Butt } else { .Square }, join: .Miter, miter: 10.0 }
+        let p = geo.Path.new()
+        let pile = Pile { lines: [], m }
+        let n: u64 = 12
+        let at = 6.0 + rnd(mut s) * 6.0
+        for line in 0..2u64 {
+            let (a, b) = (5.0 + rnd(mut s) * 5.0, 30.0 + rnd(mut s) * 10.0)
+            for i in 0..n {
+                let k = at + line.to_f64() * 20.0 + i.to_f64() * 0.11
+                let v: Vec<f64> = if lying { [a, k, b, k] } else { [k, a, k, b] }
+                if i % 3 == 2 { v = [v[2], v[3], v[0], v[1]] }
+                p.move_to(v[0], v[1]); p.line_to(v[2], v[3])
+                pile.line(v, st, false)
+            }
+        }
+        let got = stroke(p, st, m, 0.01, 0.0)
+        assert got.lines.len() <= 2 * 4 * 4
+        compare(got, pile.lines, 5.0, 0.12, "round $round w ${st.width}")
+    }
+}
+
+test "lines that only cross or are apart stay as they are" {
+    let st = Stroke { width: 2.0, cap: .Butt, join: .Miter, miter: 10.0 }
+    let p = geo.Path.new()
+    let m = geo.Mat.identity()
+    let pile = Pile { lines: [], m }
+    for v in [[10.0f64, 5.0, 10.0, 40.0], [11.0, 5.0, 11.0, 39.0], [5.0, 20.0, 45.0, 20.0], [5.0, 30.0, 25.0, 30.0], [30.0, 30.0, 45.0, 30.0], [30.0, 5.0, 40.0, 15.0]] {
+        p.move_to(v[0], v[1]); p.line_to(v[2], v[3])
+        let q: Vec<f64> = [v[0], v[1], v[2], v[3]]
+        pile.line(q, st, false)
+    }
+    let got = stroke(p, st, m, 0.01, 0.0)
+    assert got.lines.len() > 5 * 2 * 4
+    compare(got, pile.lines, 5.0, 0.12, "apart")
+}

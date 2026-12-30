@@ -773,3 +773,33 @@ test "what was read last is forgotten, and its numbers are not given again" {
     d.forget(from, to)
     assert d.get(c, "M") == Obj.Int(12)
 }
+
+test "a list of millions of nothing in an object stream is dropped while it is read" {
+    provide { std.tasks.PoolTasks } {
+        let many = "<<>>".repeat(9 << 20)
+        let text = "4 0 5 ${many.len() + 3} [$many] [1 2 3]"
+        let head = text.find("[") ?? 0
+        let z = std.compress.deflate.deflate_zlib(std.bytes.of_str(text))
+        let b: Vec<u8> = []
+        b.push_str("%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Long 4 0 R/Short 5 0 R>>\nendobj\n")
+        let at = b.len()
+        b.push_str("6 0 obj\n<</Type/ObjStm/N 2/First $head/Filter/FlateDecode/Length ${z.len()}>>\nstream\n")
+        b.push_bytes(z)
+        b.push_str("\nendstream\nendobj\n")
+        let rows: Vec<u8> = []
+        let entry: Vec<(u64, u64, u64)> = [(0, 0, 0), (1, 9, 0), (1, 0, 0), (1, 0, 0), (2, 6, 0), (2, 6, 1), (1, at, 0), (1, b.len(), 0)]
+        entry[2].1 = std.bytes.find(b, 0, b.len(), b"2 0 obj")
+        entry[3].1 = std.bytes.find(b, 0, b.len(), b"3 0 obj")
+        for e in entry { rows.push(e.0.to_u8()); rows.push_u24_be(e.1.to_u32()); rows.push(e.2.to_u8()) }
+        let end = b.len()
+        b.push_str("7 0 obj\n<</Type/XRef/W[1 3 1]/Size 8/Root 1 0 R/Length ${rows.len()}>>\nstream\n")
+        b.push_bytes(rows)
+        b.push_str("\nendstream\nendobj\nstartxref\n$end\n%%EOF")
+        let d = Doc.open(b)?
+        let page = load(mut d, 3)
+        assert d.get(page, "Long") is .Null
+        let short = d.get(page, "Short")
+        assert d.nums(short) == [1.0, 2.0, 3.0]
+        assert arena_bytes(d.ar) < 1 << 20 && d.ar.stack.is_empty()
+    }
+}

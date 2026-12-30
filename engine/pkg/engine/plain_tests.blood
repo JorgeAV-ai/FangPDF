@@ -1,0 +1,71 @@
+namespace engine
+
+/// The largest difference between two rows of bytes.
+fn bytes_apart(a: [u8], b: [u8]) -> i32 { let d = 0i32; for i in 0..a.len() { d = std.num.max(d, (a[i].to_i32() - b[i].to_i32()).abs()) }; d }
+
+test "a color on bytes is the color by way of floats" {
+    let s: u64 = 5
+    for n in [1u64, 15, 16, 17, 64, 83] { for alpha in [1.0f32, 0.5, 0.03, 0.0] {
+        let cov: Vec<u8> = []
+        // Runs inside, outside and in between.
+        for i in 0..n { cov.push(if i < 20 { 255u8 } else if i < 40 { 0u8 } else { (dice(mut s) * 255.9).to_u8() }) }
+        let got: Vec<u8> = []
+        for _ in 0..n * 3 { got.push((dice(mut s) * 255.9).to_u8()) }
+        let px: Vec<f32> = []
+        for i in 0..n { for c in 0..3u64 { px.push(got[i * 3 + c].to_f32() / 255.0f32) }; px.push(1.0) }
+        let ink: [f32; 3] = [0.2, 1.0, 0.0]
+        solid_bytes(mut got.view_of_mut(), cov, ink, alpha)
+        row_solid(mut px.view_of_mut(), cov, ink, alpha, .Normal)
+        let want: Vec<u8> = Vec.filled(n * 3, 0u8)
+        row_rgb8(px, mut want.view_of_mut())
+        assert bytes_apart(got, want) <= 1
+    } }
+}
+
+test "pixels of a photo on bytes are those by way of floats" {
+    let s: u64 = 9
+    for n in [1u64, 5, 16, 37] { for solid in [true, false] { for alpha in [1.0f32, 0.4] {
+        let cov: Vec<u8> = []
+        let (src, raw): (Vec<f32>, Vec<u8>) = ([], [])
+        for i in 0..n {
+            cov.push(if solid { if i == 0 || i + 2 > n { 90u8 } else { 255u8 } } else if i % 5 == 0 { 0u8 } else { (dice(mut s) * 255.9).to_u8() })
+            for _ in 0..3 { let v = (dice(mut s) * 255.9).to_u8(); raw.push(v); src.push(v.to_f32() / 255.0f32) }
+            src.push(1.0)
+        }
+        let under: Vec<u8> = []
+        for _ in 0..n * 3 { under.push((dice(mut s) * 255.9).to_u8()) }
+        let px: Vec<f32> = []
+        for i in 0..n { for c in 0..3u64 { px.push(under[i * 3 + c].to_f32() / 255.0f32) }; px.push(1.0) }
+        let (a, b) = (under.clone(), under.clone())
+        photo_row(mut a.view_of_mut(), raw, 3, cov, alpha)
+        colors_row(mut b.view_of_mut(), src, cov, alpha)
+        row_source(mut px.view_of_mut(), src, cov, alpha, .Normal)
+        let want: Vec<u8> = Vec.filled(n * 3, 0u8)
+        row_rgb8(px, mut want.view_of_mut())
+        assert bytes_apart(a, want) <= 1
+        assert bytes_apart(b, want) <= 1
+    } } }
+}
+
+test "colors that are not opaque let the page through" {
+    // Half of a premultiplied white, and nothing.
+    let src: [f32; 8] = [0.5, 0.5, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0]
+    let dst: [u8; 6] = [0, 100, 200, 7, 8, 9]
+    colors_row(mut dst, src, [255u8, 255], 1.0)
+    assert (dst[0].to_i32() - 128).abs() <= 1 && (dst[1].to_i32() - 178).abs() <= 1 && (dst[2].to_i32() - 228).abs() <= 1
+    assert dst[3] == 7 && dst[4] == 8 && dst[5] == 9
+    assert !all_opaque(src)
+}
+
+test "faint edges piled on one spot still add up" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // Each covers a hundredth of a column of pixels. All together leave it black; bytes one at a time would stop at 40 or so.
+        // The white makes the band as wide as the page.
+        let c = "1 g 0 0 100 100 re f 0 g\n"
+        for _ in 0..400 { c.push("50 0 .01 100 re f\n") }
+        assert at(shot("", "", c, ""), 50, 50)[0] < 10
+        // A few give the same either way.
+        let few = at(shot("", "", "0 g 50 0 .5 100 re f", ""), 50, 50)[0].to_i32()
+        assert (few - 127).abs() <= 2
+    }
+}

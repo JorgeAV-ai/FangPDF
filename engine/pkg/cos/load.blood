@@ -33,8 +33,9 @@ priv const MAX_STM: u64 = 0x2000_0000
 /// asks for more.
 priv const STM_FIRST: u64 = 0x80_0000
 priv const STM_MORE: u64 = 8
-/// Room for the objects of long object streams.
-priv const ARENA_MOST: u64 = 0x6000_0000
+/// Room for the objects of long object streams, and the values each may have: a list of empty ones takes many times its bytes.
+priv const ARENA_MOST: u64 = 0x2000_0000
+priv const VALUES_MOST: u64 = 1 << 23
 
 priv fn new_doc(data: [u8]) -> Doc {
     Doc {
@@ -145,7 +146,17 @@ priv fn load_packed(mut d: Doc, num: u32, stm: u32, idx: u64) -> Option<Obj> {
             let long = d.stms[k].bytes.len() >= STM_FIRST
             // Objects of many megabytes hold no page: enough of them would fill the memory.
             if long && arena_bytes(d.ar) > ARENA_MOST { return .Some(.Null) }
+            // An object is read with nothing else half read, so all the values open are its own.
+            let any = d.ar.most
+            if long { d.ar.most = VALUES_MOST }
             let (v, end) = parse_packed(d.stms, k, i, mut d.ar)
+            d.ar.most = any
+            if d.ar.burst {
+                d.ar.burst = false
+                let to = mark(d.ar)
+                d.forget(from, to)
+                return .Some(.Null)
+            }
             if d.stms[k].whole || end < d.stms[k].bytes.len() { return .Some(v) }
             // It goes on past what has been decoded.
             let to = mark(d.ar)

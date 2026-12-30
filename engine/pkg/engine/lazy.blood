@@ -324,6 +324,7 @@ fn Ctx.bake(mut c: Ctx) needs { std.tasks.Tasks, color.Jit } {
     }
     let todo = std.mem.take(mut c.ovens)
     let kilns = std.mem.take(mut c.kilns)
+    if !todo.is_empty() || !kilns.is_empty() { c.develop() }
     c.kiln_ready(kilns)
     let level: u32 = 1
     let left = todo.len() + kilns.len()

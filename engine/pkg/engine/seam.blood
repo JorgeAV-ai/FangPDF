@@ -97,7 +97,8 @@ fn sew_rows(book: Book, scene: u32, it: Item, box: geo.IRect, mut layer: Layer, 
     let t = std.mem.replace(mut w.needle, Needle {})
     let n = box.w().to_u64()
     let h = box.h().to_u64()
-    while t.sum.len() < area4(box) { t.sum.push(0.0) }
+    // All zero in between, so a longer one is as good.
+    if t.sum.len() < area4(box) { t.sum = Vec.filled(area4(box), 0.0f32) }
     t.from.clear()
     t.to.clear()
     for _ in 0..h { t.from.push(n); t.to.push(0) }

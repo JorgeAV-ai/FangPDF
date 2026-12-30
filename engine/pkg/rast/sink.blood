@@ -9,6 +9,8 @@ priv const HUGE: f64 = 1.0e60
 struct Sink {
     e: Edges
     pts: Vec<f64> = []
+    /// A contour that may still grow: see [[Sink.end_box]].
+    held: Vec<f64> = []
     tmp: Vec<f64> = []
     x0: f64, y0: f64, x1: f64, y1: f64
     key: u32 = 0
@@ -38,8 +40,48 @@ fn Sink.new(view: geo.IRect) -> Sink {
     s.pts.push(y)
 }
 
+/// The sides of a contour of four points along the axes, and whether it turns to the left; none for others.
+@overflow(wrap)
+priv fn box_of(p: [f64]) -> Option<([f64; 4], bool)> {
+    if p.len != 8 { return .None }
+    let tall = p[0] == p[2] && p[4] == p[6] && p[1] == p[7] && p[3] == p[5]
+    let wide = p[1] == p[3] && p[5] == p[7] && p[0] == p[6] && p[2] == p[4]
+    if !tall && !wide { return .None }
+    let turn = (p[2] - p[0]) * (p[5] - p[3]) - (p[3] - p[1]) * (p[4] - p[2])
+    if !(turn != 0.0) { return .None }
+    .Some(([std.f64.min(p[0], p[4]), std.f64.min(p[1], p[5]), std.f64.max(p[0], p[4]), std.f64.max(p[1], p[5])], turn > 0.0))
+}
+/// [[Sink.end]] for one side of a line that is to be filled NonZero. Many programs draw a thick line as thin ones side by side,
+/// each over most of the one before: those that together are still a box are stored as that box, and not one by one.
+@overflow(wrap)
+fn Sink.end_box(mut s: Sink) {
+    let .Some((b, turn)) = box_of(s.pts) else { s.end(); return }
+    if box_of(s.held) is .Some((a, same)) {
+        let beside = a[1] == b[1] && a[3] == b[3] && b[0] <= a[2] && b[2] >= a[0]
+        let along = a[0] == b[0] && a[2] == b[2] && b[1] <= a[3] && b[3] >= a[1]
+        if turn == same && (beside || along) {
+            for i in 0..8u64 {
+                let k = i & 1
+                s.held[i] = if s.held[i] == a[k] { std.f64.min(a[k], b[k]) } else { std.f64.max(a[k + 2], b[k + 2]) }
+            }
+            s.pts.clear()
+            return
+        }
+    }
+    s.release()
+    std.mem.swap(mut s.held, mut s.pts)
+}
+/// Stores what is held.
+fn Sink.release(mut s: Sink) {
+    if s.held.is_empty() { return }
+    let next = std.mem.take(mut s.pts)
+    std.mem.swap(mut s.pts, mut s.held)
+    s.end()
+    s.pts = move next
+}
 /// Closes the contour collected so far and stores its edges.
 fn Sink.end(mut s: Sink) {
+    s.release()
     let n = s.pts.len()
     if n < 6 {
         s.pts.clear()

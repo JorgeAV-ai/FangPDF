@@ -342,3 +342,24 @@ test "many colors of a profile of four inks are those of one by one" {
         for k in 0..3u64 { assert (out[k * n + i] - c[k]).abs() < 1.0e-4 }
     }
 }
+test "the tables of tints worked out by a program are their colors one by one" {
+    let two: Box<Space> = Box.new(.Tint {
+        n: 2, alt: Box.new(Space.Cmyk), none: false,
+        func: Box.new(Func.Calc { domain: [0.0, 1.0, 0.0, 1.0], range: [0.0, 1.0, 0.0, 0.8, 0.0, 1.0, 0.1, 1.0], prog: Program.compile_in("{ 2 copy mul 3 1 roll 360 mul sin 0.2 }", [0.0, 1.0, 0.0, 1.0], 4)? })
+    })
+    // Fewer colors than values, and the last one cut short.
+    let table: Vec<u8> = [(i * 37 % 256).to_u8() for i in 0..199u64]
+    let all: [Space; 2] = [
+        .Tint { n: 1, alt: Box.new(Space.Rgb), none: false, func: Box.new(Func.Calc { domain: [0.0, 0.9], range: [0.0, 1.0, 0.2, 1.0, 0.0, 1.0], prog: Program.compile_in("{ dup 0.5 gt { dup mul } { 0.7 exch sub } ifelse dup dup 0.3 add exch 2 div }", [0.0, 0.9], 3)? }) },
+        .Indexed { base: move two, hival: 99, table: move table },
+    ]
+    for s in all {
+        let lut = s.lut8()
+        assert lut.len() == 768 && tint_lut(s, 256, 1.0) is .Some(_)
+        let scale = if s is .Indexed { .. } { 1.0 } else { 1.0 / 255.0 }
+        for i in 0..256u64 {
+            let c = s.rgb([i.to_f64() * scale])
+            for k in 0..3u64 { assert lut[i * 3 + k] == level(c[k]) }
+        }
+    }
+}

@@ -368,6 +368,7 @@ fn Ctx.draw_cell(mut c: Ctx, mut d: cos.Doc, g: Motif, ink: Ink, to: geo.Mat, tw
     c.grain = coarse
     c.knock = knock
     c.under = under
+    c.develop()
     (rasterize_rgba(c.book, sc, tw, th), mixes)
 }
 /// Whether all there is in a texture is white, more or less opaque.

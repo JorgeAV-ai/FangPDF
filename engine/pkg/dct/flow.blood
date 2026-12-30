@@ -8,7 +8,7 @@ pub trait Rows {
     fn fresh(proto: Self) -> Self from {};
     /// Whole rows, the first of them number `y`.
     fn rows(mut s: Self, y: u64, line: u64, data: [u8]);
-    /// `next` holds rows right after those of `s`.
+    /// `next` holds rows right after those of `s`, or none.
     fn join(mut s: Self, move next: Self);
 }
 
@@ -16,6 +16,9 @@ pub trait Rows {
 pub struct Flow { pub w: u64, pub h: u64, pub comps: u64, priv dec: Decoder, priv scan: Scan, priv ecs: Entropy, priv denom: u64, priv from: u64 = 0, priv to: u64 = 0 }
 /// Only the rows `from`..`to` will be looked at: those far from them need not come, nor be right.
 pub fn Flow.only(mut f: Flow, from: u64, to: u64) { f.from = std.num.min(from, f.h); f.to = std.num.min(to, f.h) }
+
+/// Bytes it holds.
+pub fn Flow.held(f: Flow) -> u64 { f.ecs.data.cap() }
 
 /// Only for images of one sequential scan with every component: the rest need all of the file before their first row.
 pub fn Flow.open(d: [u8], max_pixels: u64, denom: u64) -> Option<Flow> {
@@ -91,7 +94,9 @@ priv fn Window.grow<T>(mut s: Window<T>, dec: Decoder, to: u64) {
 priv fn Window.hand_out<T: Rows + std.Clone + std.Portable + std.Shareable>(mut s: Window<T>, dec: Decoder, done: u64) needs { std.tasks.Tasks } {
     let limit = if done >= dec.mcus_y { dec.mcus_y } else { done.saturating_sub(s.near) }
     if limit <= s.next { return }
-    let group = std.num.max(1, 262144 / dec.strip)
+    // Big enough to be worth waking someone, and small enough that few rows are shared out too.
+    let size = std.num.clamp((limit - s.next) * dec.strip / std.tasks.Tasks.width(), 131072, 262144)
+    let group = std.num.max(1, size / dec.strip)
     let parts: Vec<(u64, u64)> = []
     let a = s.next
     while a < limit { let b = std.num.min(limit, a + group); if a * s.per < s.h { parts.push((a, b)) }; a = b }

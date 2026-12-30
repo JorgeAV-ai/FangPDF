@@ -63,17 +63,18 @@ def test_user_unit(tmp_path, unit, size):
     assert png_size(file) == size
 
 
-def test_pixels(pdf, tmp_path):
-    (file,) = fastpdf.render_pdf(pdf, tmp_path, dpi=72, pages=[0])
+def pixels(file):
+    """The rows of an RGB PNG."""
     data, pos, idat = file.read_bytes(), 8, b""
     while pos < len(data):
         (length,) = struct.unpack(">I", data[pos : pos + 4])
         if data[pos + 4 : pos + 8] == b"IDAT":
             idat += data[pos + 8 : pos + 8 + length]
         pos += length + 12
-    raw, stride, rows = zlib.decompress(idat), 200 * 3, []
+    width, height = png_size(file)
+    raw, stride, rows = zlib.decompress(idat), width * 3, []
     previous = bytes(stride)
-    for y in range(100):
+    for y in range(height):
         kind, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1 :][:stride])
         for x in range(stride):
             a = line[x - 3] if x >= 3 else 0
@@ -82,6 +83,12 @@ def test_pixels(pdf, tmp_path):
             line[x] = (line[x] + (0, a, b, (a + b) // 2, paeth)[kind]) % 256
         rows.append(line)
         previous = bytes(line)
+    return rows
+
+
+def test_pixels(pdf, tmp_path):
+    (file,) = fastpdf.render_pdf(pdf, tmp_path, dpi=72, pages=[0])
+    rows = pixels(file)
     assert tuple(rows[90][30:33]) == (255, 0, 0)  # bottom left: red, not blue
     assert tuple(rows[10][30:33]) == (255, 255, 255)
 
@@ -90,6 +97,37 @@ def test_selected_pages_as_jpeg(pdf, tmp_path):
     files = fastpdf.render_pdf(pdf, tmp_path, pages=[29, 0, 0], format="jpeg")
     assert [f.name for f in files] == ["doc-0030.jpg", "doc-0001.jpg"]
     assert files[0].read_bytes().startswith(b"\xff\xd8\xff")
+
+
+def test_photo_in_a_tile(tmp_path):
+    """The photos of a page are worked out late, but a tile that has one is drawn before that."""
+    red = tmp_path / "red.pdf"
+    red.write_bytes(make_pdf([(1600, 1600)]).replace(b"0 0 800 800 re", b"0 0 1600 1600 re"))
+    (jpeg,) = fastpdf.render_pdf(red, tmp_path, dpi=72, format="jpeg")
+    photo, tile = jpeg.read_bytes(), b"q 50 0 0 50 0 0 cm /P Do Q"
+    page = b"/Pattern cs /T scn 0 0 200 200 re f q 100 0 0 100 0 200 cm /P Do Q"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R"
+        b" /Resources << /Pattern << /T 5 0 R >> /XObject << /P 6 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n%b\nendstream" % (len(page), page),
+        b"<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 50 50] /XStep 50 /YStep 50"
+        b" /Resources << /XObject << /P 6 0 R >> >> /Length %d >>\nstream\n%b\nendstream"
+        % (len(tile), tile),
+        b"<< /Type /XObject /Subtype /Image /Width 1600 /Height 1600 /ColorSpace /DeviceRGB"
+        b" /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n%b\nendstream"
+        % (len(photo), photo),
+    ]
+    path = tmp_path / "tile.pdf"
+    body = b"".join(b"%d 0 obj\n%b\nendobj\n" % item for item in enumerate(objects, 1))
+    path.write_bytes(b"%PDF-1.7\n" + body + b"trailer << /Root 1 0 R >>\n%%EOF")
+    (file,) = fastpdf.render_pdf(path, tmp_path, dpi=72)
+    rows = pixels(file)
+    for x, y in [(50, 50), (25, 125), (175, 275)]:
+        r, g, b = rows[y][x * 3 : x * 3 + 3]
+        assert r > 250 and g < 5 and b < 5
+    assert tuple(rows[50][450:453]) == (255, 255, 255)
 
 
 def test_concurrent_calls(pdf, tmp_path):

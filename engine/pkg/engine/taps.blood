@@ -64,6 +64,8 @@ fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut
     let sums: Vec<f32> = []
     let held = std.u64.MAX
     let twin: Vec<bool> = []
+    // Whether they are all alike.
+    let flat = false
     // Texels seen more than once are looked up in the table only once.
     let lit: Vec<f32> = []
     let first: u64 = 0
@@ -79,8 +81,9 @@ fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut
             let across = std.num.max(l, r) + 1 - first
             if across * 3 < w * n * 2 {
                 lit = Vec.filled(across * 4, 0.0f32)
-                // Enlarged, a pixel sees one texel or two next to each other, each some times.
-                if std.f64.abs(m.a) <= 1.0 {
+                // Unless they are smaller than the space between its first and last samples, a pixel sees one texel or two next to
+                // each other, each some times.
+                if std.f64.abs(m.a) * (n - 1).to_f64() <= n.to_f64() {
                     for x in 0..w {
                         let (a, b) = (cols[x * n], cols[(x + 1) * n - 1])
                         let some: u64 = 0
@@ -122,22 +125,31 @@ fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut
                 while e < n && rows[e] == rows[j] { e += 1 }
                 if held != rows[j] {
                     held = rows[j]
-                    for i in 0..lit.len() / 4 { std.simd.f32x4.store_slice(t.tone_at(held + first + i, bytes), mut lit, i * 4) }
-                    if !pairs.is_empty() {
-                        for x in a..b {
-                            let q = pairs[x]
-                            std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(lit, q.a.to_u64()) * std.simd.f32x4.splat(q.k) + std.simd.f32x4.load_slice(lit, q.b.to_u64()) * std.simd.f32x4.splat(q.q), mut sums, x * 4)
-                        }
-                    } else { for x in a..b {
-                        if x > a && twin[x] { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(sums, (x - 1) * 4), mut sums, x * 4); continue }
-                        let acc = std.simd.f32x4.splat(0.0)
-                        let here = cols.view_of()[x * n..(x + 1) * n]
-                        if !lit.is_empty() { for c in here { acc = acc + std.simd.f32x4.load_slice(lit, (c.to_u64() - first) * 4) } }
-                        else if bytes == 0 { for c in here { acc = acc + std.simd.f32x4.load_slice(px, (held + c.to_u64()) * 4) } }
-                        else if bytes == 1 { for c in here { acc = acc + std.simd.f32x4.load_slice(tone, raw[held + c.to_u64()].to_u64() * 4) } }
-                        else { for c in here { acc = acc + t.tone_at(held + c.to_u64(), bytes) } }
-                        std.simd.f32x4.store_slice(acc, mut sums, x * 4)
-                    } }
+                    // Paper has many rows of texels with nothing on them.
+                    let was_flat = flat
+                    let before = if sums.is_empty() { std.simd.f32x4.splat(0.0) } else { std.simd.f32x4.load_slice(sums, 0) }
+                    flat = bytes == 1 && !lit.is_empty() && raw[held + first..held + first + lit.len() / 4 - 1] == raw[held + first + 1..held + first + lit.len() / 4]
+                    if flat {
+                        let one = std.simd.f32x4.load_slice(tone, raw[held + first].to_u64() * 4) * std.simd.f32x4.splat(n.to_f32())
+                        if !was_flat || std.simd.f32x4.to_array(one) != std.simd.f32x4.to_array(before) { for x in 0..w { std.simd.f32x4.store_slice(one, mut sums, x * 4) } }
+                    } else {
+                        for i in 0..lit.len() / 4 { std.simd.f32x4.store_slice(t.tone_at(held + first + i, bytes), mut lit, i * 4) }
+                        if !pairs.is_empty() {
+                            for x in a..b {
+                                let q = pairs[x]
+                                std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(lit, q.a.to_u64()) * std.simd.f32x4.splat(q.k) + std.simd.f32x4.load_slice(lit, q.b.to_u64()) * std.simd.f32x4.splat(q.q), mut sums, x * 4)
+                            }
+                        } else { for x in a..b {
+                            if x > a && twin[x] { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(sums, (x - 1) * 4), mut sums, x * 4); continue }
+                            let acc = std.simd.f32x4.splat(0.0)
+                            let here = cols.view_of()[x * n..(x + 1) * n]
+                            if !lit.is_empty() { for c in here { acc = acc + std.simd.f32x4.load_slice(lit, (c.to_u64() - first) * 4) } }
+                            else if bytes == 0 { for c in here { acc = acc + std.simd.f32x4.load_slice(px, (held + c.to_u64()) * 4) } }
+                            else if bytes == 1 { for c in here { acc = acc + std.simd.f32x4.load_slice(tone, raw[held + c.to_u64()].to_u64() * 4) } }
+                            else { for c in here { acc = acc + t.tone_at(held + c.to_u64(), bytes) } }
+                            std.simd.f32x4.store_slice(acc, mut sums, x * 4)
+                        } }
+                    }
                 }
                 let times = std.simd.f32x4.splat((e - j).to_f32()) * k
                 if j == 0 { for x in a..b { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(sums, x * 4) * times, mut dst, line + x * 4) } }
@@ -373,6 +385,27 @@ fn sample_smooth(t: Texture, m: geo.Mat, n: u64, box: geo.IRect, mut out: Vec<f3
     let two: Vec<f32> = Vec.filled(w * 4, 0.0f32)
     let held = [std.i64.MIN, std.i64.MIN]
     for y in 0..box.h().to_u64() {
+        if n == 2 {
+            // Most times both rows of samples fall between the same two of texels: one pass, with the sums in the same order.
+            let y0 = (box.y0.to_i64() + y.to_i64()).to_f64()
+            let (v, z) = (m.apply(0.0, y0 + 0.5 * step).1 - 0.5, m.apply(0.0, y0 + 1.5 * step).1 - 0.5)
+            let f = std.f64.floor(v)
+            if std.f64.floor(z) == f {
+                let at = f.to_i64()
+                if held[0] != at {
+                    if held[1] == at { std.mem.swap(mut one, mut two); held = [held[1], held[0]] } else { stretch(t, cols, n, at, tw, th, mut one.view_of_mut()); held[0] = at }
+                }
+                if held[1] != at + 1 { stretch(t, cols, n, at + 1, tw, th, mut two.view_of_mut()); held[1] = at + 1 }
+                let (av, aw) = (std.simd.f32x4.splat((v - f).to_f32()), std.simd.f32x4.splat((z - f).to_f32()))
+                let to = out.slice_mut(y * w * 4, (y + 1) * w * 4)
+                for x in 0..w {
+                    let top = std.simd.f32x4.load_slice(one, x * 4)
+                    let more = std.simd.f32x4.load_slice(two, x * 4) - top
+                    std.simd.f32x4.store_slice((top + more * av + top + more * aw) * k, mut to, x * 4)
+                }
+                continue
+            }
+        }
         std.slice.fill(mut sums.view_of_mut(), 0.0f32)
         for j in 0..n {
             let v = m.apply(0.0, (box.y0.to_i64() + y.to_i64()).to_f64() + (j.to_f64() + 0.5) * step).1

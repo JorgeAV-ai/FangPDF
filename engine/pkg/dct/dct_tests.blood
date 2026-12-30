@@ -184,6 +184,8 @@ test "long scans decode the same on one worker and on many" {
     let files: Vec<Vec<u8>> = [
         noise(1200, 1000, 1, 0x11, false, 0), noise(900, 800, 3, 0x22, true, 0), noise(800, 800, 3, 0x11, true, 0),
         noise(600, 640, 4, 0x11, false, 0), noise(900, 900, 3, 0x21, true, 7),
+        // Barely long enough.
+        noise(620, 520, 3, 0x22, true, 0), noise(600, 560, 1, 0x11, false, 0), noise(400, 380, 4, 0x11, false, 0),
     ]
     for f in files { assert f.len() > PARALLEL_BYTES }
     let one = provide { std.tasks.Tasks.Deterministic } { hash_all(files)? }
@@ -291,7 +293,7 @@ priv struct Heap { from: u64, next: u64, data: Vec<u8>, whole: bool }
 impl Rows for Heap {
     fn fresh(proto: Self) -> Self { Heap { from: 0, next: 0, data: [], whole: true } }
     fn rows(mut s: Self, y: u64, line: u64, data: [u8]) { s.from = y; s.next = y + data.len() / line; s.data.push_bytes(data) }
-    fn join(mut s: Self, move next: Self) { s.whole = s.whole && next.whole && (s.data.is_empty() || next.from == s.next); s.next = next.next; s.data.push_bytes(next.data) }
+    fn join(mut s: Self, move next: Self) { if next.data.is_empty() { return }; s.whole = s.whole && next.whole && (s.data.is_empty() || next.from == s.next); s.next = next.next; s.data.push_bytes(next.data) }
 }
 
 test "rows handed out as they come are those of the whole image" {
@@ -301,6 +303,10 @@ test "rows handed out as they come are those of the whole image" {
     for luma in [0x11u8, 0x21, 0x12, 0x22] { files.push(noise(1500, 1100, 3, luma, false, 0)) }
     files.push(noise(1500, 1100, 1, 0x11, false, 0))
     files.push(noise(1500, 1100, 3, 0x22, false, 50))
+    // And in more than one round.
+    files.push(noise(3600, 3300, 3, 0x22, false, 225))
+    // Intervals that are whole rows of MCUs, several, or half of one.
+    files.push(noise(1500, 1100, 3, 0x22, false, 94)); files.push(noise(1500, 1100, 3, 0x12, false, 376)); files.push(noise(1500, 1100, 3, 0x21, false, 47)); files.push(noise(1500, 1100, 1, 0x11, false, 188))
     let cut = files[small + 3].clone()
     cut.truncate(cut.len() / 2)
     files.push(move cut)
@@ -308,7 +314,7 @@ test "rows handed out as they come are those of the whole image" {
         let flowed: u64 = 0
         for i in 0..files.len() {
             for denom in [1u64, 2, 4, 8] {
-                let im = decode_scaled(files[i], -1, 100000000, denom)?
+                let im = provide { std.tasks.Tasks.Deterministic } { decode_scaled(files[i], -1, 100000000, denom)? }
                 let .Some(f) = Flow.open(files[i], 100000000, denom) else { assert i < small; continue }
                 assert f.w == im.w && f.h == im.h && f.comps == im.comps
                 let got = f.run(-1, Heap { from: 0, next: 0, data: [], whole: true })
@@ -327,13 +333,14 @@ test "with only some rows asked for, those are the same" {
     // With restart markers too.
     files.push(noise(700, 900, 3, 0x22, false, 50))
     files.push(noise(700, 900, 1, 0x11, false, 7))
+    files.push(noise(700, 900, 3, 0x22, false, 44)); files.push(noise(700, 900, 3, 0x12, false, 176)); files.push(noise(700, 900, 3, 0x11, false, 44))
     let cut = files[3].clone()
     cut.truncate(cut.len() / 2)
     files.push(move cut)
     provide { std.tasks.PoolTasks } {
         for data in files {
             for denom in [1u64, 2, 4, 8] {
-                let im = decode_scaled(data, -1, 100000000, denom)?
+                let im = provide { std.tasks.Tasks.Deterministic } { decode_scaled(data, -1, 100000000, denom)? }
                 let line = im.w * im.comps
                 for part in [(0u64, 1u64), (0, im.h / 3), (im.h / 3, im.h / 2), (im.h / 2, im.h / 2 + 1), (im.h - 1, im.h), (5, im.h + 9)] {
                     let .Some(f) = Flow.open(data, 100000000, denom) else { assert false; continue }

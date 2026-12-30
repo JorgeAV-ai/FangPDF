@@ -74,7 +74,7 @@ pub fn Doc.stream_shared(mut d: Doc, s: Obj, max_out: u64) -> Decoded needs { st
 /// Below this many packed bytes in all, waking others takes longer than the work.
 const FETCH_LEAST: u64 = 24_000
 /// Most packed bytes of one stream: a big one is spread over the workers by itself.
-const FETCH_MOST: u64 = 400_000
+const FETCH_MOST: u64 = 4_000_000
 /// What [[Doc.fetch]] decoded of the stream that starts at `from`, if it did.
 fn Doc.fetched_at(mut d: Doc, from: u64) -> Option<Decoded> {
     for i in 0..d.fetched.len() { if d.fetched[i].0 == from { let (_, v) = d.fetched.swap_remove(i) catch { _ => return .None }; return .Some(move v) } }

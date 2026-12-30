@@ -240,6 +240,7 @@ fn Stroker.path(mut t: Stroker, p: geo.Path, m: geo.Mat, dash: Dash) {
         }
     }
     t.subpath(false, m, dash)
+    t.sink.release()
     t.stack = move stack
 }
 
@@ -640,7 +641,7 @@ fn Stroker.outline(mut t: Stroker, nodes: [Node], closed: bool) {
             t.put(right[k - 2], right[k - 1])
             k -= 2
         }
-        t.sink.end()
+        if n == 2 && cap != .Round { t.sink.end_box() } else { t.sink.end() }
     }
     t.left = left
     t.right = right

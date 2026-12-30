@@ -354,22 +354,31 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
     .Some(move out)
 }
 
-/// Pixels whose colors are worked out at a time.
-const COLOR_STEP: u64 = 1 << 18
-/// Pixels of three samples or more to RGB where they are.
-fn in_place(space: color.Space, comps: u64, n: u64, mut v: Vec<u8>) {
-    let part: Vec<u8> = []
+/// Pixels whose colors one worker works out at a time.
+const COLOR_STEP: u64 = 1 << 15
+/// Pixels of three samples or more to RGB where they are: as many at once as there are workers, so that little else is held.
+fn in_place(space: color.Space, comps: u64, n: u64, mut v: Vec<u8>) needs { std.tasks.Tasks } {
+    let tables = space.ready()
+    let round = COLOR_STEP * std.tasks.Tasks.width()
     let i: u64 = 0
     while i < n {
-        let k = std.num.min(n - i, COLOR_STEP)
-        space.rgb8(v.view_of()[i * comps..(i + k) * comps], k, mut part)
-        let _ = std.slice.copy_bytes(mut v.slice_mut(i * 3, (i + k) * 3), part)
-        i += k
+        let end = std.num.min(n, i + round)
+        let from: Vec<u64> = []
+        for k in 0..(end - i + COLOR_STEP - 1) / COLOR_STEP { from.push(i + k * COLOR_STEP) }
+        let src = v.view_of()
+        let done = std.tasks.par_map_dynamic(from, 1) { a =>
+            let k = std.num.min(end - a, COLOR_STEP)
+            let part: Vec<u8> = []
+            space.rgb8_with(tables, src[a * comps..(a + k) * comps], k, mut part)
+            part
+        }
+        // What is written over has been read in this round or before.
+        for part in done { let _ = std.slice.copy_bytes(mut v.slice_mut(i * 3, i * 3 + part.len()), part); i += part.len() / 3 }
     }
     v.truncate(n * 3)
 }
 /// Full-resolution RGB (or gray) plus alpha.
-fn to_pixels(mut d: cos.Doc, o: cos.Obj, move s: Samples) -> Pixels {
+fn to_pixels(mut d: cos.Doc, o: cos.Obj, move s: Samples) -> Pixels needs { std.tasks.Tasks } {
     let n = s.w * s.h
     let dv = image_key(mut d, o, "Decode", "D")
     let decode = d.nums(dv)
@@ -421,7 +430,7 @@ fn reindex(decode: [f64], bpc: u64, mut bytes: Vec<u8>) {
 }
 
 /// One 8-bit plane (soft masks and stencils): the image's own gray values.
-fn to_plane(mut d: cos.Doc, o: cos.Obj, move s: Samples, stencil: bool) -> Vec<u8> {
+fn to_plane(mut d: cos.Doc, o: cos.Obj, move s: Samples, stencil: bool) -> Vec<u8> needs { std.tasks.Tasks } {
     let dv = image_key(mut d, o, "Decode", "D")
     let decode = d.nums(dv)
     if stencil {

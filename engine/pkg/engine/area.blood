@@ -151,7 +151,11 @@ impl codec.Lines for Area {
 impl dct.Rows for Area {
     fn fresh(proto: Self) -> Self { codec.RowFold.fresh(proto) }
     @overflow(wrap)
-    fn rows(mut s: Self, y: u64, line: u64, data: [u8]) { for i in 0..data.len() / line { s.add(y + i, y + i + 1, data[i * line..(i + 1) * line]) } }
+    fn rows(mut s: Self, y: u64, line: u64, data: [u8]) {
+        for i in 0..data.len() / line { s.add(y + i, y + i + 1, data[i * line..(i + 1) * line]) }
+        // Here, and not when they are joined, which only one worker does.
+        s.settle()
+    }
     fn join(mut s: Self, move next: Self) { codec.RowFold.join(mut s, move next) }
 }
 impl jpx.RowSink for Area {
@@ -705,7 +709,16 @@ fn area_rows(move proto: Area, g: SampleGrid, data: [u8], stride: u64, pad: u8) 
     let model = codec.RowFold.fresh(proto)
     let done = std.tasks.par_map_dynamic(parts, 1) { r =>
         let a: Area = codec.RowFold.fresh(model)
-        for y in r.0..r.1 { a.add(y, y + 1, data[y * stride..(y + 1) * stride]) }
+        let y = r.0
+        while y < r.1 {
+            // Drawings have many rows alike, which are added at once.
+            let row = data[y * stride..(y + 1) * stride]
+            let end = y + 1
+            while end < r.1 && data[end * stride..(end + 1) * stride] == row { end += 1 }
+            a.add(y, end, row)
+            y = end
+        }
+        a.settle()
         a
     }
     let all: Area = move proto
@@ -885,6 +898,8 @@ fn area_memory(mut d: cos.Doc, o: cos.Obj, mut s: Samples, at: Place, kind: u32)
 }
 fn no_samples() -> Samples { Samples { w: 0, h: 0, comps: 1, bpc: 8, data: [], space: .None, alpha: [], rw: 0.0, rh: 0.0 } }
 
+/// Bytes that the rows of a fax may take while they are averaged.
+const FAX_ROOM: u64 = 8 << 20
 /// The averages of a big fax, row by row. None when the ordinary way has to see to it.
 fn area_fax(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, p: codec.Fax, g: SampleGrid, kind: u32) -> Option<Plane> needs { std.tasks.Tasks } {
     // As in `samples`.
@@ -902,6 +917,13 @@ fn area_fax(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, p: codec
     let q = p
     q.rows = if p.rows > 0 { std.num.min(p.rows, need.to_i64()) } else { need.to_i64() }
     let a = Area.of(g, .Bits, 1, lo_hi)
+    // Reading them is for one worker, but averaging them takes longer, and it is for all if there is room for the rows.
+    let line = (p.columns.to_u64() + 7) / 8
+    if line * need <= FAX_ROOM && std.tasks.Tasks.width() > 1 {
+        let all: Vec<u8> = Vec.with_capacity(line * need)
+        let _ = codec.ccitt(src.bytes(d.data), q, std.u64.MAX, mut all)
+        return .Some(area_means(move a, g, all, line, if q.black_is_1 { 0 } else { 255 }))
+    }
     let (_, seen) = codec.ccitt_rows(src.bytes(d.data), q, std.u64.MAX, mut a)
     if seen < need { a.add(seen, need, Vec.filled((g.w + 7) / 8, if q.black_is_1 { 0u8 } else { 255u8 })) }
     a.settle()
@@ -1088,10 +1110,34 @@ const FLOW_MIN: u64 = 1 << 19
 /// The averages of a JPEG whose rows are done with as soon as they come out: the same as [[samples]] and [[area_memory]] give.
 /// None for what is out of the ordinary.
 fn area_flow(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, transform: i64, at: Place, kind: u32, spare: u64) -> Option<Plane> needs { std.tasks.Tasks } {
+    let .Some(q) = flow_of(mut d, res, o, src, transform, at, kind, spare, FLOW_MIN) else { return .None }
+    .Some(q.plane())
+}
+/// An image ready to be averaged, but for the tables of its colors: nothing else of the file is needed.
+struct Negative { from: Raw, model: Area, grid: SampleGrid }
+/// What it comes from: a JPEG, or samples in rows of `stride` bytes.
+enum Raw { Jpeg(dct.Flow, i64), Rows(Vec<u8>, u64) }
+fn Negative.plane(q: Negative) -> Plane needs { std.tasks.Tasks } {
+    let model: Area = codec.RowFold.fresh(q.model)
+    // Working out the colors of its samples takes long for some spaces: it is done here, next to the other images.
+    if q.model.form is .Other(p) { model.form = .Other(Paints { lut: p.space.ready(), ..p.clone() }) }
+    match q.from {
+        .Jpeg(flow, transform) => {
+            let all = flow.run(transform, move model)
+            all.settle()
+            Area.means(move all, q.grid)
+        },
+        .Rows(data, stride) => area_means(move model, q.grid, data, stride, 0),
+    }
+}
+/// Bytes it holds.
+fn Negative.held(q: Negative) -> u64 { match q.from { .Jpeg(flow, _) => flow.held(), .Rows(data, _) => data.cap() } }
+/// `least`: samples from which it is worth it.
+fn flow_of(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, transform: i64, at: Place, kind: u32, spare: u64, least: u64) -> Option<Negative> needs { std.tasks.Tasks } {
     let w = std.num.max(0, image_int(mut d, o, "Width", "W", 0)).to_u64()
     let h = std.num.max(0, image_int(mut d, o, "Height", "H", 0)).to_u64()
     let part: u64 = if spare < 2 { 1 } else if spare < 4 { 2 } else if spare < 8 { 4 } else { 8 }
-    if w == 0 || h == 0 || w > MAX_PIXELS / h || w * h / (part * part) < FLOW_MIN { return .None }
+    if w == 0 || h == 0 || w > MAX_PIXELS / h || w * h / (part * part) < least { return .None }
     let key = mask_of(mut d, o)
     if key is .Arr(_) { return .None }
     let head = try dct.probe(src.bytes(d.data))
@@ -1117,12 +1163,11 @@ fn area_flow(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, transfo
     } else {
         n = 3
         lo_hi = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]
-        form = .Other(Paints { space: space.clone(), comps: f.comps, bpc: 8, how: Unpacker.of(f.w * f.comps, f.comps, 8, decode, space is .Indexed { .. }), decode: move decode, lut: space.ready() })
+        form = .Other(Paints { space: space.clone(), comps: f.comps, bpc: 8, how: Unpacker.of(f.w * f.comps, f.comps, 8, decode, space is .Indexed { .. }), decode: move decode, lut: color.Toned.none() })
     }
     f.only(g.ys[0] >> g.bits, (g.ys[g.ys.len() - 1] >> g.bits) + 1)
-    let all = f.run(transform, Area.of(g, move form, n, lo_hi))
-    all.settle()
-    .Some(Area.means(move all, g))
+    let model = Area.of(g, move form, n, lo_hi)
+    .Some(Negative { from: .Jpeg(move f, transform), model: move model, grid: move g })
 }
 /// The same for a JPEG 2000 of one tile.
 fn area_waves(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, at: Place, kind: u32, spare: u64) -> Option<Plane> needs { std.tasks.Tasks } {
@@ -1258,7 +1303,22 @@ fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: O
     if id != 0 { c.exact.insert(id, Exact { times: used + 1, m: m, tint: tint }) }
     // Once it has come twice, it may well come again.
     let keep = Again { id: if used > 0 { id } else { 0 } }
-    let done = area_raster(mut d, res, o, move src, Place { m: m, box: box }, ink, dw, dh, is_stencil(mut d, o), mut keep)
+    let at = Place { m: m, box: box }
+    if used == 0 && src is .None {
+        if negative_of(mut d, res, o, at, dw, dh, if c.stamps >= NEGATIVES { STAMP_MIN } else if c.photos > 1 { NEGATIVE_MIN } else { FLOW_MIN }, mut src) is .Some(q) {
+            let n = q.model.gives()
+            c.exact_bytes += cells * n
+            c.negative_bytes += q.held()
+            c.negative_load += if w * h < NEGATIVE_MIN.to_f64() { 1 } else { NEGATIVES }
+            c.book.sources.push(.Picture(Box.new(Picture { box: box, v: Plane.none() })))
+            let last = (c.book.sources.len() - 1).to_u32()
+            c.negatives.push((last, move q))
+            if id != 0 { c.exact.insert(id, Exact { times: used + 1, m: m, tint: tint, box: box, source: last }) }
+            if c.negative_load >= NEGATIVES * NEGATIVES || c.negative_bytes > NEGATIVE_BYTES { c.develop() }
+            return last
+        }
+    }
+    let done = area_raster(mut d, res, o, move src, at, ink, dw, dh, is_stencil(mut d, o), mut keep)
     if keep.id != 0 { c.kept = move keep }
     let .Some(p) = move done else { return NONE }
     c.exact_bytes += cells * (p.v.n + (if p.a.rows.is_empty() { 0 } else { 1 }))
@@ -1272,4 +1332,62 @@ fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: O
     let last = (c.book.sources.len() - 1).to_u32()
     if id != 0 { c.exact.insert(id, Exact { times: used + 1, m: m, tint: tint, box: box, source: last }) }
     last
+}
+
+/// Most photos that wait to be worked out together, each with some rows of its own in memory, and packed bytes in them.
+const NEGATIVES: u64 = 8
+const NEGATIVE_BYTES: u64 = 8 << 20
+/// Fewer samples than this take less than putting them off. One image alone has to have [[FLOW_MIN]].
+const NEGATIVE_MIN: u64 = 1 << 14
+/// But when a page has [[NEGATIVES]] or more, these are enough. As many of them wait as take the room of one.
+const STAMP_MIN: u64 = 1 << 12
+/// An image of `least` samples or more that can wait: opaque, and with nothing out of the ordinary. If in the end it cannot,
+/// `read` has what was read of it.
+fn negative_of(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, at: Place, dw: f64, dh: f64, least: u64, mut read: Option<cos.Decoded>) -> Option<Negative> needs { std.tasks.Tasks } {
+    let sm = d.get(o, "SMask")
+    let mk = mask_of(mut d, o)
+    if sm is .Stream(_) || !(mk is .Null) || is_stencil(mut d, o) || int_of(mut d, o, "SMaskInData", 0) != 0 { return .None }
+    let (_, len, plain) = d.stream_raw(o)
+    if len == 0 { return .None }
+    let w = std.num.max(1, image_int(mut d, o, "Width", "W", 0)).to_u64()
+    let h = std.num.max(1, image_int(mut d, o, "Height", "H", 0)).to_u64()
+    if plain { return if least < FLOW_MIN && w < STREAM_MIN && h < STREAM_MIN && w * h >= least && w * h < STREAM_MIN { palette_of(mut d, res, o, at, w, h) } else { .None } }
+    if !is_photo(mut d, o) { return .None }
+    let q = image_data(mut d, o)
+    let .Dct { transform } = q.codec else { return .None }
+    let v = flow_of(mut d, res, o, q, transform, at, 0, std.num.min(block(w, dw), block(h, dh)), least)
+    if v is .None { read = .Some(move q) }
+    v
+}
+/// The same for an image of a palette, as [[area_memory]] would do it.
+fn palette_of(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, at: Place, w: u64, h: u64) -> Option<Negative> needs { std.tasks.Tasks } {
+    let cs = image_key(mut d, o, "ColorSpace", "CS")
+    if cs is .Null || !(load_space(mut d, res, cs, 0) is .Some(.Indexed { .. })) { return .None }
+    let dv = image_key(mut d, o, "Decode", "D")
+    let decode = d.nums(dv)
+    if grid_of(at, w, h, w.to_f64(), h.to_f64(), 0.0) is .None { return .None }
+    let q = image_data(mut d, o)
+    let .Some(s) = samples(mut d, res, o, move q, false, 1) else { return .None }
+    let .Some(g) = grid_of(at, s.w, s.h, s.rw, s.rh, s.lead) else { return .None }
+    let .Some(space) = s.space else { return .None }
+    if s.comps != 1 || !s.alpha.is_empty() || !(space is .Indexed { .. }) { return .None }
+    let form: Form = .Other(Paints { space: space.clone(), comps: 1, bpc: s.bpc, how: Unpacker.of(s.w, 1, s.bpc, decode, true), decode: move decode, lut: color.Toned.none() })
+    let model = Area.of(g, move form, 3, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0])
+    .Some(Negative { from: .Rows(std.mem.take(mut s.data), (s.w * s.bpc + 7) / 8), model: move model, grid: move g })
+}
+/// Works out the photos that wait, all at once. Whoever draws a scene needs them.
+fn Ctx.develop(mut c: Ctx) needs { std.tasks.Tasks } {
+    let all = std.mem.take(mut c.negatives)
+    c.negative_bytes = 0
+    c.negative_load = 0
+    if all.is_empty() { return }
+    let done = std.tasks.par_map_dynamic(all, 1) { q => q.1.plane() }
+    let i: u64 = 0
+    for v in move done {
+        let at = all[i].0.to_u64()
+        i += 1
+        let box = geo.IRect {}
+        if c.book.sources[at] is .Picture(p) { box = p.view().box }
+        c.book.sources[at] = .Picture(Box.new(Picture { box: box, v: move v }))
+    }
 }

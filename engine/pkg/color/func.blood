@@ -11,7 +11,7 @@ pub fn Func.eval(f: Func, input: [f64], mut out: Vec<f64>) {
 }
 
 /// `x` inside [domain[2i], domain[2i + 1]]; NaN goes to the lower limit and a missing or inverted pair leaves it alone.
-@inline priv fn bound(x: f64, limits: [f64], i: u64) -> f64 {
+@inline fn bound(x: f64, limits: [f64], i: u64) -> f64 {
     if 2 * i + 1 >= limits.len() { return if x == x { x } else { 0.0 } }
     let lo = limits[2 * i]
     let hi = limits[2 * i + 1]
