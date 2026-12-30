@@ -1,0 +1,22 @@
+/// The fast cores of a Mac. A page is split into parts that wait for each other, and one that ends up in a slow core makes all
+/// the others wait: with as many threads as fast cores it ends sooner, with fewer cycles and less memory.
+namespace jit
+
+pub shareable extern service Chip {
+    @target(os: "macos") priv fn ask(name: std.ffi.CStr, @ptr mut out: [u64], @ptr mut size: [u64], set: u64, n: u64) -> i32 = "sysctlbyname";
+}
+
+/// How many there are, or all of them where they are all alike or nobody knows.
+pub fn fast_cores() -> u64 needs { Chip } {
+    if !std.os.macos() { return std.u64.MAX }
+    let out: [u64; 1] = [0]
+    let size: [u64; 1] = [4]
+    if Chip.ask(c"hw.perflevel0.logicalcpu", mut out, mut size, 0, 0) != 0 || out[0] == 0 { return std.u64.MAX }
+    out[0]
+}
+/// The tasks there are, with no more than `n` threads.
+pub layer AtMost(n: u64): std.tasks.Tasks needs { std.tasks.Tasks } {
+    fn width() -> u64 { std.num.min(std.tasks.Tasks.width(), n) }
+    fn carrier_limit() -> u64 { std.num.min(std.tasks.Tasks.carrier_limit(), n) }
+    ..
+}

@@ -38,12 +38,13 @@ fn render_page(mut d: cos.Doc, page: u32, side: u32, plain: bool, packed: bool, 
     let wpx = if pw >= ph { side } else { std.num.max(1, std.f64.floor(side.to_f64() * pw / ph + 0.5).to_u32()) }
     let hpx = if pw >= ph { std.num.max(1, std.f64.floor(side.to_f64() * ph / pw + 0.5).to_u32()) } else { side }
     let due = color.Due.start(std.perf.now_ns(), MAX_NS)
-    let out = draw(mut d, p, wpx, hpx, 1, due, plain, packed, mut keep)
+    let paper: Vec<u8> = []
+    let out = draw(mut d, p, wpx, hpx, 1, due, plain, packed, mut keep, mut paper)
     // Strokes of partial coverage lie edge to edge, and mixing two neighbours in one pixel one after the other lets the paper
     // through twice. With several samples per pixel each sample belongs to one of them.
     if out.faint && out.rgb.is_empty() && out.strips.is_empty() {
         let s = if out.items < 4096 { FINE } else { FINE / 2 }
-        let big = draw(mut d, p, wpx * s, hpx * s, s, due, plain, packed, mut keep)
+        let big = draw(mut d, p, wpx * s, hpx * s, s, due, plain, packed, mut keep, mut paper)
         out.rgb = std.mem.take(mut big.rgb)
         out.strips = std.mem.take(mut big.strips)
     }
@@ -55,8 +56,40 @@ const FINE: u32 = 8
 
 struct Drawn { rgb: Vec<u8>, strips: Vec<png.Strip> = [], faint: bool, items: u64 }
 
-/// `wpx` by `hpx` has `fine` pixels each way for each one that comes out.
-fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, due: color.Due, plain: bool, packed: bool, mut keep: Vec<Keep>) -> Drawn needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+/// Threads that touch new memory. Every page of it is a fault, and faults of one process wait for each other: on an M4 Pro,
+/// 34 MB take 2 ms with one to four threads and 5.6 ms with fourteen.
+const WARMERS: u64 = 2
+/// Bytes that one of them takes at a time.
+const WARM_STEP: u64 = 1 << 20
+layer Warmers: std.tasks.Tasks needs { std.tasks.Tasks } {
+    fn width() -> u64 { std.num.min(std.tasks.Tasks.width(), WARMERS) }
+    fn carrier_limit() -> u64 { std.num.min(std.tasks.Tasks.carrier_limit(), WARMERS) }
+    ..
+}
+/// `n` bytes of white paper, whose memory is all there already.
+fn white_paper(n: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let out: Vec<u8> = Vec.zeroed_u8(n)
+    provide { Warmers } { std.tasks.par_for_chunks_mut(mut out.view_of_mut(), WARM_STEP) { _, mut part => std.slice.fill(mut part, 255u8) } }
+    out
+}
+
+/// `wpx` by `hpx` has `fine` pixels each way for each one that comes out. `paper` is for those, or empty if there is none yet:
+/// it is made ready while the content is read. It is left there for the next time if nothing is drawn.
+fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, due: color.Due, plain: bool, packed: bool, mut keep: Vec<Keep>, mut paper: Vec<u8>) -> Drawn needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    if packed || !paper.is_empty() { return stage(mut d, p, wpx, hpx, fine, due, plain, mut keep).draw(wpx, hpx, fine, due, packed, mut keep, mut paper) }
+    let n = (wpx / fine).to_u64() * (hpx / fine).to_u64() * 3
+    let ready = scope {
+        let t = fork { white_paper(n) }
+        let st = stage(mut d, p, wpx, hpx, fine, due, plain, mut keep)
+        paper = std.tasks.Task.join_ok(move t)
+        st
+    }
+    ready.draw(wpx, hpx, fine, due, packed, mut keep, mut paper)
+}
+
+/// A page read, ready to be drawn.
+struct Staged { c: Ctx, scene: u32 }
+fn stage(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, due: color.Due, plain: bool, mut keep: Vec<Keep>) -> Staged needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let b = p.crop
     let w = b[2] - b[0]
     let h = b[3] - b[1]
@@ -104,6 +137,11 @@ fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, due: color.D
     annotations(mut c, mut d, p.obj, p.rotate.to_i64(), s)
     let sc = c.seal([])
     c.book.clear = c.blended
+    Staged { c: move c, scene: sc }
+}
+fn Staged.draw(move st: Staged, wpx: u32, hpx: u32, fine: u32, due: color.Due, packed: bool, mut keep: Vec<Keep>, mut paper: Vec<u8>) -> Drawn needs { std.tasks.Tasks, color.Jit } {
+    let Staged { c: ctx, scene: sc } = move st
+    let c = move ctx
     let faint = c.loose > 1
     // The first pass only has to find out; the second one draws.
     let quick = !c.stopped && !due.with(MAX_NS / 4).late()
@@ -113,7 +151,7 @@ fn draw(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, due: color.D
     ready_strips(mut c.book, wpx, hpx)
     let crew = std.mem.take(mut c.keep.crew)
     let strips: Vec<png.Strip> = if packed { rasterize_packed(c.book, sc, wpx, hpx, fine, mut crew) } else { [] }
-    let rgb: Vec<u8> = if packed { [] } else { rasterize_with(c.book, sc, wpx, hpx, fine, mut crew) }
+    let rgb: Vec<u8> = if packed { [] } else { rasterize_on(std.mem.take(mut paper), c.book, sc, wpx, hpx, fine, mut crew) }
     if c.keeping {
         crew_rest(mut crew)
         c.keep.crew = move crew
@@ -190,7 +228,9 @@ fn Ctx.run_page(mut c: Ctx, mut d: cos.Doc, page: cos.Obj, res: cos.Obj, s0: Sta
         c.most_edges = MOST_EDGES + made * 24
         c.more = !last
         f.loose = false
+        c.fetch(mut d, res, text)
         c.read_on(mut d, res, text, mut f, 0)
+        d.unfetch()
         c.more = false
         // A name read from another text means nothing in this one.
         f.name = (0, 0)
@@ -230,6 +270,9 @@ fn annotations(mut c: Ctx, mut d: cos.Doc, page: cos.Obj, turn: i64, s: State) n
         let rv = numbers(mut d, a, "Rect")
         if ap is .Null && kind != "Link" || !(ap is .Null) && kind == "Widget" && form.renew(mut d, a) { c.note(mut d, mut form, a, kind, if rv.len() < 4 { geo.Rect {} } else { rect_of(rv) }, s); continue }
         if !(f is .Stream(_)) { continue }
+        // The drawing may belong to a layer on its own account, as any form.
+        let layer = d.get_raw(f, "OC")
+        if !(layer is .Null) && !d.oc_visible(layer) { continue }
         let bv = box_of_dict(mut d, f)
         if rv.len() < 4 || bv.len() < 4 { continue }
         let r = rect_of(rv)

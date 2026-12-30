@@ -1,0 +1,63 @@
+/// Images packed as run lengths, a row at a time: a few bytes may stand for gigabytes.
+namespace codec
+
+/// Bytes unpacked at a time by one worker, or thereabouts.
+const RUNS_PIECE: u64 = 1 << 22
+
+/// From row `y` on: the run at `at`, of which `skip` bytes belong to rows before.
+@derive(Copy)
+struct RunsAt { y: u64, at: u64, skip: u64 }
+
+/// Unpacks rows of `stride` bytes, `rows` at most, and folds them on every worker without ever holding them. Returns the fold and
+/// how many rows it saw. A last row that is cut short is filled up with zeros. The bytes are those of [[run_length]].
+@overflow(wrap)
+pub fn run_rows<T: RowFold + std.Portable + std.Storable + std.Shareable>(input: [u8], stride: u64, rows: u64, fold: T) -> (T, u64) needs { std.tasks.Tasks } {
+    if stride == 0 || rows == 0 { return (RowFold.fresh(fold), 0) }
+    let step = std.num.max(1, RUNS_PIECE / stride)
+    let parts: Vec<RunsAt> = []
+    // Where in the unpacked bytes the next part starts, and this run.
+    let next: u64 = 0
+    let made: u64 = 0
+    let at: u64 = 0
+    let y: u64 = 0
+    let most = if rows > std.u64.MAX / stride { std.u64.MAX } else { rows * stride }
+    while at + 1 < input.len() && input[at] != 128 && made < most {
+        let c = input[at].to_u64()
+        let len = if c < 128 { std.num.min(c + 1, input.len() - at - 1) } else { 257 - c }
+        while next < made + len && y < rows { parts.push(RunsAt { y: y, at: at, skip: next - made }); y += step; next += step * stride }
+        made += len
+        at += if c < 128 { c + 2 } else { 2 }
+    }
+    let seen = std.num.min(rows, (made + stride - 1) / stride)
+    let model = RowFold.fresh(fold)
+    let done = std.tasks.par_map_dynamic(parts, 1) { p =>
+        let a = RowFold.fresh(model)
+        let line: Vec<u8> = Vec.with_capacity_u8(stride + 128)
+        let i = p.at
+        let skip = p.skip
+        let row = p.y
+        let last = std.num.min(p.y + step, rows)
+        while row < last && i + 1 < input.len() && input[i] != 128 {
+            let c = input[i].to_u64()
+            if c < 128 {
+                let to = std.num.min(i + 1 + c + 1, input.len())
+                line.push_bytes(input[i + 1 + skip..to])
+                i += c + 2
+            } else {
+                let n = line.len()
+                line.resize_u8(n + 257 - c - skip, input[i + 1])
+                i += 2
+            }
+            skip = 0
+            // One run may be of several rows.
+            let from: u64 = 0
+            while line.len() - from >= stride && row < last { RowFold.row(mut a, row, line.view_of()[from..from + stride]); from += stride; row += 1 }
+            if from > 0 { let left = line.view_of()[from..line.len()].to_vec(); line.clear(); line.push_bytes(left) }
+        }
+        if row < last && !line.is_empty() { line.resize_u8(stride, 0); RowFold.row(mut a, row, line) }
+        a
+    }
+    let all = RowFold.fresh(fold)
+    for a in move done { RowFold.join(mut all, move a) }
+    (move all, seen)
+}

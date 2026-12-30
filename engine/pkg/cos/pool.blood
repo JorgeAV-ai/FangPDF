@@ -70,3 +70,49 @@ pub fn Doc.stream_shared(mut d: Doc, s: Obj, max_out: u64) -> Decoded needs { st
     if found is .None { return d.stream(o, max_out) }
     found ?? nothing()
 }
+
+/// Below this many packed bytes in all, waking others takes longer than the work.
+const FETCH_LEAST: u64 = 24_000
+/// Most packed bytes of one stream: a big one is spread over the workers by itself.
+const FETCH_MOST: u64 = 400_000
+/// What [[Doc.fetch]] decoded of the stream that starts at `from`, if it did.
+fn Doc.fetched_at(mut d: Doc, from: u64) -> Option<Decoded> {
+    for i in 0..d.fetched.len() { if d.fetched[i].0 == from { let (_, v) = d.fetched.swap_remove(i) catch { _ => return .None }; return .Some(move v) } }
+    .None
+}
+/// Most bytes that all of them may unpack to: they are held until they are asked for.
+const FETCH_ROOM: u64 = 64 << 20
+/// Decodes several streams at once, which wait for [[Doc.stream]]. Each comes with the bytes it may unpack to: one that goes
+/// further is left for when it is asked for.
+pub fn Doc.fetch(mut d: Doc, list: [(Obj, u64)]) needs { std.tasks.Tasks } {
+    if d.pool is .Some(_) { return }
+    let jobs: Vec<(u64, u64, [i64; 4], u64)> = []
+    let all: u64 = 0
+    let room = FETCH_ROOM
+    for q in list {
+        let s = q.0
+        let .Stream(id) = s else { continue }
+        let (from, len, plain) = d.stream_raw(s)
+        if !plain || len > FETCH_MOST || q.1 > room { continue }
+        let r = d.ar.streams[id.to_u64()]
+        let fs = filters_of(mut d, r.dict, false)
+        let pred = predictor_of(mut d, fs[0].parms)
+        let known = false
+        for j in jobs { if j.0 == from { known = true } }
+        for z in d.fetched { if z.0 == from { known = true } }
+        if !known { jobs.push((from, len, pred, q.1)); all += len; room -= q.1 }
+    }
+    if jobs.len() < 2 || all < FETCH_LEAST { return }
+    let data = d.data
+    let done = std.tasks.par_map_dynamic(jobs, 1) { j =>
+        let out: Vec<u8> = []
+        let ok = codec.inflate(data[j.0..j.0 + j.1], j.3, mut out)
+        let most = out.len() >= j.3
+        if !undo_predictor(mut out, j.2) { ok = false }
+        (Decoded { data: move out, codec: .None, complete: ok }, most)
+    }
+    let i: u64 = 0
+    for v in move done { let (x, most) = move v; if !most { d.fetched.push((jobs[i].0, move x)) }; i += 1 }
+}
+/// Forgets those that nobody asked for.
+pub fn Doc.unfetch(mut d: Doc) { d.fetched.clear() }

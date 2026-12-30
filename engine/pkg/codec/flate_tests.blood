@@ -352,3 +352,36 @@ test "streams that are followed by two workers come out whole" {
         }
     }
 }
+
+test "rows out of run lengths are those of the whole, wherever they are cut" {
+    provide { std.tasks.PoolTasks } {
+        let runs: Vec<u8> = []
+        let x: u64 = 7
+        for _ in 0..3000 {
+            x = (x * 1_103_515_245 + 12_345) & 0x7fff_ffff
+            let c = ((x >> 8) & 255).to_u8()
+            if c == 128 { continue }
+            runs.push(c)
+            if c < 128 { for k in 0..c.to_u64() + 1 { runs.push((((x >> 3) + k) & 255).to_u8()) } } else { runs.push((x >> 16 & 255).to_u8()) }
+        }
+        for tail in [0u64, 1, 5] {
+            // Whole, with the mark of the end, and cut in the middle of a run.
+            let v = runs.clone()
+            if tail == 1 { v.push(128); v.push(3) } else if tail == 5 { v.push(100); v.push(1); v.push(2) }
+            let all: Vec<u8> = []
+            let _ = run_length(v, 1 << 30, mut all)
+            for stride in [1u64, 100, 4097, 5_000_000] {
+                let rows = (all.len() + stride - 1) / stride
+                for most in [rows + 3, rows / 2 + 1] {
+                    if stride == 1 && most > rows { continue }
+                    let (got, seen) = run_rows(v, stride, most, Keep { all: [] })
+                    assert seen == std.num.min(rows, most) && got.sound && got.rows == seen
+                    let want = all.clone()
+                    want.resize_u8(rows * stride, 0)
+                    want.truncate(seen * stride)
+                    assert got.all == want
+                }
+            }
+        }
+    }
+}

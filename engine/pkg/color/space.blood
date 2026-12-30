@@ -307,6 +307,8 @@ pub fn Space.is_big(s: Space) -> bool {
 }
 /// The colors of the 256 values of a sample; empty when a pixel has more than one.
 pub fn Space.lut8(s: Space) -> Vec<u8> { if s.comps() == 1 { rgb_lut(s, 256, if s is .Indexed { .. } { 1.0 } else { 1.0 / 255.0 }) } else { [] } }
+/// The device space with the same numbers for the same colors, if there is one: a profile that says sRGB says nothing.
+pub fn Space.plain(move s: Space) -> Space { match s { .Icc { n: 1, model: .Device, .. } => .Gray, .Icc { n: 3, model: .Device, .. } => .Rgb, _ => s } }
 /// [[Space.rgb8]] a row at a time, with the tables of [[Space.ready]] made once.
 pub fn Space.rgb8_with(s: Space, k: Toned, src: [u8], n: u64, mut out: Vec<u8>) {
     let lut: [u8] = k.lut

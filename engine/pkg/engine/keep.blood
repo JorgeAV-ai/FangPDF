@@ -12,7 +12,7 @@ const FRIEZE_MOST: u64 = 8
 /// Forms noted down from the page before.
 const FRIEZE_SEEN: u64 = 64
 /// Fonts carried from page to page, and the bytes their files may take in all.
-const KEPT_FONTS: u64 = 32
+const KEPT_FONTS: u64 = 256
 const KEPT_FONT_BYTES: u64 = 33_554_432
 
 /// Which form, what it inherits, on what surface, and where it goes.

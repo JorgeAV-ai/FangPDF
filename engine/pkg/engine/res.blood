@@ -283,10 +283,16 @@ pub fn load_shading(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, tol: f64) -> Optio
             bits_flag: int_of(mut d, s, "BitsPerFlag", 8).to_u32(), cols: std.num.max(0, int_of(mut d, s, "VerticesPerRow", 0)).to_u32(),
             comps: if func is .Identity { space.comps() } else { 1u32 },
         }
-        geometry = .Mesh(color.Mesh.parse(st.data, info, decode, tol))
+        geometry = .Mesh(color.Mesh.parse_par(st.data, info, decode, tol))
     } else { return .None }
     let background: Option<[f32; 3]> = if bg.len() >= space.comps().to_u64() && bg.len() > 0 { .Some(space.rgb(bg)) } else { .None }
     let bbox: Option<geo.Rect> = if bb.len() >= 4 { .Some(rect_of(bb)) } else { .None }
+    // Between the corners goes the amount of ink, and not its color: the same as a function of one parameter.
+    if geometry is .Mesh(_) && func is .Identity { if space is .Tint { n: 1, alt, func: ink, none: false } {
+        let f = ink.view().to_owned()
+        let base = alt.view().to_owned()
+        return .Some(color.Shading { geometry: move geometry, space: move base, func: move f, background: background, bbox: bbox })
+    } }
     .Some(color.Shading { geometry: move geometry, space: move space, func: move func, background: background, bbox: bbox })
 }
 

@@ -131,7 +131,7 @@ test "rows turned into RGB add up like the RGB they become" {
     for th in [11u64, 70] {
         let .Some(g) = even_grid(w, h, 13, th) else { assert false; return }
         provide { std.tasks.PoolTasks } {
-            let form: Form = .Other(Paints { space: space.clone(), comps: 1, bpc: 8, decode: [], lut: space.ready() })
+            let form: Form = .Other(Paints { space: space.clone(), comps: 1, bpc: 8, decode: [], lut: space.ready(), how: Unpacker.of(w, 1, 8, [], true) })
             let a = area_means(Area.of(g, move form, 3, to), g, raw, w, 0).flat()
             let b = area_means(Area.of(g, .Bytes, 3, to), g, rgb, w * 3, 0).flat()
             assert a.len() == 13 * th * 3

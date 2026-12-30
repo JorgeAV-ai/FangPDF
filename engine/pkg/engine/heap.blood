@@ -41,7 +41,11 @@ fn flat_all(p: geo.Path, m: geo.Mat, view: geo.IRect, wind: bool, apart: bool) -
         at += if op == geo.CUBIC { 6 } else if op == geo.CLOSE { 0 } else { 2 }
         i += 1
     }
-    if cuts.len() < 2 || at > p.pts.len() { return rast.flatten_in(p, m, TOL, view) }
+    if cuts.len() < 2 || at > p.pts.len() {
+        let whole = rast.flatten_in(p, m, TOL, view)
+        if whole.lines.len() / 4 >= HEAP_MIN { put_together(mut whole) }
+        return whole
+    }
     cuts.push(Cut { ops: i, pts: at })
     let idx: Vec<u64> = [k for k in 0..cuts.len() - 1]
     let ends: [Cut] = cuts
@@ -104,16 +108,22 @@ fn flat_all(p: geo.Path, m: geo.Mat, view: geo.IRect, wind: bool, apart: bool) -
             z += 1
         }
     }
+    put_together(mut out)
+    out
+}
+/// Finds the equal edges of `out`, if there are enough of them to be worth it.
+fn put_together(mut out: rast.Edges) needs { std.tasks.Tasks } {
+    let step: u64 = 65_536
+    let n = out.lines.len() / 4
     let src: [f32] = out.lines
     let marks = Vec.filled(n, 0u32)
     std.tasks.par_for_chunks_mut(mut marks.view_of_mut(), step) { k, mut dst => let o = k * step * 4; rast.merge_marks(src[o..o + dst.len() * 4], mut dst) }
     // Equal edges are always in the same part, so the first one tells whether the others are worth it.
     let (tried, left) = rast.merge_try(src, marks)
-    if left * 8 >= tried * 7 { return out }
+    if left * 8 >= tried * 7 { return }
     let which: Vec<u64> = [k for k in 0..rast.MERGE_PARTS]
     let merged = rast.merge_all(std.tasks.par_map_dynamic(which, 1) { k => rast.merge_part(src, marks, k) })
     out.heaps.push(rast.Heaps { merged: move merged })
-    out
 }
 
 /// The path as a heap of triangles, or nothing when it is not one.

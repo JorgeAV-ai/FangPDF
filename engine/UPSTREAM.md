@@ -31,3 +31,9 @@ Changes made here:
 - `pkg/png`: packs pages by bands while they are drawn; `render` used Blood's PNG before.
 - `pkg/engine/area.blood`, `band.blood`, `taps.blood`: reduced images keep averages instead of sums and are never copied, only the
   part of a band with something on it is drawn, and upright images reuse the rows and columns already looked up.
+- `pkg/codec/brotli.blood`, `pkg/font/hint.blood`, `hint_run.blood`: Brotli streams, and the instructions of the TrueType fonts
+  that need them to place their strokes.
+- `pkg/dct/flow.blood`, `pkg/jpx/flow.blood`: big photos are handed over a few rows at a time as they are decoded.
+- `pkg/engine/photo.blood`: where only a photo is seen, its bytes go straight to the page.
+
+The list is not complete: `git log -- engine` has every change since the copy.

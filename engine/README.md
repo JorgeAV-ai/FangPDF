@@ -1,7 +1,10 @@
 # Sangría
 
+The engine of [FastPDF](../README.md): a copy of [Sangría](https://github.com/Nsttt/sangria) whose main changes are in
+[UPSTREAM.md](UPSTREAM.md).
+
 A PDF renderer written from scratch in [Blood](https://blood-lang.org), for the [PDF arena](https://pdf-arena.com). It has its own
-parser, Deflate, fonts, codecs (JPEG, JPEG 2000, JBIG2, CCITT, LZW), rasterizer, transparency and shadings, and links no library.
+parser, Deflate, fonts, codecs (JPEG, JPEG 2000, JBIG2, CCITT, LZW, Brotli), rasterizer, transparency and shadings, and links no library.
 
 It opens any PDF you give it. The fast routes for enormous documents check a property of the content that makes them right, and leave
 everything else to the general interpreter: [DESIGN.md](DESIGN.md) says which property each one checks.
@@ -10,11 +13,22 @@ everything else to the general interpreter: [DESIGN.md](DESIGN.md) says which pr
 
 You need Blood 0.0.21 and Clang 16 or later (Xcode's command line tools are enough on macOS).
 
+From the root of the project, `tools/build_engine.sh` downloads that Blood and builds the command that FastPDF runs. The original
+one, for the arena, is built here:
+
 ```sh
 blood build app.main --opt 3 -o ./sangria
 ```
 
 ## Use
+
+```sh
+fastpdf-engine count FILE.pdf
+fastpdf-engine draw FILE.pdf DPI png|jpeg PREFIX [PAGE...]
+```
+
+`draw` writes the pages asked for (from 1), or all of them, to `PREFIX-0001.png` and so on. The password, if there is one, comes by
+standard input, which has to be closed. The original command is:
 
 ```sh
 ./sangria FILE.pdf SIDE_PX PREFIX PAGE [PAGE...]
@@ -33,7 +47,11 @@ protocol. `SANGRIA_PLAIN=1` draws huge contents by the general route, to compare
 | `pkg/color`, `pkg/jit` | color spaces, functions and their ARM64 compiler, shadings |
 | `pkg/rast` | coverage rasterizer, stroker and dasher |
 | `pkg/engine` | content interpreter, display list, band renderer |
-| `app` | the command |
+| `pkg/png` | PNG, packed by bands while the page is drawn |
+| `pkg/geo` | matrices, boxes and paths |
+| `render`, `portable` | the command that FastPDF runs, on a Mac and on Linux |
+| `app` | the original command, for the arena |
+| `jpxt` | JPEG 2000 files by themselves, for `tests/external/jpx.py` |
 
 Tests: `blood test` runs those of every package.
 

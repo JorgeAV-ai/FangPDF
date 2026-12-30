@@ -345,7 +345,8 @@ fn Ctx.draw_cell(mut c: Ctx, mut d: cos.Doc, g: Motif, ink: Ink, to: geo.Mat, tw
     let knock = c.knock
     let under = c.under
     c.knock = false
-    c.under = false
+    // Forms that are drawn from a texture of themselves would bring their opacity along.
+    c.under = c.solid
     c.grain = grain
     let q = State { ctm: to, clip_box: geo.IRect { x0: 0, y0: 0, x1: tw.to_i32(), y1: th.to_i32() } }
     // A cell bigger than its step spills over its neighbours, near or far: as many as its content allows, and only a few inside
@@ -387,12 +388,13 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
     let id = c.twin[1]
     // An uncolored cell is drawn in white and takes its color as it is used, unless what it does inside depends on the color.
     let tint = if g.colored { [1.0f32, 1.0, 1.0] } else { g.ink.rgb }
-    let dust = dw * c.grain < DUST && dh * c.grain < DUST
+    // Inside another texture a mean will not do for less than a texel: what is cut from it may always be the same part.
+    let dust = dw * std.f64.max(c.grain, 1.0) < DUST && dh * std.f64.max(c.grain, 1.0) < DUST
     let full = c.cell_px > CELL_POOL
     let tw = if dust { DUST_SIDE } else if full { 64 } else { cell_side(dw, c.grain < 1.0) }
     let th = if dust { DUST_SIDE } else if full { 64 } else { cell_side(dh, c.grain < 1.0) }
     let to = geo.Mat { a: tw.to_f64() / g.xs, d: th.to_f64() / g.ys, e: -g.cell.x0 * tw.to_f64() / g.xs, f: -g.cell.y0 * th.to_f64() / g.ys }
-    let name = id ^ if dust { 1u64 << 59 } else { 0 }
+    let name = id ^ (if dust { 1u64 << 59 } else { 0 }) ^ (if c.solid { 1u64 << 58 } else { 0 })
     let sides = (tw.to_u64() << 32) | th.to_u64()
     let own = (name, sides, if g.colored { 0u64 } else { stir([g.ink.rgb[0].to_f64(), g.ink.rgb[1].to_f64(), g.ink.rgb[2].to_f64()]) | 1 })
     let at = if id == 0 { NONE } else { c.cells.get_cloned((name, sides, 0)) ?? c.cells.get_cloned(own) ?? NONE }

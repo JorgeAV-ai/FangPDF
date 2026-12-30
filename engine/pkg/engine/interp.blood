@@ -1,7 +1,9 @@
 /// The content-stream interpreter: PDF operators in, display-list items out.
 namespace engine
 
-const MAX_DEPTH: u32 = 72
+const MAX_DEPTH: u32 = 640
+/// What a pattern, a soft mask or a letter inside another counts for: they take far more of the stack than a form.
+const STEEP: u32 = 9
 const MAX_ITEMS: u64 = 24_000_000
 const MAX_STATES: u64 = 65_536
 /// Interpretation stops here and the page shows what it has: better late than never. Content that is really there, byte by
@@ -11,11 +13,11 @@ const MAX_NS: u64 = 15_000_000_000
 const MAX_DRAW_NS: u64 = 35_000_000_000
 fn time_for(content: u64) -> u64 { MAX_NS + std.num.min(MAX_NS, content * 50) }
 
-@derive(Copy)
+@derive(Copy, Eq)
 struct Ink { space: u32 = 0, rgb: [f32; 3] = [0.0, 0.0, 0.0], pattern: cos.Obj = .Null, none: bool = false }
 
 /// Graphics state. Plain bits, so that `q` costs nothing: the dash array lives in `Ctx.dashes`.
-@derive(Copy)
+@derive(Copy, Eq)
 struct State {
     ctm: geo.Mat,
     clip: u32 = NONE,
@@ -72,6 +74,9 @@ pub struct Ctx {
     /// How many of them are not in a run of [[Strips]].
     loose: u64 = 0,
     dashes: Vec<Vec<f64>> = [],
+    /// The last list of dashes that a graphics state brought, and what became of it.
+    dash_from: cos.Obj = .Null,
+    dash_to: u32 = NONE,
     spaces: Vec<color.Space>,
     space_ids: Map<u64, u32>,
     /// Sources of shading patterns by object and matrix, with their own opacity.
@@ -94,6 +99,8 @@ pub struct Ctx {
     knock: bool = false,
     /// Whether a group around this one is a knockout group, however far out: its objects need shape as well as alpha.
     under: bool = false,
+    /// Whether what is drawn is only where things are, whatever their opacity: the shape of a pattern in a knockout group.
+    solid: bool = false,
     /// Page pixels to a pixel of the surface being drawn: less than one inside textures.
     grain: f64 = 1.0,
     /// Decoded images: (image, reduction, stencil color) to a texture source.
@@ -128,6 +135,7 @@ pub struct Ctx {
     ramps: Map<((u64, u64), ((u64, u64), u64)), Option<u32>>,
     /// Painting the pattern of a stencil, whose edge is the only one that counts.
     masked: bool = false,
+    refrain: Refrain = Refrain {},
     /// What is known of each form XObject, by identity.
     forms: Map<u64, FormUse>,
     echoes: Map<(u64, u64), Echo>,
@@ -475,7 +483,21 @@ fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Ite
         if group { c.close_group(g) }
         return
     }
-    c.repeat(mut d, it, Motif { data: st.data, res: r, cell: cell, xs: xs, ys: ys, ink: ink, colored: colored, depth: depth }, inv, dw, dh)
+    let motif = Motif { data: st.data, res: r, cell: cell, xs: xs, ys: ys, ink: ink, colored: colored, depth: depth }
+    if (c.knock || c.under) && !(it.op is .Image) {
+        // Here shape counts apart from opacity (ISO 32000-1, 11.4.6.2), and a texture only has one of them. So first goes the
+        // shape, which leaves no color behind, and the pattern over it.
+        let g = c.open_group(State { clip: it.clip, smask: it.smask, blend: it.blend, ..s }, true, false, it.alpha, it.box)
+        let own = Item { clip: NONE, smask: NONE, blend: .Normal, alpha: 1.0, ..it }
+        let was = c.solid
+        c.solid = true
+        c.repeat(mut d, Item { alpha: 0.0, ..own }, motif, inv, dw, dh)
+        c.solid = was
+        c.repeat(mut d, own, motif, inv, dw, dh)
+        c.close_group(g)
+        return
+    }
+    c.repeat(mut d, it, motif, inv, dw, dh)
 }
 
 /// Answers the clip of the cell's box, unless it does not cut anything.
@@ -492,7 +514,7 @@ fn Ctx.run_cell(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, data: [u8], m: geo.Mat
     let base = c.base
     c.base = m
     c.nest += 1
-    c.run(mut d, res, data, s, depth + 1)
+    c.run(mut d, res, data, s, depth + STEEP)
     c.nest -= 1
     c.base = base
     c.locked = locked
@@ -538,8 +560,9 @@ fn Ctx.close_group(mut c: Ctx, at: u32) {
     c.knock = one
     p.smooth = true
     if c.items.len() - 1 == k || p.box.is_empty() { c.items.truncate(k); return }
-    // Nothing the group does can be told from painting straight onto the page.
-    if p.alpha >= 1.0 && (p.blend is .Normal) && p.smask == NONE && !p.knockout && !one && !(inner && p.isolated) {
+    // Nothing the group does can be told from painting straight onto the page. With a clip of its own it can: its objects do not
+    // know of it.
+    if p.clip == NONE && p.alpha >= 1.0 && (p.blend is .Normal) && p.smask == NONE && !p.knockout && !one && !(inner && p.isolated) {
         c.items[k].op = .Skip
         if inner { c.blended = true }
         return
@@ -573,7 +596,13 @@ fn Ctx.set_state(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, mut s: St
             "LC" => s.cap = cap_of(n ?? 0.0),
             "LJ" => s.join = join_of(n ?? 0.0),
             "ML" => s.miter = n ?? s.miter,
-            "D" => { let a = d.at(v, 0); let b = d.at(v, 1); c.set_dash(mut s, d.nums(a), d.num(b) ?? 0.0) },
+            "D" => {
+                let a = d.at(v, 0)
+                let b = d.at(v, 1)
+                let phase = d.num(b) ?? 0.0
+                if a is .Arr(_) && c.dash_from == a { s.dash = c.dash_to; s.phase = phase }
+                else { c.set_dash(mut s, d.nums(a), phase); c.dash_from = a; c.dash_to = s.dash }
+            },
             "ca" => s.fill_alpha = std.f64.clamp(n ?? 1.0, 0.0, 1.0).to_f32(),
             "CA" => s.line_alpha = std.f64.clamp(n ?? 1.0, 0.0, 1.0).to_f32(),
             "BM" => {
@@ -646,7 +675,7 @@ fn Ctx.set_dash(mut c: Ctx, mut s: State, move a: Vec<f64>, phase: f64) {
     s.phase = phase
     for v in a { if !(v >= 0.0) { return }; sum += v }
     if !(sum > 0.0) { return }
-    c.dashes.push(move a)
+    if c.dashes.is_empty() || c.dashes[c.dashes.len() - 1] != a { c.dashes.push(move a) }
     s.dash = (c.dashes.len() - 1).to_u32()
 }
 fn Ctx.dash_of(c: Ctx, s: State) -> Vec<f64> { if s.dash == NONE { [] } else { c.dashes[s.dash.to_u64()].clone() } }
@@ -685,7 +714,7 @@ fn Ctx.load_smask(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, s: State
     let size = c.size
     if step > 1 { c.size = [size[0] / step.to_u32() + 2, size[1] / step.to_u32() + 2] }
     c.grain *= step.to_f64()
-    c.form(mut d, res, g, q, depth + 1, true)
+    c.form(mut d, res, g, q, depth + STEEP, true)
     c.hidden = hidden
     c.knock = knock
     c.under = under
@@ -925,7 +954,10 @@ fn Ctx.form(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
         let plain = opaque && !knock && !c.knock
         let o = outer
         if plain { o.clip = NONE } else { s.clip = NONE }
+        // One that [[Ctx.close_group]] is sure to undo does not come between a form and the same one inside.
+        let through = plain && !isolated && !own && c.refrain.at == c.stage_of()
         at = c.open_group(o, isolated, own, outer.fill_alpha, box)
+        if through { c.refrain.at = c.stage_of() }
         c.under = knock
         s.fill_alpha = 1.0
         s.line_alpha = 1.0
@@ -1076,15 +1108,23 @@ fn Ctx.xobject(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, name: str, s: State, de
     let st = d.get(o, "Subtype")
     let kind = d.name(st)
     if kind == "Form" {
-        if c.frieze(mut d, res, o, s, depth) { return }
-        let from = c.book.spots.len().to_u32()
-        c.form(mut d, res, o, s, depth, false)
-        c.frieze_note(mut d, res, o, s, depth, from)
+        let id = ref_key(o)
+        let sung = c.refrain.enter(c.stage_of(), id, s)
+        if sung == REFRAIN_ENOUGH && c.hidden == 0 && !c.stopped { return }
+        let before = c.stage_of()
+        c.form_here(mut d, res, o, s, depth)
+        if c.hidden == 0 && !c.stopped { c.sing(before, id, s, sung) } else { c.refrain.verses.clear() }
     }
     else if kind == "Image" {
         if s.clip_box.meet(geo.Rect { x1: 1.0, y1: 1.0 }.transform(s.ctm).cover()).is_empty() { return }
         c.image(mut d, res, o, .None, s, depth)
     }
+}
+fn Ctx.form_here(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, s: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    if c.frieze(mut d, res, o, s, depth) { return }
+    let from = c.book.spots.len().to_u32()
+    c.form(mut d, res, o, s, depth, false)
+    c.frieze_note(mut d, res, o, s, depth, from)
 }
 
 // ---- text ----
@@ -1154,7 +1194,7 @@ fn Ctx.show(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut s: State, mut t: TextS
         } else {
             let k = code.to_u64()
             w = c.fonts[fi].widths[k]
-            if !c.fonts[fi].type3 { if c.fonts[fi].gids.len() > k { gid = c.fonts[fi].gids[k] }; if c.fonts[fi].squeeze.len() > k { sq = c.fonts[fi].squeeze[k] } }
+            if !c.fonts[fi].type3 { gid = c.fonts[fi].code_gid(k); if c.fonts[fi].squeeze.len() > k { sq = c.fonts[fi].squeeze[k] } }
         }
         at += used
         let trm = geo.Mat { a: s.size * s.scale, d: s.size, f: s.rise }.then(t.tm).then(s.ctm)
@@ -1184,8 +1224,8 @@ fn Ctx.show(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut s: State, mut t: TextS
                 c.within.push(id)
                 let outer = (c.proc, c.proc_depth)
                 c.proc = id
-                c.proc_depth = depth + 1
-                c.run(mut d, if own is .Null { res } else { own }, st.data, q, depth + 1)
+                c.proc_depth = depth + STEEP
+                c.run(mut d, if own is .Null { res } else { own }, st.data, q, depth + STEEP)
                 c.proc = outer.0
                 c.proc_depth = outer.1
                 let _ = c.within.pop() catch { _ => 0 }
@@ -1272,11 +1312,13 @@ fn Ctx.take_defaults(mut c: Ctx, mut d: cos.Doc, res: cos.Obj) -> [u32; 3] needs
     was
 }
 fn Ctx.pick_space(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, name: str) -> u32 needs { std.tasks.Tasks, std.sys.Fs } {
-    if name == "DeviceGray" || name == "G" { return c.device[0] }
-    if name == "DeviceRGB" || name == "RGB" { return c.device[1] }
-    if name == "DeviceCMYK" || name == "CMYK" { return c.device[2] }
+    if name == "DeviceGray" { return c.device[0] }
+    if name == "DeviceRGB" { return c.device[1] }
+    if name == "DeviceCMYK" { return c.device[2] }
     let list = d.get(res, "ColorSpace")
     let raw = d.get_raw(list, name)
+    // The short names belong to inline images (ISO 32000-1, 8.9.7): here they are names like any other, if somebody has them.
+    if raw is .Null { if name == "G" { return c.device[0] }; if name == "RGB" { return c.device[1] }; if name == "CMYK" { return c.device[2] } }
     // An array written in the dictionary itself is as good a key as a reference.
     let k = if raw is .Arr(i) { i.to_u64() ^ (1u64 << 63) } else { ref_key(raw) }
     if k != 0 { if c.space_ids.get_cloned(k) is .Some(v) { return v } }
@@ -1623,6 +1665,7 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
                 let o = d.get(gs, cos.name_text(name))
                 if is_dict(o) { c.set_state(mut d, res, o, mut f.s, depth); c.looks.keep(mut d, res, name, o, f.s) }
             }
+            if c.solid { f.s.fill_alpha = 1.0; f.s.line_alpha = 1.0; f.s.blend = .Normal; f.s.smask = NONE }
         },
         .Clip => f.pending = 1,
         .EoClip => f.pending = 2,
@@ -1771,6 +1814,13 @@ fn Ctx.inline_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], at: u64
     let (begin, end, after) = inline_span(mut d, res, src, p, o)
     if c.more && end == src.len() { c.torn = true; return at }
     let q = d.decode_with(o, src[begin..end], MAX_STREAM)
+    // Data that breaks off may have an EI of its own inside: compressed data says itself where it ends.
+    if !q.complete { if inline_rest(mut d, o, src, begin, end) is .Some(e) {
+        end = e.0
+        after = e.1
+        d.spare = std.mem.take(mut q.data)
+        q = d.decode_with(o, src[begin..end], MAX_STREAM)
+    } }
     if again && c.inline_bytes < INLINES_MOST && is_stencil(mut d, o) && (q.codec is .None | .Fax(_)) {
         let w = std.num.max(0, image_int(mut d, o, "Width", "W", 0)).to_u64()
         let h = std.num.max(0, image_int(mut d, o, "Height", "H", 0)).to_u64()
@@ -1816,17 +1866,33 @@ fn inline_span(mut d: cos.Doc, res: cos.Obj, src: [u8], p: u64, o: cos.Obj) -> (
             if k < src.len() { i = k + 1 }
         }
     }
-    // Some writers put EI right after the last byte.
+    let (end, after) = next_ei(src, i, fl is .Null)
+    (begin, end, after)
+}
+/// Where inline data that seemed to end at `end` really does, and what comes after its EI. None if it was there.
+fn inline_rest(mut d: cos.Doc, o: cos.Obj, src: [u8], begin: u64, end: u64) -> Option<(u64, u64)> {
+    let fl = image_key(mut d, o, "Filter", "F")
+    let first = if fl is .Arr(_) { d.at(fl, 0) } else { fl }
+    let rest = src[begin..src.len()]
+    let size = match d.name(first) { "FlateDecode" | "Fl" => codec.flate_size(rest, MAX_STREAM), "RunLengthDecode" | "RL" => codec.runs_size(rest), _ => return .None }
+    let .Some(n) = size else { return .None }
+    if begin + n <= end { return .None }
+    let (e, after) = next_ei(src, begin + n, false)
+    .Some((e, after))
+}
+/// The first EI from `i` on that stands alone, and the place after it. Some writers put it right after the last byte.
+fn next_ei(src: [u8], from: u64, bare: bool) -> (u64, u64) {
+    let i = from
     let due = i
     let end = src.len()
     let after = src.len()
     while i + 1 < src.len() {
-        if src[i] == 'E' && src[i + 1] == 'I' && (i == due || CLASS[src[i - 1].to_u64()] == 1 || !(fl is .Null)) && (i + 2 >= src.len() || CLASS[src[i + 2].to_u64()] == 1) {
+        if src[i] == 'E' && src[i + 1] == 'I' && (i == due || CLASS[src[i - 1].to_u64()] == 1 || !bare) && (i + 2 >= src.len() || CLASS[src[i + 2].to_u64()] == 1) {
             let ok = true
             for k in i + 2..std.num.min(src.len(), i + 12) { let b = src[k]; if b > 126 || (b < 32 && CLASS[b.to_u64()] != 1) { ok = false } }
             if ok { end = i; after = i + 2; break }
         }
         i += 1
     }
-    (begin, end, after)
+    (end, after)
 }

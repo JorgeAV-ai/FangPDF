@@ -137,7 +137,7 @@ fn Ctx.note_font(mut c: Ctx, mut d: cos.Doc, form: NoteForm, name: str, text: Ve
             let id = c.font_of(mut d, raw)
             if id != NONE && !c.fonts[id.to_u64()].substitute {
                 let ok = true
-                for u in text { if u >= 127 { ok = false } else if u > 32 { let g = c.fonts[id.to_u64()].gids[u.to_u64()]; if g == MISSING || g == 0 { ok = false } } }
+                for u in text { if u >= 127 { ok = false } else if u > 32 { let g = c.fonts[id.to_u64()].code_gid(u.to_u64()); if g == MISSING || g == 0 { ok = false } } }
                 if ok { for u in text { if u < 127 { codes.insert(u, u.to_u8()) } }; return NoteFont { id, codes } }
             }
         }

@@ -180,3 +180,11 @@ pub fn run_length(input: [u8], max_out: u64, mut out: Vec<u8>) -> bool {
     }
     false
 }
+
+/// Bytes of run lengths up to the mark of their end. None without it.
+@overflow(wrap)
+pub fn runs_size(input: [u8]) -> Option<u64> {
+    let at: u64 = 0
+    while at < input.len() { let c = input[at].to_u64(); if c == 128 { return .Some(at + 1) }; at += if c < 128 { c + 2 } else { 2 } }
+    .None
+}

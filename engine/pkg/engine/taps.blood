@@ -369,8 +369,8 @@ fn sample_smooth(t: Texture, m: geo.Mat, n: u64, box: geo.IRect, mut out: Vec<f3
     let k = std.simd.f32x4.splat((1.0 / (n * n).to_f64()).to_f32())
     let sums: Vec<f32> = Vec.filled(w * 4, 0.0f32)
     // The last two rows of texels, stretched, and which they are.
-    let one: Vec<f32> = Vec.filled(w * n * 4, 0.0f32)
-    let two: Vec<f32> = Vec.filled(w * n * 4, 0.0f32)
+    let one: Vec<f32> = Vec.filled(w * 4, 0.0f32)
+    let two: Vec<f32> = Vec.filled(w * 4, 0.0f32)
     let held = [std.i64.MIN, std.i64.MIN]
     for y in 0..box.h().to_u64() {
         std.slice.fill(mut sums.view_of_mut(), 0.0f32)
@@ -380,27 +380,26 @@ fn sample_smooth(t: Texture, m: geo.Mat, n: u64, box: geo.IRect, mut out: Vec<f3
             let at = f.to_i64()
             let av = std.simd.f32x4.splat((v - 0.5 - f).to_f32())
             if held[0] != at {
-                if held[1] == at { std.mem.swap(mut one, mut two); held = [held[1], held[0]] } else { stretch(t, cols, at, tw, th, mut one.view_of_mut()); held[0] = at }
+                if held[1] == at { std.mem.swap(mut one, mut two); held = [held[1], held[0]] } else { stretch(t, cols, n, at, tw, th, mut one.view_of_mut()); held[0] = at }
             }
-            if held[1] != at + 1 { stretch(t, cols, at + 1, tw, th, mut two.view_of_mut()); held[1] = at + 1 }
+            if held[1] != at + 1 { stretch(t, cols, n, at + 1, tw, th, mut two.view_of_mut()); held[1] = at + 1 }
             for x in 0..w {
-                let acc = std.simd.f32x4.load_slice(sums, x * 4)
-                for i in x * n..(x + 1) * n {
-                    let top = std.simd.f32x4.load_slice(one, i * 4)
-                    acc = acc + top + (std.simd.f32x4.load_slice(two, i * 4) - top) * av
-                }
-                std.simd.f32x4.store_slice(acc, mut sums, x * 4)
+                let top = std.simd.f32x4.load_slice(one, x * 4)
+                std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(sums, x * 4) + top + (std.simd.f32x4.load_slice(two, x * 4) - top) * av, mut sums, x * 4)
             }
         }
         for x in 0..w { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(sums, x * 4) * k, mut out, (y * w + x) * 4) }
     }
 }
-/// Row `y` of the texture at each of `cols`: between which texels, and how far along.
+/// Row `y` of the texture at each of `cols`, which say between which texels and how far along: the sum of every `n` of them.
 @overflow(wrap)
-fn stretch(t: Texture, cols: [(i64, f32)], y: i64, w: i64, h: i64, mut out: [f32]) {
+fn stretch(t: Texture, cols: [(i64, f32)], n: u64, y: i64, w: i64, h: i64, mut out: [f32]) {
     // Enlarged, one sample falls between the same two as the last, or one further on.
     let at = std.i64.MIN
     let (a, b) = (std.simd.f32x4.splat(0.0), std.simd.f32x4.splat(0.0))
+    let sum = std.simd.f32x4.splat(0.0)
+    let left = n
+    let to: u64 = 0
     for i in 0..cols.len() {
         let k = cols[i].0
         if k != at {
@@ -408,7 +407,9 @@ fn stretch(t: Texture, cols: [(i64, f32)], y: i64, w: i64, h: i64, mut out: [f32
             b = texel(t, k + 1, y, w, h)
             at = k
         }
-        std.simd.f32x4.store_slice(a + (b - a) * std.simd.f32x4.splat(cols[i].1), mut out, i * 4)
+        sum = sum + a + (b - a) * std.simd.f32x4.splat(cols[i].1)
+        left -= 1
+        if left == 0 { std.simd.f32x4.store_slice(sum, mut out, to); to += 4; left = n; sum = std.simd.f32x4.splat(0.0) }
     }
 }
 

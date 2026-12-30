@@ -37,6 +37,9 @@ priv fn release(mut ar: Arena, m: Mark) {
     ar.strs.truncate(m.strs)
     ar.bytes.truncate(m.bytes)
     ar.streams.truncate(m.streams)
+    // The empty ones may have gone with the rest.
+    if ar.no_dict.to_u64() > ar.dicts.len() { ar.no_dict = 0 }
+    if ar.no_arr.to_u64() > ar.arrs.len() { ar.no_arr = 0 }
 }
 
 /// Notes where every object of the file is, once. The last one with a number wins, as in a file updated by appending.

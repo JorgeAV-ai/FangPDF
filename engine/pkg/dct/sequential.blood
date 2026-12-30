@@ -284,7 +284,7 @@ priv fn by_intervals<T: Rows + std.Clone + std.Portable + std.Shareable>(ecs: En
     let segs = std.num.min(ecs.segs.len(), (plan.total + every - 1) / every)
     let parts: Vec<Part> = []
     let pieces: Vec<Piece> = []
-    for _ in 0..width * 2 { parts.push(Part.new()) }
+    for _ in 0..width { parts.push(Part.new()) }
     let next: u64 = 0
     while next < segs {
         let used: u64 = 0
@@ -341,7 +341,7 @@ priv fn by_guessing<T: Rows + std.Clone + std.Portable + std.Shareable>(d: [u8],
     }
     let parts: Vec<Part> = []
     let pieces: Vec<Piece> = []
-    for _ in 0..width * 2 { parts.push(Part.new()) }
+    for _ in 0..width { parts.push(Part.new()) }
     let blocks = plan.count
     let end = d.len() * 8
     let pos: u64 = 0

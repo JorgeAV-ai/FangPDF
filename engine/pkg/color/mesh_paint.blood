@@ -206,7 +206,7 @@ priv fn bin_job(m: Mesh, b: Binned, from: u64) -> Vec<geo.IRect> {
 /// The same with every worker.
 pub fn Binned.new_par(m: Mesh, space: Space, func: Func, fwd: geo.Mat) -> Binned needs { std.tasks.Tasks } {
     let n = m.vertices()
-    if n < 4 * VERTEX_JOB { return Binned.new(m, space, func, fwd) }
+    if n < VERTEX_JOB { return Binned.new(m, space, func, fwd) }
     let b = start_bins(m, fwd)
     b.per = if func is .Identity { 3 } else { 1 }
     let jobs: Vec<u64> = []

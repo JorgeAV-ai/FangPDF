@@ -19,6 +19,8 @@ struct Font {
     slant: bool = false,
     /// Simple fonts: glyph and width (ems) per code.
     gids: Vec<u32> = [],
+    /// Finds those of `gids` that are still [[UNSET]]; one at most.
+    coder: Vec<font.Coder> = [],
     widths: Vec<f64> = [],
     /// Horizontal squeeze per code for substitutes that are too wide.
     squeeze: Vec<f64> = [],
@@ -43,6 +45,17 @@ struct Font {
 fn Font.new() -> Font { Font { face: .None, cid_widths: Map.new(), cid_v: Map.new(), outlines: Map.new() } }
 
 const MISSING: u32 = 4294967295
+/// A glyph that nobody has asked for yet.
+const UNSET: u32 = 4294967294
+/// Glyph of a code of a simple font.
+@inline fn Font.code_gid(mut f: Font, k: u64) -> u32 {
+    if k >= f.gids.len() { return MISSING }
+    if f.gids[k] == UNSET {
+        f.gids[k] = 0
+        if f.face is .Some(x) && !f.coder.is_empty() { f.gids[k] = f.coder[0].gid(x, k.to_u32()) }
+    }
+    f.gids[k]
+}
 
 /// "ABCDEF+Name" without its subset tag.
 fn base_name(s: str) -> str {
@@ -126,6 +139,7 @@ fn load_font(mut d: cos.Doc, o: cos.Obj) -> Font needs { std.tasks.Tasks, std.sy
     f.face = embedded(mut d, desc)
     let how = font.SimpleEncoding { base: base_enc, differences: move changes, symbolic: (flags & 4) != 0 }
     if f.face is .Some(face) {
+        if given { f.gids = Vec.filled(256, UNSET); f.coder = [font.Coder.new(move how)]; return f }
         f.gids = face.simple_gids(how)
         if !given { for c in 0..256u64 { f.widths[c] = face.advance(f.gids[c]) ?? 0.0 } }
         return f

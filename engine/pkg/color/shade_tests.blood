@@ -383,3 +383,32 @@ test "radial: a first point on the last circle, but for the rounding of the file
         assert like(px(v, 40, 19, 19), 0.5, 0.25, 0.5, 0.05)
     }
 }
+
+test "patches read by many workers are those read by one" {
+    provide { std.tasks.PoolTasks } {
+        let x: u64 = 5
+        for kind in [6u32, 7] {
+            for loose in [1u32, 9] {
+                let w = Writer { bits: [] }
+                for i in 0..4000u64 {
+                    x = (x * 1_103_515_245 + 12_345) & 0x7fff_ffff
+                    // Some stand by themselves, and the first one says that it does not.
+                    let flag = if i > 0 && (x >> 9) % 10 < loose { 0u32 } else { ((x >> 14) % 3 + 1).to_u32() }
+                    let fresh = flag == 0 || i == 0
+                    field(mut w, flag, 8)
+                    let points = (if kind == 6 { 12u64 } else { 16 }) - (if fresh { 0u64 } else { 4 })
+                    for _ in 0..points * 2 { x = (x * 1_103_515_245 + 12_345) & 0x7fff_ffff; field(mut w, ((x >> 8) & 0xffff).to_u32(), 16) }
+                    for _ in 0..(if fresh { 4u64 } else { 2 }) * 3 { x = (x * 1_103_515_245 + 12_345) & 0x7fff_ffff; field(mut w, ((x >> 8) & 255).to_u32(), 8) }
+                }
+                let info = MeshInfo { kind: kind, bits_coord: 16, bits_comp: 8, bits_flag: 8, cols: 0, comps: 3 }
+                let all = bytes(w)
+                for cut in [0u64, 1, 37] {
+                    let data = all.view_of()[0..all.len() - cut]
+                    let a = Mesh.parse(data, info, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0], 0.05)
+                    let b = Mesh.parse_par(data, info, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0], 0.05)
+                    assert a.vertices() > 4000 && a.cols == b.cols && a.gap == b.gap && a.xy == b.xy && a.c == b.c && a.box == b.box
+                }
+            }
+        }
+    }
+}

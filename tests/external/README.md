@@ -42,6 +42,26 @@ uv run tests/external/bulk.py get 2423148  # trae a data/crawl10k un PDF de la l
 Solo se quedan en `data/crawl10k` los PDF que salen mal o van lentos. Con un motor nuevo hay que empezar de cero (`--again`),
 y los resultados guardados no cambian hasta que se han probado todos. `--first 50` prueba solo los 50 primeros.
 
+## Las cuatro fases, tras cada tanda de cambios
+
+`phases.py` pasa lo que hay guardado en `data/` por el motor de antes y por el de ahora, sin descargar nada, y dice qué acaba de
+otra forma y qué dibujos cambian, píxel a píxel:
+
+| Fase | Qué pasa |
+|---|---|
+| 1 | `pdfium` y `crawl` |
+| 2 | `verapdf` y lo guardado de `crawl10k` |
+| 3 | lo guardado de `stressful1` a `stressful6` |
+| 4 | imágenes JPEG 2000 frente a OpenJPEG, y archivos dañados al azar |
+
+```bash
+uv run tests/external/phases.py MOTOR_DE_ANTES
+uv run tests/external/phases.py MOTOR_DE_ANTES --only 1 3
+```
+
+De `crawl10k` y de los seis paquetes solo están guardados los PDF que salieron mal o fueron lentos, que son los más útiles
+aquí. Para volver a pasar las colecciones enteras está `bulk.py`.
+
 ## Qué se mide
 
 De cada PDF se dibujan la primera página, la segunda, la del medio y la última, con un tope de 45 s y 4 GB por proceso.

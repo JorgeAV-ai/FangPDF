@@ -11,29 +11,34 @@ pub struct SimpleEncoding {
     pub symbolic: bool = false
 }
 
-/// Glyph of each of the 256 codes, 0 (`.notdef`) for the ones without any.
-pub fn Face.simple_gids(f: Face, e: SimpleEncoding) -> Vec<u32> {
-    let out: Vec<u32> = Vec.filled(256, 0)
+/// Finds the glyphs of the codes of a font one at a time: most pages use few of them.
+pub struct Coder { e: SimpleEncoding, named: Vec<u32>, post: PostNames = PostNames {} }
+pub fn Coder.new(move e: SimpleEncoding) -> Coder {
     let named: Vec<u32> = Vec.filled(256, NO_NAME)
     for k in 0..e.differences.len() { named[e.differences[k].0.to_u64()] = k.to_u32() }
-    for c in 0..256u32 {
-        let k = named[c.to_u64()]
-        if k == NO_NAME && f.kind is .Cff && !f.cff.cid && e.base is .Some(b) {
-            // The usual case, without going through the text of the name.
-            let i = encoding_index(b, c.to_u8())
-            let g = if i == NO_NAME { 0 } else { cff_gid_by_sid(f.data, f.cff, le16(NAME_SID, i.to_u64())) }
-            if i == NO_NAME || g != 0 { out[c.to_u64()] = g; continue }
-        }
-        let name = if k != NO_NAME { e.differences[k.to_u64()].1.clone() } else if e.base is .Some(b) { encoding_name(b, c.to_u8()) } else { "" }
-        let g: u32 = if f.kind is .TrueType {
-            if name.is_empty() { plain_gid(f, c, e.symbolic && e.base is .None, e.base is .Some(_)) } else { truetype_gid(f, c, name, e.symbolic) }
-        } else if name.is_empty() {
-            // With a base encoding, a code that it leaves empty has no glyph.
-            if e.base is .Some(_) { 0 } else { f.gid_by_code(c) ?? 0 }
-        } else { named_gid(f, name) }
-        out[c.to_u64()] = g
+    Coder { e: move e, named: move named }
+}
+/// Glyph of a code, 0 (`.notdef`) if it has none.
+pub fn Coder.gid(mut q: Coder, f: Face, c: u32) -> u32 {
+    let k = q.named[c.to_u64()]
+    if k == NO_NAME && f.kind is .Cff && !f.cff.cid && q.e.base is .Some(b) {
+        // The usual case, without going through the text of the name.
+        let i = encoding_index(b, c.to_u8())
+        let g = if i == NO_NAME { 0 } else { cff_gid_by_sid(f.data, f.cff, le16(NAME_SID, i.to_u64())) }
+        if i == NO_NAME || g != 0 { return g }
     }
-    out
+    let name = if k != NO_NAME { q.e.differences[k.to_u64()].1.clone() } else if q.e.base is .Some(b) { encoding_name(b, c.to_u8()) } else { "" }
+    if f.kind is .TrueType {
+        if name.is_empty() { plain_gid(f, c, q.e.symbolic && q.e.base is .None, q.e.base is .Some(_)) } else { truetype_gid(f, mut q.post, c, name, q.e.symbolic) }
+    } else if name.is_empty() {
+        // With a base encoding, a code that it leaves empty has no glyph.
+        if q.e.base is .Some(_) { 0 } else { f.gid_by_code(c) ?? 0 }
+    } else { named_gid(f, name) }
+}
+/// Glyph of each of the 256 codes, 0 (`.notdef`) for the ones without any.
+pub fn Face.simple_gids(f: Face, e: SimpleEncoding) -> Vec<u32> {
+    let q = Coder.new(e.clone())
+    [q.gid(f, c) for c in 0..256u32]
 }
 
 /// Glyph of a name in a program whose glyphs have names, 0 when it lacks it.
@@ -56,13 +61,13 @@ priv fn plain_gid(f: Face, code: u32, symbolic: bool, encoded: bool) -> u32 {
 
 /// The code itself only counts in symbolic fonts and where names cannot help: other readers draw `.notdef` for a name that
 /// the font lacks, even when its (1,0) subtable has some glyph at that code.
-priv fn truetype_gid(f: Face, code: u32, name: str, symbolic: bool) -> u32 {
+priv fn truetype_gid(f: Face, mut post: PostNames, code: u32, name: str, symbolic: bool) -> u32 {
     let uni = f.sfnt.cmap_uni != 0
     let by_code = if f.sfnt.cmap30 != 0 { symbolic || !uni } else { symbolic && !uni && f.sfnt.cmap10 != 0 }
     if by_code {
         let g = plain_gid(f, code, symbolic, false)
         if g != 0 { return g }
-        if symbolic { return f.gid_by_name(name) ?? 0 }
+        if symbolic { return post.gid(f.data, f.sfnt, f.glyphs, name) ?? 0 }
     }
     if name == ".notdef" { return 0 }
     let u = name_to_unicode(name) ?? 0
@@ -71,7 +76,7 @@ priv fn truetype_gid(f: Face, code: u32, name: str, symbolic: bool) -> u32 {
             if f.gid_by_unicode(u) is .Some(g) { return g }
         } else if f.sfnt.cmap10 != 0 && mac_lookup(f, u) is .Some(g) { return g }
     }
-    if f.gid_by_name(name) is .Some(g) { return g }
+    if post.gid(f.data, f.sfnt, f.glyphs, name) is .Some(g) { return g }
     if numbered(name) is .Some(g) && g < f.glyphs { return g }
     if u != 0 && f.gid_by_unicode(u) is .Some(g) { return g }
     if uni || f.sfnt.cmap10 != 0 || f.sfnt.post != 0 { 0 } else { f.gid_by_code(code) ?? 0 }

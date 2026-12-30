@@ -79,7 +79,7 @@ fn Ctx.letters(mut c: Ctx, k: u64) -> Letters needs { std.sys.Fs } {
         if out.wide { let (g, w, z) = c.fonts[k].cid_glyph(q, q); gid = g; width = w; squeeze = z }
         else {
             width = c.fonts[k].widths[i]
-            if i < c.fonts[k].gids.len() { gid = c.fonts[k].gids[i] }
+            gid = c.fonts[k].code_gid(i)
             if i < c.fonts[k].squeeze.len() { squeeze = c.fonts[k].squeeze[i] }
         }
         let row = [width.to_f32(), 0.0f32, 0.0f32, 0.0f32]

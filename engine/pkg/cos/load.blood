@@ -23,12 +23,18 @@ priv fn put_slot(mut s: Slots, num: u32, v: Obj) {
 }
 
 /// An object stream, decoded: where each object starts, by its order in the stream.
-priv struct ObjStm { num: u32, bytes: Vec<u8>, nums: Vec<u32>, offs: Vec<u64>, extends: u32 }
+priv struct ObjStm { num: u32, bytes: Vec<u8>, nums: Vec<u32>, offs: Vec<u64>, extends: u32, whole: bool = true }
 /// Decoded object streams kept at once.
 priv const STM_CACHE: u64 = 0x1000_0000
 /// Object streams waiting for a /Length that is in another.
 priv const MAX_OPENING: u32 = 16
 priv const MAX_STM: u64 = 0x2000_0000
+/// How much of an object stream is decoded at first, which is all of nearly every one, and how many times that when an object
+/// asks for more.
+priv const STM_FIRST: u64 = 0x80_0000
+priv const STM_MORE: u64 = 8
+/// Room for the objects of long object streams.
+priv const ARENA_MOST: u64 = 0x6000_0000
 
 priv fn new_doc(data: [u8]) -> Doc {
     Doc {
@@ -134,17 +140,26 @@ priv fn load_packed(mut d: Doc, num: u32, stm: u32, idx: u64) -> Option<Obj> {
             i = d.stms[k].nums.len()
             for j in 0..d.stms[k].nums.len() { if d.stms[k].nums[j] == num { i = j } }
         }
-        if i < d.stms[k].nums.len() { return .Some(parse_packed(d.stms, k, i, mut d.ar)) }
+        if i < d.stms[k].nums.len() {
+            let from = mark(d.ar)
+            let long = d.stms[k].bytes.len() >= STM_FIRST
+            // Objects of many megabytes hold no page: enough of them would fill the memory.
+            if long && arena_bytes(d.ar) > ARENA_MOST { return .Some(.Null) }
+            let (v, end) = parse_packed(d.stms, k, i, mut d.ar)
+            if d.stms[k].whole || end < d.stms[k].bytes.len() { return .Some(v) }
+            // It goes on past what has been decoded.
+            let to = mark(d.ar)
+            d.forget(from, to)
+            widen_stm(mut d, k)
+            continue
+        }
         at = d.stms[k].extends
         if at == 0 { return .None }
         hops += 1
     }
     .None
 }
-priv fn parse_packed(stms: Vec<ObjStm>, k: u64, i: u64, mut ar: Arena) -> Obj {
-    let (v, _) = parse_value(stms[k].bytes, stms[k].offs[i], mut ar)
-    v
-}
+priv fn parse_packed(stms: Vec<ObjStm>, k: u64, i: u64, mut ar: Arena) -> (Obj, u64) { let b: [u8] = stms[k].bytes; parse_value(b, std.num.min(stms[k].offs[i], b.len()), mut ar) }
 
 /// Decodes object stream `num` unless it is there already; its place in `d.stms`.
 priv fn open_stm(mut d: Doc, num: u32) -> Option<u64> {
@@ -161,19 +176,40 @@ priv fn open_stm(mut d: Doc, num: u32) -> Option<u64> {
     let first = int_or(mut d, s, "First", 0)
     if n <= 0 || first < 0 { return .None }
     let ext: u32 = if d.get_raw(s, "Extends") is .Ref { num: e, .. } { e } else { 0 }
-    let bytes = decode_seq(mut d, s, MAX_STM).data
+    let bytes: Vec<u8> = []
+    let whole = false
+    let most = STM_FIRST
+    loop {
+        let got = decode_seq(mut d, s, most)
+        bytes = std.mem.take(mut got.data)
+        whole = bytes.len() < most || most >= MAX_STM
+        if whole || first.to_u64() < bytes.len() { break }
+        most *= STM_MORE
+    }
     if d.stm_bytes + bytes.len() > STM_CACHE && d.stms.len() > 0 {
         d.stms.clear()
         d.stm_index = Sparse { top: [], cells: [] }
         d.stm_bytes = 0
     }
-    let o = ObjStm { num, bytes: [], nums: [], offs: [], extends: ext }
+    let o = ObjStm { num, bytes: [], nums: [], offs: [], extends: ext, whole: whole }
     read_pairs(bytes, n.to_u64(), first.to_u64(), mut o.nums, mut o.offs)
     d.stm_bytes += bytes.len()
     o.bytes = move bytes
     d.stms.push(move o)
     sparse_put(mut d.stm_index, num, d.stms.len())
     .Some(d.stms.len() - 1)
+}
+/// Decodes more of the `k`-th of the object streams that are open.
+priv fn widen_stm(mut d: Doc, k: u64) {
+    let had = d.stms[k].bytes.len()
+    let most = if had * STM_MORE < MAX_STM { had * STM_MORE } else { MAX_STM }
+    d.stms[k].bytes = []
+    let s = load(mut d, d.stms[k].num)
+    let got = decode_seq(mut d, s, most)
+    let bytes = std.mem.take(mut got.data)
+    d.stm_bytes = d.stm_bytes - had + bytes.len()
+    d.stms[k].whole = bytes.len() < most || most >= MAX_STM
+    d.stms[k].bytes = move bytes
 }
 /// The `number offset` pairs at the start of an object stream, offsets made absolute.
 @overflow(wrap)
@@ -193,7 +229,7 @@ priv fn read_pairs(b: [u8], n: u64, first: u64, mut nums: Vec<u32>, mut offs: Ve
         if e == at || f == p { break }
         nums.push(if num > MAX_OBJ { 0u32 } else { num.to_u32() })
         let o = first + off
-        offs.push(if o < b.len() { o } else { b.len() })
+        offs.push(o)
         at = f
         k += 1
     }

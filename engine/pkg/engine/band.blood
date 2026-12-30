@@ -633,13 +633,16 @@ fn bin(items: [Item], h: u32) -> Vec<Vec<u32>> {
 pub fn rasterize(book: Book, scene: u32, w: u32, h: u32) -> Vec<u8> needs { std.tasks.Tasks, color.Jit } { let crew: Vec<Worker> = []; rasterize_with(book, scene, w, h, 1, mut crew) }
 /// `crew`: workers from pages before, whose buffers are there already. Each `fine` by `fine` pixels come out as one, their mean.
 fn rasterize_with(book: Book, scene: u32, w: u32, h: u32, fine: u32, mut crew: Vec<Worker>) -> Vec<u8> needs { std.tasks.Tasks, color.Jit } {
+    rasterize_on(white_paper((w / fine).to_u64() * (h / fine).to_u64() * 3), book, scene, w, h, fine, mut crew)
+}
+/// The same on `paper`, which is white and has the size of what comes out.
+fn rasterize_on(move paper: Vec<u8>, book: Book, scene: u32, w: u32, h: u32, fine: u32, mut crew: Vec<Worker>) -> Vec<u8> needs { std.tasks.Tasks, color.Jit } {
     let line = (w / fine).to_u64() * 3
-    let out: Vec<u8> = Vec.zeroed_u8(line * (h / fine).to_u64())
+    let out = move paper
     let bins = bin(book.scenes[scene.to_u64()].items, h)
     let idle = std.sync.Mutex.new(std.mem.take(mut crew))
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), line * BAND) { k, mut rows =>
         let wk = crew_take(idle)
-        std.slice.fill(mut rows, 255u8)
         let _ = some_rows(book, scene, bins, k, w, h, fine, mut rows, mut wk)
         crew_put(idle, move wk)
     }

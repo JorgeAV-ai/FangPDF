@@ -317,6 +317,52 @@ priv fn post_gid(d: [u8], s: Sfnt, glyphs: u32, name: [u8]) -> Option<u32> {
     .None
 }
 
+/// The names of the `post` table by what they say, for those who ask for many.
+struct PostNames { asked: u32 = 0, ready: bool = false, glyphs: Vec<u32> = [], slots: Vec<(u32, u32)> = [] }
+/// Names asked for one at a time before it pays to index them all.
+const POST_FEW: u32 = 3
+@overflow(wrap)
+fn name_hash(v: [u8]) -> u64 { let h: u64 = 0xcbf2_9ce4_8422_2325; for c in v { h = (h ^ c.to_u64()) * 0x100_0000_01b3 }; h ^ (h >> 29) }
+/// Every glyph by the number of its name, and every name by its hash: of those that are twice, the first.
+@overflow(wrap)
+fn PostNames.fill(mut p: PostNames, d: [u8], s: Sfnt, glyphs: u32) {
+    p.ready = true
+    let n = rd16(d, s.post + 32).to_u64()
+    let end = s.post + s.post_len
+    let at = s.post + 34 + n * 2
+    let places: Vec<u32> = []
+    // A glyph can only ask for the first 65536.
+    while at < end && places.len() < 65536 - 258 { places.push(at.to_u32()); at += 1 + rd8(d, at).to_u64() }
+    p.glyphs = Vec.filled(258 + places.len(), NO_NAME)
+    for g in 0..std.num.min(n, glyphs.to_u64()) { let k = rd16(d, s.post + 34 + g * 2).to_u64(); if k < p.glyphs.len() && p.glyphs[k] == NO_NAME { p.glyphs[k] = g.to_u32() } }
+    let size: u64 = 16
+    while size < places.len() * 2 { size *= 2 }
+    p.slots = Vec.filled(size, (0u32, 0u32))
+    for i in 0..places.len() {
+        let v = post_text(d, places[i].to_u64())
+        let k = name_hash(v) & (size - 1)
+        let twice = false
+        while p.slots[k].0 != 0 { if std.bytes.eq(post_text(d, p.slots[k].0.to_u64()), v) { twice = true; break }; k = (k + 1) & (size - 1) }
+        if !twice { p.slots[k] = (places[i], (258 + i).to_u32()) }
+    }
+}
+fn post_text(d: [u8], at: u64) -> [u8] { cut(d, at + 1, rd8(d, at).to_u64()) }
+/// [[post_gid]], quick when it is asked again and again about the same font.
+@overflow(wrap)
+fn PostNames.gid(mut p: PostNames, d: [u8], s: Sfnt, glyphs: u32, name: [u8]) -> Option<u32> {
+    if p.asked < POST_FEW || s.post == 0 || rd32(d, s.post) != 0x00020000 || d.len() > 0xffff_ffff { p.asked += 1; return post_gid(d, s, glyphs, name) }
+    if !p.ready { p.fill(d, s, glyphs) }
+    let known = name_index(name)
+    let mac = if known == NO_NAME { NO_NAME } else { le16(NAME_MAC, known.to_u64()) }
+    if mac < 258 && p.glyphs[mac.to_u64()] != NO_NAME { return .Some(p.glyphs[mac.to_u64()]) }
+    let k = name_hash(name) & (p.slots.len() - 1)
+    while p.slots[k].0 != 0 {
+        if std.bytes.eq(post_text(d, p.slots[k].0.to_u64()), name) { let g = p.glyphs[p.slots[k].1.to_u64()]; return if g == NO_NAME { .None } else { .Some(g) } }
+        k = (k + 1) & (p.slots.len() - 1)
+    }
+    .None
+}
+
 /// Font of a collection by PostScript or full name; 0 when nothing matches.
 priv fn collection_member(d: [u8], want: [u8]) -> u32 {
     if rd32(d, 0) != TAG_TTCF || want.is_empty() { return 0 }

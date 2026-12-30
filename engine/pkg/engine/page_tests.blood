@@ -1275,3 +1275,48 @@ test "contents cut in streams draw as if they were one, wherever they are cut" {
         assert one == cut
     }
 }
+
+test "a form drawn thousands of times looks the same as drawn enough times" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // A slanted side, so that there are pixels covered in part, and something on top that must not be lost.
+        let more = "${form(10, "", "1 0 0 rg 10 10 m 90 20 l 50 90 l h f")}${form(11, "", "0 0 1 rg 40 30 20 20 re f")}"
+        let res = "/XObject<</A 10 0 R/B 11 0 R>>"
+        let much = shot("", res, "${"/A Do ".repeat(9000)}/B Do", more)
+        assert at(much, 50, 60) == [0u8, 0, 255] && at(much, 50, 30) == [255u8, 0, 0] && at(much, 5, 5) == [255u8, 255, 255]
+        assert much == shot("", res, "${"/A Do ".repeat(5000)}/B Do", more)
+        // After something else it counts from the beginning: the form goes on top again.
+        assert at(shot("", res, "${"/A Do ".repeat(5000)}/B Do /A Do", more), 50, 60) == [255u8, 0, 0]
+    }
+}
+
+test "difference goes back and forth however many times it is drawn" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let more = form(10, "/Resources<</ExtGState<</D<</BM/Difference>>>>>>", "/D gs 1 1 1 rg 0 0 50 100 re f")
+        let res = "/XObject<</A 10 0 R>>"
+        let black = "0 g 0 0 100 100 re f "
+        assert at(shot("", res, "$black${"/A Do ".repeat(4100)}", more), 25, 50) == [0u8, 0, 0]
+        assert at(shot("", res, "$black${"/A Do ".repeat(4101)}", more), 25, 50) == [255u8, 255, 255]
+    }
+}
+
+test "a color space named like an abbreviation is the one of the resources" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let v = shot("", "/ColorSpace<</G/DeviceRGB>>", "/G cs 1 0 0 sc 0 0 100 100 re f", "")
+        assert at(v, 50, 50) == [255u8, 0, 0]
+    }
+}
+
+test "dashes from a graphics state follow its list and its phase each time" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let gs = "/ExtGState<</A<</D[10 0 R 0]>>/B<</D[10 0 R 20]>>/C<</D[11 0 R 0]>>>>"
+        let more = "10 0 obj[20]endobj\n11 0 obj[]endobj\n"
+        let v = shot("", gs, "10 w /A gs 0 85 m 100 85 l S /A gs [] 0 d 0 65 m 100 65 l S /A gs 0 45 m 100 45 l S /B gs 0 25 m 100 25 l S /C gs 0 5 m 100 5 l S", more)
+        let black = [0u8, 0, 0]
+        let white = [255u8, 255, 255]
+        assert at(v, 10, 15) == black && at(v, 30, 15) == white
+        assert at(v, 10, 35) == black && at(v, 30, 35) == black
+        assert at(v, 10, 55) == black && at(v, 30, 55) == white
+        assert at(v, 10, 75) == white && at(v, 30, 75) == black
+        assert at(v, 10, 95) == black && at(v, 30, 95) == black
+    }
+}

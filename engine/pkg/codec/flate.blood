@@ -262,3 +262,25 @@ priv fn inflate_with(mut z: Flate, input: [u8], max_out: u64, mut out: Vec<u8>) 
     out.truncate(if pos > stop { stop } else { pos })
     ok
 }
+
+/// Bytes that a whole stream takes, with its trailer as far as it is there. None if it breaks, or makes more than `most`.
+@overflow(wrap)
+pub fn flate_size(input: [u8], most: u64) -> Option<u64> {
+    let z = flate_new(MAIN_BITS)
+    let skip = zlib_skip(input)
+    flate_start(mut z, input, skip * 8)
+    let out: Vec<u8> = []
+    let pos: u64 = 0
+    // Only the window behind is needed, so what is older goes away.
+    let made: u64 = 0
+    while z.mode is .Header | .Stored | .Codes {
+        run_bytes(input, mut z, mut out, mut pos, 0, 0, KEPT + (1u64 << 20), NOWHERE)
+        if pos > KEPT { made += pos - KEPT; let _ = std.slice.copy_within(mut out.view_of_mut(), pos - KEPT, pos, 0); pos = KEPT }
+        if made > most { return .None }
+    }
+    if !(z.mode is .End) { return .None }
+    let end = (bit_pos(z.bits) + 7) / 8
+    .Some(std.num.min(input.len(), if skip > 0 { end + 4 } else { end }))
+}
+/// How far back a match reaches.
+priv const KEPT: u64 = 32_768

@@ -1,0 +1,53 @@
+/// Forms drawn again and again in the same place, by themselves or inside others: ten times each of fifteen levels is more than
+/// anybody can draw. What is opaque enough stops changing the page long before that, and from then on it is not drawn.
+namespace engine
+
+/// Times after which one more of something at least half opaque cannot be seen: what is left of what was under a pixel that it
+/// covers by 1/255 is (1 - 1/510) to this, below a thousandth.
+const REFRAIN_ENOUGH: u32 = 4096
+/// Forms kept at once: as many as there are, one inside another, around the last thing drawn.
+const REFRAIN_MOST: u64 = 64
+
+/// Tells whether anything was drawn between two moments.
+@derive(Copy, Eq)
+struct Stage { items: u64 = 0, spots: u64 = 0, sources: u64 = 0, shape: u32 = 0, mate: u32 = 0, box: geo.IRect = geo.IRect {} }
+/// A form with its state, and how many times it was drawn since anything else was.
+@derive(Copy)
+struct Verse { id: u64, s: State, times: u32 }
+/// All `verses` end at `at`: they are what was drawn last.
+struct Refrain { at: Stage = Stage {}, verses: Vec<Verse> = [] }
+
+/// How many times in a row the form has been drawn already, just before `now`.
+fn Refrain.enter(mut r: Refrain, now: Stage, id: u64, s: State) -> u32 {
+    if r.verses.is_empty() || id == 0 { return 0 }
+    if r.at != now { r.verses.clear(); return 0 }
+    for v in r.verses { if v.id == id && v.s == s { return v.times } }
+    0
+}
+fn Ctx.stage_of(c: Ctx) -> Stage {
+    let g = Stage { items: c.items.len(), spots: c.book.spots.len(), sources: c.book.sources.len() }
+    if g.items > 0 { let it: view Item = c.items[g.items - 1]; g.shape = it.shape; g.mate = it.mate; g.box = it.box }
+    g
+}
+/// Notes that the form has just been drawn, after `times` more, since `before`.
+fn Ctx.sing(mut c: Ctx, before: Stage, id: u64, s: State, times: u32) {
+    let now = c.stage_of()
+    // Something went on top of the last form, or there was none.
+    if c.refrain.at != now && now != before { c.refrain.verses.clear() }
+    c.refrain.at = now
+    if id == 0 { return }
+    // One that leaves no trace leaves none the next time either, as long as nothing else comes in between.
+    let n = if now == before { REFRAIN_ENOUGH } else { times + 1 }
+    if n == REFRAIN_ENOUGH && now != before && !settles(c.items.view_of()[std.num.min(before.items, now.items)..now.items]) { n = 0 }
+    for i in 0..c.refrain.verses.len() { if c.refrain.verses[i].id == id && c.refrain.verses[i].s == s { c.refrain.verses[i].times = n; return } }
+    if c.refrain.verses.len() >= REFRAIN_MOST { c.refrain.verses.clear() }
+    c.refrain.verses.push(Verse { id: id, s: s, times: n })
+}
+/// Do these objects, over and over, end up leaving the same? Each of these modes goes on in the same direction until it gets
+/// there; others go back and forth.
+fn settles(items: [Item]) -> bool {
+    for it in items {
+        if !(it.op is .Fill | .Text | .Image | .Shade | .Push | .Pop | .Skip) || !(it.blend is .Normal | .Multiply | .Screen | .Darken | .Lighten) || it.alpha < 0.5 || it.smask != NONE { return false }
+    }
+    items.len > 0
+}

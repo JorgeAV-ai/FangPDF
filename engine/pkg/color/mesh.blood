@@ -75,6 +75,38 @@ pub fn Mesh.parse(data: [u8], i: MeshInfo, decode: [f64], tol: f64) -> Mesh {
         _ => patches(data, i, decode, tol)
     }
 }
+/// The same with every worker, when there are enough patches to share out.
+pub fn Mesh.parse_par(data: [u8], i: MeshInfo, decode: [f64], tol: f64) -> Mesh needs { std.tasks.Tasks } {
+    if !good_info(i) || i.kind < 6 || data.len() < PATCH_JOB * 4 || std.tasks.Tasks.width() < 2 { return Mesh.parse(data, i, decode, tol) }
+    let s = Scale.of(i, decode)
+    let cuts = patch_cuts(data, i)
+    let all = Batch { list: [], own: [] }
+    let parts = std.tasks.par_map_dynamic(cuts, 1, { c => read_patches(data, i, s, c.0, c.1, c.2, tol) })
+    for v in move parts {
+        let q = move v
+        all.own.append_copy(q.own)
+        let some = std.mem.take(mut q.list)
+        for p in move some { all.list.push(move p) }
+    }
+    if all.list.is_empty() { return empty_mesh(i.comps) }
+    let list = std.mem.take(mut all.list)
+    let k = Cuts.of(list, all.own)
+    let jobs: Vec<u64> = []
+    let at: u64 = 0
+    while at < list.len() { jobs.push(at); at += 128 }
+    let m = empty_mesh(i.comps)
+    m.cols = (k.c + 1).to_u32()
+    m.gap = m.cols
+    m.xy.reserve(k.total() * 2)
+    m.c.reserve(k.total() * i.comps.to_u64())
+    let n = i.comps.to_u64()
+    for v in std.tasks.par_map_dynamic(jobs, 1, { j => k.weave(list, n, j, std.num.min(j + 128, list.len())) }) {
+        m.xy.append_copy(v.0)
+        m.c.append_copy(v.1)
+    }
+    m.box = bounds(m.xy)
+    m
+}
 /// The same from data that is no longer needed, which saves a copy of big lattices.
 pub fn Mesh.parse_owned(move data: Vec<u8>, i: MeshInfo, decode: [f64], tol: f64) -> Mesh {
     if !good_info(i) || !can_stay_raw(i, data.len()) { return Mesh.parse(data, i, decode, tol) }
@@ -241,16 +273,59 @@ priv fn block_cost(need: [u64], c: u64) -> u64 {
     sum * (c + 1) * (c + 1)
 }
 
-priv fn patches(d: [u8], i: MeshInfo, decode: [f64], tol: f64) -> Mesh {
-    let s = Scale.of(i, decode)
+/// Patches in a row, with what each would need on its own, along u and v.
+priv struct Batch { list: Vec<Patch>, own: Vec<f64> }
+/// Bytes of patches for one worker.
+const PATCH_JOB: u64 = 16 << 10
+/// Where to cut the stream, always before a patch that shares no side with the last one: first bit, last bit and most patches.
+priv fn patch_cuts(d: [u8], i: MeshInfo) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
     let b = Bits { at: 0, ended: false }
+    let points: u64 = if i.kind == 6 { 12 } else { 16 }
+    let from: u64 = 0
+    let count: u64 = 0
+    let before: u64 = 0
+    while before + count < MAX_CELLS {
+        let at = b.at
+        let flag = read_bits(d, mut b, i.bits_flag) & 3
+        if at == 0 { flag = 0 }
+        if flag == 0 && at >= from + PATCH_JOB * 8 {
+            out.push((from, at, count))
+            from = at
+            before += count
+            count = 0
+        }
+        let (p, h) = if flag == 0 { (points, 4u64) } else { (points - 4, 2u64) }
+        b.at += p * 2 * i.bits_coord.to_u64() + h * i.comps.to_u64() * i.bits_comp.to_u64()
+        align(mut b)
+        if b.ended || b.at > d.len() * 8 { break }
+        count += 1
+    }
+    if count > 0 { out.push((from, d.len() * 8, count)) }
+    out
+}
+priv fn patches(d: [u8], i: MeshInfo, decode: [f64], tol: f64) -> Mesh {
+    let r = read_patches(d, i, Scale.of(i, decode), 0, d.len() * 8, MAX_CELLS, tol)
+    let m = empty_mesh(i.comps)
+    if r.list.is_empty() { return m }
+    let k = Cuts.of(r.list, r.own)
+    m.cols = (k.c + 1).to_u32()
+    m.gap = m.cols
+    let (xy, c) = k.weave(r.list, i.comps.to_u64(), 0, r.list.len())
+    m.xy = move xy
+    m.c = move c
+    m.box = bounds(m.xy)
+    m
+}
+/// The patches between two bits of the stream, `most` at most. The first one stands by itself.
+priv fn read_patches(d: [u8], i: MeshInfo, s: Scale, first: u64, last: u64, most: u64, tol: f64) -> Batch {
+    let b = Bits { at: first, ended: false }
     let n = i.comps.to_u64()
     let list: Vec<Patch> = []
     let points: u64 = if i.kind == 6 { 12 } else { 16 }
-    // What each patch would need on its own, along u and v.
     let own: Vec<f64> = []
     let fine = if tol > 0.0 { tol } else { 1.0e-3 }
-    while list.len() < MAX_CELLS {
+    while list.len() < most && b.at < last {
         let flag = read_bits(d, mut b, i.bits_flag) & 3
         if list.is_empty() { flag = 0 }
         let p = Patch { x: [0.0; 16], y: [0.0; 16], c: Vec.filled(4 * n, 0.0) }
@@ -296,8 +371,11 @@ priv fn patches(d: [u8], i: MeshInfo, decode: [f64], tol: f64) -> Mesh {
         own.push(nv)
         list.push(move p)
     }
-    let m = empty_mesh(i.comps)
-    if list.is_empty() { return m }
+    Batch { list: move list, own: move own }
+}
+/// How the patches are cut: into `need` blocks along u and v, two numbers per patch, of `c` by `c` cells.
+priv struct Cuts { need: Vec<u64>, c: u64, tables: Vec<Vec<[f64; 4]>> }
+priv fn Cuts.of(list: [Patch], own: [f64]) -> Cuts {
     let need = cells_needed(list, own)
     // Every patch is made of blocks of the same size, the one that wastes the least.
     let most: u64 = 1
@@ -321,34 +399,45 @@ priv fn patches(d: [u8], i: MeshInfo, decode: [f64], tol: f64) -> Mesh {
             tables[n1].push([r * r * r, 3.0 * t * (r * r), 3.0 * r * (t * t), t * t * t])
         }
     }
-    m.cols = (c + 1).to_u32()
-    m.gap = m.cols
-    let total = block_cost(need, 1) / 4 * (c + 1) * (c + 1)
-    m.xy.reserve(total * 2)
-    m.c.reserve(total * n)
-    for i in 0..list.len() {
-        let p = list[i]
-        let (nu, nv) = (need[2 * i] * c, need[2 * i + 1] * c)
-        for bv in 0..need[2 * i + 1] {
-            for bu in 0..need[2 * i] {
+    Cuts { need: move need, c, tables: move tables }
+}
+/// Vertices of the patches from `from` to `to`.
+priv fn Cuts.count(k: Cuts, from: u64, to: u64) -> u64 {
+    let sum: u64 = 0
+    for i in from..to { sum += k.need[2 * i] * k.need[2 * i + 1] }
+    sum * (k.c + 1) * (k.c + 1)
+}
+priv fn Cuts.total(k: Cuts) -> u64 { k.count(0, k.need.len() / 2) }
+/// Positions and colors of those vertices.
+priv fn Cuts.weave(k: Cuts, list: [Patch], n: u64, from: u64, to: u64) -> (Vec<f32>, Vec<f32>) {
+    let c = k.c
+    let xy: Vec<f32> = []
+    let out: Vec<f32> = []
+    let total = k.count(from, to)
+    xy.reserve(total * 2)
+    out.reserve(total * n)
+    for i in from..to {
+        let p: view Patch = list[i]
+        let (nu, nv) = (k.need[2 * i] * c, k.need[2 * i + 1] * c)
+        for bv in 0..k.need[2 * i + 1] {
+            for bu in 0..k.need[2 * i] {
                 for v in bv * c..(bv + 1) * c + 1 {
                     for u in bu * c..(bu + 1) * c + 1 {
-                        m.xy.push(tensor(p.x, tables[nu][u], tables[nv][v]).to_f32())
-                        m.xy.push(tensor(p.y, tables[nu][u], tables[nv][v]).to_f32())
+                        xy.push(tensor(p.x, k.tables[nu][u], k.tables[nv][v]).to_f32())
+                        xy.push(tensor(p.y, k.tables[nu][u], k.tables[nv][v]).to_f32())
                         let a = (u.to_f64() / nu.to_f64()).to_f32()
                         let e = (v.to_f64() / nv.to_f64()).to_f32()
-                        for k in 0..n {
-                            let low = p.c[k] + (p.c[3 * n + k] - p.c[k]) * a
-                            let top = p.c[n + k] + (p.c[2 * n + k] - p.c[n + k]) * a
-                            m.c.push(low + (top - low) * e)
+                        for h in 0..n {
+                            let low = p.c[h] + (p.c[3 * n + h] - p.c[h]) * a
+                            let top = p.c[n + h] + (p.c[2 * n + h] - p.c[n + h]) * a
+                            out.push(low + (top - low) * e)
                         }
                     }
                 }
             }
         }
     }
-    m.box = bounds(m.xy)
-    m
+    (move xy, move out)
 }
 @inline priv fn four(a: f64, b: f64, c: f64, d: f64, w: [f64; 4]) -> f64 { (a * w[0] + d * w[3]) + (b * w[1] + c * w[2]) }
 @inline priv fn tensor(p: [f64; 16], u: [f64; 4], v: [f64; 4]) -> f64 {

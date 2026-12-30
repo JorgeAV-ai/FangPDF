@@ -1,0 +1,54 @@
+/// The programs of the fonts that a page is going to use, unpacked at once before it is read.
+/// Not its small images: they take less to unpack than to share out.
+namespace engine
+
+/// Bytes of the content looked at for what it uses.
+const FETCH_SEEN: u64 = 1 << 20
+
+/// The names before each `op` in the text, once each: `/Name op`, or `/Name number op`.
+fn names_before(text: [u8], op: [u8]) -> Vec<str> {
+    let end = std.num.min(text.len(), FETCH_SEEN)
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < end && out.len() < 256 {
+        at = std.bytes.find(text, at, end, op)
+        if at >= end { break }
+        let far = at - std.num.min(at, 160)
+        let i = at
+        while i > far && text[i - 1] != '/' { i -= 1 }
+        at += 2
+        if i == far { continue }
+        let j = i
+        while j < at && (CLASS[text[j].to_u64()] & 7) == 0 { j += 1 }
+        let name = std.text.from_utf8_lossy(text[i..j])
+        if !out.contains(name) { out.push(move name) }
+    }
+    out
+}
+
+fn Ctx.fetch(c: Ctx, mut d: cos.Doc, res: cos.Obj, text: [u8]) needs { std.tasks.Tasks } {
+    let list: Vec<(cos.Obj, u64)> = []
+    let fonts = d.get(res, "Font")
+    if is_dict(fonts) {
+        let used = names_before(text, b"Tf")
+        for i in 0..used.len() { let raw = d.get_raw(fonts, used[i]); c.fetch_font(mut d, raw, mut list) }
+    }
+    if list.len() < 2 { return }
+    d.fetch(list)
+}
+/// Adds the program of a font that is not loaded yet.
+fn Ctx.fetch_font(c: Ctx, mut d: cos.Doc, raw: cos.Obj, mut list: Vec<(cos.Obj, u64)>) {
+    let k = ref_key(raw)
+    if k == 0 || c.font_ids.get_cloned(k) is .Some(_) { return }
+    let o = d.resolve(raw)
+    if !is_dict(o) { return }
+    let kids = d.get(o, "DescendantFonts")
+    if kids is .Arr(_) { o = d.at(kids, 0) }
+    let desc = d.get(o, "FontDescriptor")
+    let f = d.get(desc, "FontFile2")
+    if f is .Null { f = d.get(desc, "FontFile3") }
+    if f is .Null { f = d.get(desc, "FontFile") }
+    if !(f is .Stream(_)) { return }
+    let (_, len, _) = d.stream_raw(f)
+    list.push((f, len * 8 + 65_536))
+}

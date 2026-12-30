@@ -34,6 +34,7 @@ pub fn Doc.stream(mut d: Doc, s: Obj, max_out: u64) -> Decoded needs { std.tasks
     let o = d.resolve(s)
     let .Stream(id) = o else { return nothing() }
     let (from, len) = stream_range(mut d, id)
+    if !d.fetched.is_empty() { if d.fetched_at(from) is .Some(v) { return move v } }
     let r = d.ar.streams[id.to_u64()]
     let fs = filters_of(mut d, r.dict, false)
     let m = cipher_for(mut d, r, fs)
@@ -47,6 +48,27 @@ pub fn Doc.stream(mut d: Doc, s: Obj, max_out: u64) -> Decoded needs { std.tasks
         return Decoded { data: move out, codec: .None, complete: ok }
     }
     run_filters(mut d, r, from, len, fs, m, max_out)
+}
+/// Do run lengths come last, and only once?
+pub fn Doc.ends_in_runs(mut d: Doc, s: Obj) -> bool {
+    let o = d.resolve(s)
+    let .Stream(id) = o else { return false }
+    let fs = filters_of(mut d, d.ar.streams[id.to_u64()].dict, false)
+    let n: u64 = 0
+    for f in fs { if f.kind is .Rle { n += 1 } else if !(f.kind is .Flate | .Lzw | .Brotli | .A85 | .Hex) { return false } }
+    n == 1 && fs[fs.len() - 1].kind is .Rle
+}
+/// [[Doc.stream]] without the run lengths that come last, for `codec.run_rows`.
+pub fn Doc.runs_of(mut d: Doc, s: Obj, max_out: u64) -> Vec<u8> {
+    let o = d.resolve(s)
+    let .Stream(id) = o else { return [] }
+    let (from, len) = stream_range(mut d, id)
+    let r = d.ar.streams[id.to_u64()]
+    let fs = filters_of(mut d, r.dict, false)
+    let m = cipher_for(mut d, r, fs)
+    let _ = fs.try_pop()
+    let v = run_filters(mut d, r, from, len, fs, m, max_out)
+    std.mem.take(mut v.data)
 }
 /// The same on this thread.
 priv fn decode_seq(mut d: Doc, s: Obj, max_out: u64) -> Decoded {

@@ -27,7 +27,12 @@ priv struct Arena {
     /// Open addressing over `names`: index + 1, 0 when free.
     table: Vec<u32>
     streams: Vec<StreamRec>
+    /// The dictionary and the array that stand for all the empty ones, plus one.
+    no_dict: u32 = 0
+    no_arr: u32 = 0
 }
+/// Bytes that what was parsed takes, more or less.
+priv fn arena_bytes(ar: Arena) -> u64 { (ar.items.len() + ar.arrs.len() + ar.dicts.len() + ar.strs.len()) * 16 + ar.entries.len() * 24 + ar.index.len() * 4 + ar.bytes.len() }
 priv fn new_arena() -> Arena {
     Arena { stack: [], frames: [], items: [], arrs: [], entries: [], dicts: [], index: [], strs: [], bytes: [], names: [], table: Vec.filled(256, 0u32), streams: [] }
 }
@@ -138,6 +143,10 @@ priv fn find_entry(ar: Arena, d: DictRec, key: u32) -> u64 {
 
 /// Takes everything past `start` off the stack as an array.
 priv fn close_array(mut ar: Arena, start: u64) -> Obj {
+    if ar.stack.len() == start {
+        if ar.no_arr == 0 { ar.arrs.push(Run { at: 0, len: 0 }); ar.no_arr = ar.arrs.len().to_u32() }
+        return .Arr(ar.no_arr - 1)
+    }
     let at = ar.items.len()
     for i in start..ar.stack.len() { ar.items.push(ar.stack[i]) }
     ar.stack.truncate(start)
@@ -149,6 +158,10 @@ priv fn close_array(mut ar: Arena, start: u64) -> Obj {
 @overflow(wrap)
 priv fn close_dict(mut ar: Arena, start: u64) -> Obj {
     let top = ar.stack.len()
+    if top == start {
+        if ar.no_dict == 0 { ar.dicts.push(DictRec { at: 0, len: 0, index: 0 }); ar.no_dict = ar.dicts.len().to_u32() }
+        return .Dict(ar.no_dict - 1)
+    }
     let at = ar.entries.len()
     let most = (top - start + 1) / 2
     let rec = DictRec { at, len: 0, index: 0 }
