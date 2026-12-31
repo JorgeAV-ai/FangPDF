@@ -111,7 +111,7 @@ def last_phase(engine: Path) -> bool:
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("base", type=Path, help="the engine before the change")
-    p.add_argument("--engine", type=Path, default=ROOT / "python/fastpdf/bin/fastpdf-engine")
+    p.add_argument("--engine", type=Path, default=ROOT / "python/fangpdf/bin/fangpdf-engine")
     p.add_argument("--only", type=int, nargs="*", default=[1, 2, 3, 4])
     p.add_argument("--jobs", type=int, default=4)
     a = p.parse_args()

@@ -6,7 +6,8 @@ Third-party data and its licenses are in [THIRD-PARTY.md](THIRD-PARTY.md).
 
 Changes made here:
 
-- `render/`: the command that `fastpdf` runs.
+- `render/`: the command that `fangpdf` runs.
+- `app/`: the command for the arena says FangPDF and its version.
 - `portable/`: the same command without the code only Macs can build, for Linux.
 - `jpxt/`: decodes JPEG 2000 files by themselves, for `tests/external/jpx.py`.
 - `workspace.blood`: lists the three; `package.lock` pins Blood's `image` package, which `render` uses.

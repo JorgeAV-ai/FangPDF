@@ -198,7 +198,7 @@ def told(run: dict, what: str) -> int:
 
 
 def weigh(pdf: Path, engine: Path) -> dict:
-    """What every engine does with one PDF, and the marks of FastPDF and PDFium."""
+    """What every engine does with one PDF, and the marks of FangPDF and PDFium."""
     plan = trial.plan_of(pdf, engine)
     out, cells = {"plan": plan}, {}
     for who in ("fastpdf", *trial.JUDGES):
@@ -411,7 +411,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("run", "report", "get"))
     parser.add_argument("what", nargs="*")
-    parser.add_argument("--engine", type=Path, default=trial.ROOT / "python/fastpdf/bin/fastpdf-engine")
+    parser.add_argument("--engine", type=Path, default=trial.ROOT / "python/fangpdf/bin/fangpdf-engine")
     parser.add_argument("--again", action="store_true", help="forget what was tried before")
     parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument("--first", type=int, help="try this many PDFs at most")

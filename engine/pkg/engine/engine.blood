@@ -210,12 +210,14 @@ fn Ctx.run_page(mut c: Ctx, mut d: cos.Doc, page: cos.Obj, res: cos.Obj, s0: Sta
     // The same trust in how much they unpack to as `read`, but for all of them together: one can be there many times.
     let room: u64 = 67_108_864
     let made: u64 = 0
+    let packed: u64 = 0
     for i in 0..n {
         let e = if o is .Stream(_) { o } else { d.at(o, i) }
         if e is .Stream(_) {
             let (_, len, _) = d.stream_raw(e)
             room += len * 64
-            let most = std.num.min(room, MAX_CONTENTS)
+            packed += len
+            let most = std.num.min(room, most_contents(packed, d.data.len()))
             if made < most {
                 let s = read(mut d, e, most - made)
                 made += s.data.len() + 1

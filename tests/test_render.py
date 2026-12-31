@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pypdf
 import pytest
 
-import fastpdf
+import fangpdf
 
 
 def make_pdf(sizes):
@@ -47,8 +47,8 @@ def pdf(tmp_path):
 
 
 def test_renders_every_page_in_order(pdf, tmp_path):
-    assert fastpdf.page_count(pdf) == 30
-    files = fastpdf.render_pdf(pdf, tmp_path / "new" / "out", dpi=144)
+    assert fangpdf.page_count(pdf) == 30
+    files = fangpdf.render_pdf(pdf, tmp_path / "new" / "out", dpi=144)
     assert [f.name for f in files] == [f"doc-{n:04}.png" for n in range(1, 31)]
     assert png_size(files[0]) == (400, 200)
     assert png_size(files[-1]) == (200, 600)
@@ -59,7 +59,7 @@ def test_user_unit(tmp_path, unit, size):
     """A unit that would make the page too big to draw is left out, as PDFium does."""
     path = tmp_path / "unit.pdf"
     path.write_bytes(make_pdf([(200, 100)]).replace(b"/MediaBox", b"/UserUnit %d /MediaBox" % unit))
-    (file,) = fastpdf.render_pdf(path, tmp_path, dpi=72)
+    (file,) = fangpdf.render_pdf(path, tmp_path, dpi=72)
     assert png_size(file) == size
 
 
@@ -87,14 +87,14 @@ def pixels(file):
 
 
 def test_pixels(pdf, tmp_path):
-    (file,) = fastpdf.render_pdf(pdf, tmp_path, dpi=72, pages=[0])
+    (file,) = fangpdf.render_pdf(pdf, tmp_path, dpi=72, pages=[0])
     rows = pixels(file)
     assert tuple(rows[90][30:33]) == (255, 0, 0)  # bottom left: red, not blue
     assert tuple(rows[10][30:33]) == (255, 255, 255)
 
 
 def test_selected_pages_as_jpeg(pdf, tmp_path):
-    files = fastpdf.render_pdf(pdf, tmp_path, pages=[29, 0, 0], format="jpeg")
+    files = fangpdf.render_pdf(pdf, tmp_path, pages=[29, 0, 0], format="jpeg")
     assert [f.name for f in files] == ["doc-0030.jpg", "doc-0001.jpg"]
     assert files[0].read_bytes().startswith(b"\xff\xd8\xff")
 
@@ -103,7 +103,7 @@ def test_photo_in_a_tile(tmp_path):
     """The photos of a page are worked out late, but a tile that has one is drawn before that."""
     red = tmp_path / "red.pdf"
     red.write_bytes(make_pdf([(1600, 1600)]).replace(b"0 0 800 800 re", b"0 0 1600 1600 re"))
-    (jpeg,) = fastpdf.render_pdf(red, tmp_path, dpi=72, format="jpeg")
+    (jpeg,) = fangpdf.render_pdf(red, tmp_path, dpi=72, format="jpeg")
     photo, tile = jpeg.read_bytes(), b"q 50 0 0 50 0 0 cm /P Do Q"
     page = b"/Pattern cs /T scn 0 0 200 200 re f q 100 0 0 100 0 200 cm /P Do Q"
     objects = [
@@ -122,7 +122,7 @@ def test_photo_in_a_tile(tmp_path):
     path = tmp_path / "tile.pdf"
     body = b"".join(b"%d 0 obj\n%b\nendobj\n" % item for item in enumerate(objects, 1))
     path.write_bytes(b"%PDF-1.7\n" + body + b"trailer << /Root 1 0 R >>\n%%EOF")
-    (file,) = fastpdf.render_pdf(path, tmp_path, dpi=72)
+    (file,) = fangpdf.render_pdf(path, tmp_path, dpi=72)
     rows = pixels(file)
     for x, y in [(50, 50), (25, 125), (175, 275)]:
         r, g, b = rows[y][x * 3 : x * 3 + 3]
@@ -132,29 +132,29 @@ def test_photo_in_a_tile(tmp_path):
 
 def test_concurrent_calls(pdf, tmp_path):
     with ThreadPoolExecutor(8) as pool:
-        jobs = [pool.submit(fastpdf.render_pdf, pdf, tmp_path / str(i)) for i in range(16)]
+        jobs = [pool.submit(fangpdf.render_pdf, pdf, tmp_path / str(i)) for i in range(16)]
         assert all(len(job.result(timeout=30)) == 30 for job in jobs)
 
 
 @pytest.mark.parametrize("page", [30, -1, 5_000_000_000])
 def test_page_out_of_range(pdf, tmp_path, page):
     with pytest.raises(IndexError):
-        fastpdf.render_pdf(pdf, tmp_path, pages=[page])
+        fangpdf.render_pdf(pdf, tmp_path, pages=[page])
 
 
 @pytest.mark.parametrize("options", [{"dpi": 0}, {"dpi": float("nan")}, {"format": "gif"}])
 def test_bad_options(pdf, tmp_path, options):
     with pytest.raises(ValueError):
-        fastpdf.render_pdf(pdf, tmp_path, **options)
+        fangpdf.render_pdf(pdf, tmp_path, **options)
 
 
 def test_bad_files(tmp_path):
     with pytest.raises(FileNotFoundError):
-        fastpdf.page_count(tmp_path / "missing.pdf")
+        fangpdf.page_count(tmp_path / "missing.pdf")
     broken = tmp_path / "broken.pdf"
     broken.write_bytes(b"not a pdf")
-    with pytest.raises(fastpdf.FastPDFError, match="not a valid PDF"):
-        fastpdf.page_count(broken)
+    with pytest.raises(fangpdf.FangPDFError, match="not a valid PDF"):
+        fangpdf.page_count(broken)
 
 
 @pytest.mark.parametrize("algorithm", ["RC4-40", "RC4-128", "AES-128", "AES-256-R5", "AES-256"])
@@ -166,14 +166,14 @@ def test_password(tmp_path, algorithm, user):
     writer.write(path)
     images = set()
     for password in (user, "owner"):
-        (file,) = fastpdf.render_pdf(path, tmp_path, password=password)
+        (file,) = fangpdf.render_pdf(path, tmp_path, password=password)
         images.add(file.read_bytes())
     assert len(images) == 1
-    (plain,) = fastpdf.render_pdf(make_plain(tmp_path), tmp_path)
+    (plain,) = fangpdf.render_pdf(make_plain(tmp_path), tmp_path)
     assert images == {plain.read_bytes()}
     for password in (None, "wrong"):
-        with pytest.raises(fastpdf.FastPDFError, match="password"):
-            fastpdf.page_count(path, password=password)
+        with pytest.raises(fangpdf.FangPDFError, match="password"):
+            fangpdf.page_count(path, password=password)
 
 
 def make_plain(tmp_path):
@@ -183,13 +183,13 @@ def make_plain(tmp_path):
 
 
 def test_unneeded_password(pdf):
-    assert fastpdf.page_count(pdf, password="secret") == 30
+    assert fangpdf.page_count(pdf, password="secret") == 30
 
 
 def test_cannot_write(pdf, tmp_path):
     (tmp_path / "doc-0002.png").mkdir()
-    with pytest.raises(fastpdf.FastPDFError, match=r"\[2\]"):
-        fastpdf.render_pdf(pdf, tmp_path, pages=[0, 1, 2])
+    with pytest.raises(fangpdf.FangPDFError, match=r"\[2\]"):
+        fangpdf.render_pdf(pdf, tmp_path, pages=[0, 1, 2])
     assert (tmp_path / "doc-0001.png").is_file() and (tmp_path / "doc-0003.png").is_file()
 
 
@@ -198,12 +198,12 @@ def test_engine_crash(pdf, tmp_path, monkeypatch, script):
     program = tmp_path / "engine"
     program.write_text(f"#!/bin/sh\n{script}\n")
     program.chmod(0o755)
-    monkeypatch.setenv("FASTPDF_ENGINE", str(program))
-    with pytest.raises(fastpdf.FastPDFError, match="engine stopped"):
-        fastpdf.render_pdf(pdf, tmp_path)
+    monkeypatch.setenv("FANGPDF_ENGINE", str(program))
+    with pytest.raises(fangpdf.FangPDFError, match="engine stopped"):
+        fangpdf.render_pdf(pdf, tmp_path)
 
 
 def test_no_engine(pdf, monkeypatch):
-    monkeypatch.setenv("FASTPDF_ENGINE", "/missing")
-    with pytest.raises(fastpdf.FastPDFError, match="could not run"):
-        fastpdf.page_count(pdf)
+    monkeypatch.setenv("FANGPDF_ENGINE", "/missing")
+    with pytest.raises(fangpdf.FangPDFError, match="could not run"):
+        fangpdf.page_count(pdf)

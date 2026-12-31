@@ -2,8 +2,15 @@
 namespace engine
 
 const MAX_STREAM: u64 = 1_073_741_824
-/// All that a page may say. Nobody waits for more to be drawn.
+/// All that a page may say when the file does not back it up with its own size: see [[most_contents]].
 const MAX_CONTENTS: u64 = 536_870_912
+
+/// The most that the contents of a page may unpack to, when their streams take `packed` bytes in a file of `size`. Text of
+/// honest drawings packs 5 or 10 to 1, so a plan of 150 MB may say 1 GB; a small file that says as much only fills the memory.
+/// Streams that are there many times count as much as the whole file, at most.
+fn most_contents(packed: u64, size: u64) -> u64 {
+    std.num.min(std.num.max(MAX_CONTENTS, std.num.min(packed, size) * 16), MAX_STREAM * 4)
+}
 
 /// Decodes a stream, trusting it with memory in proportion to its size in the file: no honest content packs 64 to 1 past 64 MB.
 fn read(mut d: cos.Doc, o: cos.Obj, most: u64) -> cos.Decoded needs { std.tasks.Tasks } {

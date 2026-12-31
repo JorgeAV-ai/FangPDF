@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "fastpdf"
+name = "fangpdf"
 version = "0.1.0"
 description = "Ultra-fast PDF to image renderer written in Blood."
 readme = "README.md"
@@ -13,6 +13,9 @@ license-files = ["LICENSE", "engine/LICENSE", "engine/THIRD-PARTY.md", "engine/p
 requires-python = ">=3.10"
 classifiers = ["Programming Language :: Python"]
 
+[project.scripts]
+fangpdf = "fangpdf.__main__:main"
+
 [dependency-groups]
 dev = ["pypdf[crypto]>=6", "pytest>=8"]
 
@@ -20,9 +23,9 @@ dev = ["pypdf[crypto]>=6", "pytest>=8"]
 exclude = ["/engine/.toolchain", "/engine/.blood"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["python/fastpdf"]
+packages = ["python/fangpdf"]
 # Built by the hook and ignored by Git.
-artifacts = ["python/fastpdf/bin/*"]
+artifacts = ["python/fangpdf/bin/*"]
 
 [tool.hatch.build.targets.wheel.hooks.custom]
 path = "tools/hatch_build.py"
