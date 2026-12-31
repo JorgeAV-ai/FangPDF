@@ -11,3 +11,17 @@ test "a box inside the bounds of a tilted shape can still be outside it, inside 
     assert relate(e, false, geo.IRect { x0: 40, y0: 45, x1: 60, y1: 65 }) is .Crosses
     assert relate(e, false, geo.IRect { x0: -5, y0: -5, x1: 200, y1: 200 }) is .Crosses
 }
+
+test "the tables of a font program say how much of it is wanted" {
+    // Two tables, the first one ending last.
+    let b: Vec<u8> = [0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0]
+    for t in [[300u32, 50], [44, 256]] {
+        for _ in 0..8u64 { b.push(65) }
+        for v in t { b.push((v >> 24).to_u8()); b.push(((v >> 16) & 255).to_u8()); b.push(((v >> 8) & 255).to_u8()); b.push((v & 255).to_u8()) }
+    }
+    assert (tables_end(b) ?? 0) == 350
+    // Cut in the directory, or something else.
+    assert tables_end(b[0..40]) is .None && tables_end(b[0..4]) is .None
+    b[0] = 37
+    assert tables_end(b) is .None
+}

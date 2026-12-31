@@ -44,6 +44,32 @@ fn photo_band(book: Book, scene: u32, order: [u32], some: bool, w: u32, box: geo
     false
 }
 
+/// How many of the items, or of those in `order`, come before the last one that hides all of `box` under an opaque color or
+/// shading: they need not be painted there.
+fn buried(book: Book, scene: u32, order: [u32], some: bool, box: geo.IRect) -> u64 {
+    let items = book.scenes[scene.to_u64()].items.view_of()
+    let k = if some { order.len() } else { items.len() }
+    while k > 0 {
+        k -= 1
+        let it: view Item = items[if some { order[k].to_u64() } else { k }]
+        // What a group has inside is not on the page yet.
+        if it.op is .Pop { let push = it.mate; while k > 0 && (if some { order[k] } else { k.to_u32() }) > push { k -= 1 }; continue }
+        if it.op is .Push { return 0 }
+        if !(it.op is .Fill | .Shade) || it.alpha != 1.0 || it.smask != NONE || !(it.blend is .Normal) || it.box.meet(box) != box { continue }
+        if it.source == NONE { if !(it.op is .Fill) || it.shape == NONE { continue } }
+        else if book.sources[it.source.to_u64()] is .Shade(u) { if !u.view().shading.fills_all(u.view().inv) { continue } }
+        else { continue }
+        if clear_of(book, it.clip, box) != box { continue }
+        if it.shape != NONE {
+            let own = rast.Edges.new()
+            let shared = book.cast(it.shape, mut own)
+            if (if shared { own.core(box) } else { book.edges[book.own(it.shape)].core(box) }) != box { continue }
+        }
+        return k
+    }
+    0
+}
+
 /// The part of `box` that clip `c` leaves whole, as far as its rectangles tell.
 fn clear_of(book: Book, c: u32, box: geo.IRect) -> geo.IRect {
     let left = box

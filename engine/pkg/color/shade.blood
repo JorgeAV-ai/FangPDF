@@ -30,6 +30,18 @@ pub fn Shading.share_at(mut s: Shading, ramp: Ramp, at: u32, fwd: geo.Mat) {
     s.common = .Some(at)
     s.ready = .Some(Ready { fwd: fwd, ramp: .None, bins: .None, box: geo.IRect {}, image: [], have: geo.IRect {} })
 }
+/// Does it paint every pixel there is, wherever it is put?
+pub fn Shading.fills_all(s: Shading, inv: geo.Mat) -> bool {
+    if s.bbox is .Some(_) { return false }
+    if s.background is .Some(_) { return true }
+    let .Axial { p, t0: _, t1: _, extend0, extend1 } = s.geometry else { return false }
+    let dx = p[2] - p[0]
+    let dy = p[3] - p[1]
+    let len = dx * dx + dy * dy
+    // Numbers out of reason leave holes.
+    let sum = std.f64.abs(inv.a) + std.f64.abs(inv.b) + std.f64.abs(inv.c) + std.f64.abs(inv.d) + std.f64.abs(inv.e) + std.f64.abs(inv.f) + std.f64.abs(p[0]) + std.f64.abs(p[1])
+    extend0 && extend1 && len > 1.0e-12 && len < 1.0e24 && sum < 1.0e12
+}
 priv fn Shading.use_only(mut s: Shading, ramp: Ramp) {
     if !ramp.is_smooth() { return }
     s.space = .Gray
@@ -318,15 +330,27 @@ priv fn Shading.axial(s: Shading, inv: geo.Mat, box: geo.IRect, p: [f64; 4], t0:
     if !(len > 0.0) { return }
     let kx = (inv.a * dx + inv.b * dy) / len
     let i: u64 = 0
+    let wide = box.w().to_u64()
+    // The row before, which is the same one when the colors go straight across, and the pixel before, when they go down.
+    let above = (std.f64.NAN, 0i32, 0i32)
+    let (seen, ink) = (std.f64.NAN, [0.0f32; 3])
     for y in box.y0..box.y1 {
         let (u, v) = inv.apply(box.x0.to_f64() + 0.5, y.to_f64() + 0.5)
         let first = ((u - p[0]) * dx + (v - p[1]) * dy) / len
         let (lo, hi) = s.seen(inv, box, y, cover)
-        i = 4 * ((y - box.y0).to_u64() * box.w().to_u64() + lo.to_u64())
+        i = 4 * ((y - box.y0).to_u64() * wide + lo.to_u64())
+        if y > box.y0 && first == above.0 && lo == above.1 && hi == above.2 && lo < hi {
+            let _ = std.slice.copy_within(mut out, i, i - 4 * wide, 4 * (hi - lo).to_u64())
+            continue
+        }
+        above = (first, lo, hi)
         for x in lo..hi {
             let q = first + kx * x.to_f64()
             let r = if q < 0.0 { if !extend0 { i += 4; continue }; 0.0 } else if q > 1.0 { if !extend1 { i += 4; continue }; 1.0 } else { q }
-            if r == r { store(mut out, i, s.ramp_color(ramp, t0 + (t1 - t0) * r)) }
+            if r == r {
+                if r != seen { ink = s.ramp_color(ramp, t0 + (t1 - t0) * r); seen = r }
+                store(mut out, i, ink)
+            }
             i += 4
         }
     }

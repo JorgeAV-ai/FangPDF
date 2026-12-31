@@ -31,6 +31,8 @@ pub struct Scratch {
     /// Rows holding a pixel that needs solving; all zero between calls.
     priv rows: Vec<u8> = []
     priv heads: Vec<u32> = []
+    // The first pixel to solve of each row.
+    priv firsts: Vec<u32> = []
     priv links: Vec<Link> = []
     priv loose: Vec<Link> = []
     priv sorted: Vec<Piece> = []

@@ -207,9 +207,9 @@ priv fn solve_shared(lines: [f32], bins: [Bin], sh: Sheet, rule: Rule, mut s: Sc
     let tags = s.tags.slice_mut(0, sh.w * sh.h)
     let flags: [u8] = s.rows
     s.heads.clear()
-    s.links.clear()
-    s.loose.clear()
+    s.firsts.clear()
     for r in 0..sh.h {
+        s.firsts.push((s.heads.len() >> 1).to_u32())
         if flags[r] == 0 { continue }
         let o = r * sh.stride
         let sum: f32 = 0.0
@@ -240,19 +240,47 @@ priv fn solve_shared(lines: [f32], bins: [Bin], sh: Sheet, rule: Rule, mut s: Sc
         acc[o + sh.w] = 0.0
         acc[o + sh.w + 1] = 0.0
     }
-    let y1 = sh.y0 + sh.h.to_i32()
-    if bins.len == 0 { link_edges(lines, 0, lines.len / 4, sh, tags, flags, mut s.heads, mut s.links, mut s.loose) }
-    for b in bins {
-        if b.y1 <= sh.y0 || b.y0 >= y1 { continue }
-        link_edges(lines, b.from.to_u64(), b.to.to_u64(), sh, tags, flags, mut s.heads, mut s.links, mut s.loose)
+    s.firsts.push((s.heads.len() >> 1).to_u32())
+    // As many rows at a time as leave few enough pieces to keep.
+    let from: u64 = 0
+    let rows = sh.h
+    while from < sh.h {
+        let to = std.num.min(sh.h, from + rows)
+        let most = if to - from > 1 { LINKS_MOST } else { std.u64.MAX }
+        if solve_rows(lines, bins, sh, from, to, most, rule, mut s) { from = to } else { rows = (to - from + 1) / 2 }
     }
+}
+/// Pieces and the rest that are kept at a time, 44 bytes each, unless one row has more.
+const LINKS_MOST: u64 = 1 << 17
+
+/// [[solve_shared]] for the rows `r0..r1`, whose pixels have their numbers; false if there would be more than `most` pieces.
+@overflow(wrap)
+priv fn solve_rows(lines: [f32], bins: [Bin], sh: Sheet, r0: u64, r1: u64, most: u64, rule: Rule, mut s: Scratch) -> bool {
+    let acc = s.cells.slice_mut(0, sh.stride * sh.h)
+    let tags: [u32] = s.tags[0..sh.w * sh.h]
+    let flags: [u8] = s.rows
+    let h0 = s.firsts[r0].to_u64()
+    let h1 = s.firsts[r1].to_u64()
+    if h0 == h1 { return true }
+    s.links.clear()
+    s.loose.clear()
+    let part = Sheet { y0: sh.y0 + r0.to_i32(), h: r1 - r0, ..sh }
+    let y1 = part.y0 + part.h.to_i32()
+    let mine = tags[r0 * sh.w..r1 * sh.w]
+    let on = flags[r0..r1]
+    let fits = true
+    if bins.len == 0 { fits = link_edges(lines, 0, lines.len / 4, part, mine, on, most, mut s.heads, mut s.links, mut s.loose) }
+    for b in bins {
+        if b.y1 <= part.y0 || b.y0 >= y1 { continue }
+        if !link_edges(lines, b.from.to_u64(), b.to.to_u64(), part, mine, on, most, mut s.heads, mut s.links, mut s.loose) { fits = false; break }
+    }
+    if !fits { for h in h0 * 2..h1 * 2 { s.heads[h] = 0 }; return false }
     // The pieces of each pixel together, the last first.
-    let some = s.heads.len() >> 1
     let n = s.links.len()
     if s.sorted.len() < n { s.sorted = Vec.filled(n + n / 4, Piece { u0: 0.0, v0: 0.0, v1: 0.0, slope: 0.0, w: 0 }) }
     let hs = s.heads.view_of_mut()
     let sum: u32 = 0
-    for h in 0..some { sum += hs[h * 2]; hs[h * 2] = sum }
+    for h in h0..h1 { sum += hs[h * 2]; hs[h * 2] = sum }
     let sorted = s.sorted.view_of_mut()
     for q in s.links {
         let at = hs[q.next.to_u64() * 2] - 1
@@ -260,7 +288,7 @@ priv fn solve_shared(lines: [f32], bins: [Bin], sh: Sheet, rule: Rule, mut s: Sc
         sorted[at.to_u64()] = Piece { u0: q.u0, v0: q.v0, v1: q.v1, slope: q.slope, w: q.w }
     }
     let loose: [Link] = s.loose
-    for r in 0..sh.h {
+    for r in r0..r1 {
         if flags[r] == 0 { continue }
         let bits: [u64] = s.bits[r * sh.words..(r + 1) * sh.words]
         let blocks = if sh.words == 0 { 1u64 } else { (sh.w + 7) >> 3 }
@@ -278,7 +306,7 @@ priv fn solve_shared(lines: [f32], bins: [Bin], sh: Sheet, rule: Rule, mut s: Sc
                 s.cell.clear()
                 let h = (t - SOLVE).to_u64() * 2
                 let from = s.heads[h].to_u64()
-                let to = if h + 2 < s.heads.len() { s.heads[h + 2].to_u64() } else { n }
+                let to = if h + 2 < h1 * 2 { s.heads[h + 2].to_u64() } else { n }
                 for q in s.sorted.view_of()[from..to] { s.cell.pieces.push(q) }
                 let k = s.heads[h + 1].to_u64()
                 while k != 0 {
@@ -292,6 +320,7 @@ priv fn solve_shared(lines: [f32], bins: [Bin], sh: Sheet, rule: Rule, mut s: Sc
             b = f
         }
     }
+    true
 }
 
 /// What an edge does in a pixel to be solved: a [[Piece]] of it, and then `next` tells which pixel; or a [[Jump]] (`v1` is -1) or
@@ -305,8 +334,9 @@ priv fn tie(mut heads: [u32], mut links: Vec<Link>, h: u64, q: Link) {
 }
 
 /// Cuts the edges by the pixels to be solved. Leaves in `heads`, for each, how many pieces it has and the last of its `loose`.
+/// It gives up, and says false, with more than `most` of them.
 @overflow(wrap)
-priv fn link_edges(lines: [f32], from: u64, to: u64, sh: Sheet, tags: [u32], flags: [u8], mut heads: Vec<u32>, mut links: Vec<Link>, mut loose: Vec<Link>) {
+priv fn link_edges(lines: [f32], from: u64, to: u64, sh: Sheet, tags: [u32], flags: [u8], most: u64, mut heads: Vec<u32>, mut links: Vec<Link>, mut loose: Vec<Link>) -> bool {
     let top = sh.y0.to_f32()
     let bot = (sh.y0 + sh.h.to_i32()).to_f32()
     let hs = heads.slice_mut(0, heads.len())
@@ -318,6 +348,7 @@ priv fn link_edges(lines: [f32], from: u64, to: u64, sh: Sheet, tags: [u32], fla
         let down = v.lane(1) < v.lane(3)
         let (x0, y0, x1, y1) = if down { (v.lane(0), v.lane(1), v.lane(2), v.lane(3)) } else { (v.lane(2), v.lane(3), v.lane(0), v.lane(1)) }
         if !(y1 > top) || !(y0 < bot) { continue }
+        if links.len() + loose.len() > most { return false }
         if y0 == y1 { link_level(v, sh, tags, flags, mut hs, mut loose); continue }
         let way: i32 = if down { 1 } else { -1 }
         let slope = (x1 - x0) / (y1 - y0)
@@ -369,6 +400,7 @@ priv fn link_edges(lines: [f32], from: u64, to: u64, sh: Sheet, tags: [u32], fla
             r += 1
         }
     }
+    true
 }
 /// [[link_edges]] for a level edge. It has no area, but crossing the left border of a pixel it changes its winding number.
 @overflow(wrap)

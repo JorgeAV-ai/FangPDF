@@ -73,8 +73,27 @@ fn embedded_as(mut d: cos.Doc, desc: cos.Obj, key: str) -> Option<font.Face> nee
     let f = d.get(desc, key)
     if !(f is .Stream(_)) { return .None }
     let (_, len, _) = d.stream_raw(f)
-    let s = d.stream_shared(f, std.num.min(268_435_456, 67_108_864 + len * 64))
+    let most = std.num.min(268_435_456, 67_108_864 + len * 64)
+    let s = d.stream_shared(f, FACE_USUAL)
+    if s.data.len() >= FACE_USUAL {
+        let end = std.num.min(tables_end(s.data) ?? most, most)
+        if end > s.data.len() { s = d.stream_shared(f, end) } else { let own: Vec<u8> = Vec.filled(end, 0u8); let _ = std.slice.copy_bytes(mut own.view_of_mut(), s.data[0..end]); s.data = move own }
+    }
     parse_face(std.mem.take(mut s.data))
+}
+/// Few programs unpack to more than this. Of one that does, only what its tables take is wanted. More than what is kept for other
+/// pages, or they would find the piece and not the whole.
+const FACE_USUAL: u64 = cos.POOL_MOST + (4 << 20)
+/// Where the last table of a TrueType or OpenType program ends, by its directory. None if it is anything else.
+fn tables_end(b: [u8]) -> Option<u64> {
+    if b.len() < 12 { return .None }
+    let kind = std.bytes.load_u32_be(b, 0)
+    if kind != 0x0001_0000 && kind != 0x4f54_544f && kind != 0x7472_7565 { return .None }
+    let n = b[4].to_u64() * 256 + b[5].to_u64()
+    if n == 0 || b.len() < 12 + n * 16 { return .None }
+    let end: u64 = 0
+    for i in 0..n { end = std.num.max(end, std.bytes.load_u32_be(b, 12 + i * 16 + 8).to_u64() + std.bytes.load_u32_be(b, 12 + i * 16 + 12).to_u64()) }
+    .Some(end)
 }
 fn embedded(mut d: cos.Doc, desc: cos.Obj) -> Option<font.Face> needs { std.tasks.Tasks, std.sys.Fs } {
     let out = embedded_as(mut d, desc, "FontFile2")

@@ -65,6 +65,9 @@ pub struct Ctx {
     pending: Vec<Pending> = [],
     /// Graphics states by name, for when they come again.
     looks: Looks = Looks {},
+    /// The last soft masks read, and which of them goes next.
+    veils: Vec<Veil> = [],
+    next_veil: u64 = 0,
     /// Shapes of `pending` with their lines worked out already.
     found: Vec<Found> = [],
     /// Shapes whose coverage is a share of what their edges say.
@@ -620,7 +623,7 @@ fn Ctx.set_state(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, mut s: St
             },
             "Font" => { let f = d.at_raw(v, 0); let z = d.at(v, 1); s.font = c.font_of(mut d, f); s.size = d.num(z) ?? s.size },
             "SMask" => {
-                if is_dict(v) { s.smask = c.load_smask(mut d, res, v, s, depth) } else { s.smask = NONE }
+                if is_dict(v) { s.smask = c.veil_of(mut d, res, v, s, depth) } else { s.smask = NONE }
             },
             _ => {},
         }
@@ -688,6 +691,29 @@ fn Ctx.set_dash(mut c: Ctx, mut s: State, move a: Vec<f64>, phase: f64) {
     s.dash = (c.dashes.len() - 1).to_u32()
 }
 fn Ctx.dash_of(c: Ctx, s: State) -> Vec<f64> { if s.dash == NONE { [] } else { c.dashes[s.dash.to_u64()].clone() } }
+
+/// A soft mask of the page and all that what it draws depends on, besides its own objects.
+struct Veil { o: cos.Obj, res: cos.Obj, at: VeilPlace, within: Vec<u64>, id: u32 }
+@derive(Copy, Eq)
+struct VeilPlace {
+    ctm: geo.Mat, base: geo.Mat, box: geo.IRect, size: [u32; 2], grain: f64, depth: u32, device: [u32; 3], sewing: u32, nest: u32, proc: u64,
+    flags: [bool; 4],
+}
+const VEILS: u64 = 16
+/// [[Ctx.load_smask]], but one asked for again in the same place is the same: masks whose groups use others twice, in a chain,
+/// would be read twice as many times at each step.
+fn Ctx.veil_of(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, s: State, depth: u32) -> u32 needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    let at = VeilPlace {
+        ctm: s.ctm, base: c.base, box: page_box(s), size: c.size, grain: c.grain, depth: depth, device: c.device, sewing: c.sewing, nest: c.nest, proc: c.proc,
+        flags: [c.dense, c.solid, c.locked, c.masked],
+    }
+    for v in c.veils { if v.o == o && v.res == res && v.at == at && v.within == c.within { return v.id } }
+    let id = c.load_smask(mut d, res, o, s, depth)
+    if id == NONE || c.stopped { return id }
+    let v = Veil { o: o, res: res, at: at, within: c.within.clone(), id: id }
+    if c.veils.len() < VEILS { c.veils.push(move v) } else { c.veils[c.next_veil] = move v; c.next_veil = (c.next_veil + 1) % VEILS }
+    id
+}
 
 fn Ctx.load_smask(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, s: State, depth: u32) -> u32 needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let g = d.get(o, "G")
@@ -1392,9 +1418,14 @@ struct Frame {
     /// The text ended before the operator of what begins at `left`, or inside an image.
     loose: bool = false,
     left: u64 = 0,
+    dry: Dry,
 }
+/// Where the marks that end inline text, `~` and `>`, are known to be missing: from `from` on, in the text of `len` bytes that is
+/// being read. Without this, each of many images without one would look for it up to the end.
+@derive(Copy)
+struct Dry { len: u64 = 0, from: [u64; 2] = [0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff] }
 fn Frame.new(s: State) -> Frame {
-    Frame { name: (0, 0), str_: (0, 0), s: s, path: geo.Path.new(), t: TextState { tm: geo.Mat.identity(), lm: geo.Mat.identity(), clip: [], clip_box: geo.IRect {}, clipping: false } }
+    Frame { name: (0, 0), str_: (0, 0), dry: Dry {}, s: s, path: geo.Path.new(), t: TextState { tm: geo.Mat.identity(), lm: geo.Mat.identity(), clip: [], clip_box: geo.IRect {}, clipping: false } }
 }
 
 /// Streams at least this long are tokenized in parallel first.
@@ -1415,6 +1446,7 @@ fn Ctx.run(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], s0: State, depth
 }
 /// Runs more content in the frame `f`.
 fn Ctx.read_on(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    f.dry = Dry {}
     if src.len() < TAPE_MIN {
         let at: u64 = 0
         while c.step(mut d, res, src, mut f, mut at, depth) {}
@@ -1433,7 +1465,9 @@ fn Ctx.play_all(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Fram
         if t.text.is_empty() { on = c.play(mut d, res, src, mut f, t, id.to_u32(), depth) } else {
             // A name read from another text means nothing in this one.
             f.name = (0, 0)
+            f.dry = Dry {}
             on = c.play(mut d, res, t.text, mut f, t, id.to_u32(), depth)
+            f.dry = Dry {}
             f.name = (0, 0)
         }
         if t.dangling && i + 1 == all.len() && !f.loose { f.loose = true; f.left = t.left }
@@ -1632,7 +1666,7 @@ fn Ctx.step(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, m
                 // In damaged contents, one without a name is not one more of the last shading, which may fill the page.
                 if v is .Shade && !named { return c.tick() }
                 if v is .Inline {
-                    at = c.inline_image(mut d, res, src, at, f.s, depth)
+                    at = c.inline_image(mut d, res, src, at, f.s, mut f.dry, depth)
                     if c.torn { c.torn = false; f.loose = true; f.left = begin; return false }
                 } else { c.exec(mut d, res, src, mut f, v, at, depth) }
                 return c.tick()
@@ -1806,7 +1840,7 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
 }
 
 /// BI ... ID data EI. Returns the position after EI.
-fn Ctx.inline_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], at: u64, s: State, depth: u32) -> u64 needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+fn Ctx.inline_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], at: u64, s: State, mut dry: Dry, depth: u32) -> u64 needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     // Letters made of dots: read once, and not once for every letter of the page.
     let again = c.proc != 0 && c.proc_depth == depth
     let key = (c.proc, at)
@@ -1820,7 +1854,7 @@ fn Ctx.inline_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], at: u64
     let kept = false
     if c.more && p >= src.len() { c.torn = true; return at }
     if !is_dict(o) { return std.num.max(p, at) }
-    let (begin, end, after) = inline_span(mut d, res, src, p, o)
+    let (begin, end, after) = inline_span(mut d, res, src, p, o, mut dry)
     if c.more && end == src.len() { c.torn = true; return at }
     let q = d.decode_with(o, src[begin..end], MAX_STREAM)
     // Data that breaks off may have an EI of its own inside: compressed data says itself where it ends.
@@ -1849,7 +1883,7 @@ fn Ctx.inline_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], at: u64
 }
 
 /// Where the data of an inline image begins and ends, and where the content goes on. `p` is past its dictionary `o`.
-fn inline_span(mut d: cos.Doc, res: cos.Obj, src: [u8], p: u64, o: cos.Obj) -> (u64, u64, u64) needs { std.tasks.Tasks } {
+fn inline_span(mut d: cos.Doc, res: cos.Obj, src: [u8], p: u64, o: cos.Obj, mut dry: Dry) -> (u64, u64, u64) needs { std.tasks.Tasks } {
     // `p` is past the end when the content stops at its BI.
     let i = std.num.min(p, src.len())
     if i < src.len() && CLASS[src[i].to_u64()] == 1 { if src[i] == 13 && i + 1 < src.len() && src[i + 1] == 10 { i += 1 }; i += 1 }
@@ -1871,8 +1905,13 @@ fn inline_span(mut d: cos.Doc, res: cos.Obj, src: [u8], p: u64, o: cos.Obj) -> (
         let mark: u8 = match d.name(first) { "ASCII85Decode" | "A85" => '~', "ASCIIHexDecode" | "AHx" => '>', _ => 0 }
         if mark != 0 {
             let k = if i + 1 < src.len() && src[i] == '<' && src[i + 1] == '~' { i + 2 } else { i }
-            while k < src.len() && src[k] != mark { k += 1 }
-            if k < src.len() { i = k + 1 }
+            let which = if mark == '~' { 0u64 } else { 1 }
+            if dry.len != src.len() { dry = Dry { len: src.len() } }
+            if k < dry.from[which] {
+                let from = k
+                while k < src.len() && src[k] != mark { k += 1 }
+                if k < src.len() { i = k + 1 } else { dry.from[which] = from }
+            }
         }
     }
     let (end, after) = next_ei(src, i, fl is .Null)

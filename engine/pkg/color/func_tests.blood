@@ -98,3 +98,23 @@ test "many points at once give what one at a time does" {
         }
     }
 }
+
+test "a sampled function of many inputs weighs every corner" {
+    // Two outputs with 6 inputs of two samples each: any numbers will do.
+    let data: Vec<u8> = []
+    for i in 0..128u64 { data.push(((i * 73 + 41) % 256).to_u8()) }
+    let two: Vec<f64> = []
+    for _ in 0..6u64 { two.push(0.0); two.push(1.0) }
+    let f = Func.Sampled { domain: two, range: [0.0, 1.0, 0.0, 1.0], size: [2, 2, 2, 2, 2, 2], bps: 8, encode: [], decode: [], data: data.clone() }
+    let x = [0.1f64, 0.25, 0.5, 0.7, 0.9, 0.35]
+    let got = at(f, x)
+    for j in 0..2u64 {
+        let want = 0.0
+        for c in 0..64u64 {
+            let w = 1.0
+            for d in 0..6u64 { w *= if (c >> d) & 1 == 1 { x[d] } else { 1.0 - x[d] } }
+            want += w * data[c * 2 + j].to_f64() / 255.0
+        }
+        assert std.f64.abs(got[j] - want) < 1.0e-12
+    }
+}

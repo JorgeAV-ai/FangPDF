@@ -3,6 +3,8 @@ namespace color
 
 /// A sampled function reads 2^inputs samples; more inputs than this use the nearest sample in the extra ones.
 const MAX_LERP: u64 = 12
+/// Up to this many, the weight of each corner is worked out on its own.
+const FEW_LERP: u64 = 4
 
 /// Evaluates one point; `out` receives the outputs (cleared first).
 pub fn Func.eval(f: Func, input: [f64], mut out: Vec<f64>) {
@@ -116,9 +118,26 @@ priv fn sampled(domain: [f64], range: [f64], size: [u32], bps: u32, encode: [f64
         stride = saturating_mul(stride, last + 1)
     }
     let top = if bps == 32 { 4294967295.0 } else { ((1u64 << bps) - 1).to_f64() }
+    // With many inputs, where each corner is; then every input halves what is left of them.
+    let corners: Vec<u64> = []
+    let held: Vec<f64> = []
+    if used > FEW_LERP {
+        corners = Vec.filled(1u64 << used, base)
+        held = Vec.filled(1u64 << used, 0.0f64)
+        for d in 0..used { let k = 1u64 << d; for c in 0..k { corners[k + c] = saturating(corners[c], steps[d]) } }
+    }
     for j in 0..n {
         let acc = 0.0
-        for c in 0..(1u64 << used) {
+        if used > FEW_LERP {
+            let k = 1u64 << used
+            for c in 0..k { held[c] = sample(data, std.num.min(corners[c], FAR) + j, bps) }
+            for d in 0..used {
+                k = k / 2
+                let t = fracs[used - 1 - d]
+                for c in 0..k { held[c] = held[c] * (1.0 - t) + held[k + c] * t }
+            }
+            acc = held[0]
+        } else { for c in 0..(1u64 << used) {
             let w = 1.0
             let at = base
             for d in 0..used {
@@ -130,7 +149,7 @@ priv fn sampled(domain: [f64], range: [f64], size: [u32], bps: u32, encode: [f64
                 }
             }
             acc += w * sample(data, std.num.min(at, FAR) + j, bps)
-        }
+        } }
         let y = remap(acc, 0.0, top, at_or(decode, 2 * j, at_or(limits, 2 * j, 0.0)), at_or(decode, 2 * j + 1, at_or(limits, 2 * j + 1, 1.0)))
         out.push(bound(y, limits, j))
     }

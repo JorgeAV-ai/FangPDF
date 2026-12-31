@@ -129,7 +129,8 @@ fn bitmap_path(mut d: cos.Doc, s: [u8], mut at: u64, mut path: geo.Path) -> bool
     let w = image_int(mut d, o, "Width", "W", 0)
     let h = image_int(mut d, o, "Height", "H", 0)
     if w <= 0 || h <= 0 || w > 65_536 || h > 65_536 || w * h > BITMAP_MOST.to_i64() { return false }
-    let (begin, end, after) = inline_span(mut d, .Null, s, p, o)
+    let dry = Dry {}
+    let (begin, end, after) = inline_span(mut d, .Null, s, p, o, mut dry)
     let q = d.decode_with(o, s[begin..end], BITMAP_MOST)
     at = after
     let .Some(got) = samples(mut d, .Null, o, move q, true, 1) else { return false }

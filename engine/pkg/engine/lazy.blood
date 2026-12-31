@@ -90,12 +90,29 @@ fn molds_of(fonts: [Font], mut todo: Vec<Pending>) -> Vec<Option<rast.Mold>> nee
 
 /// Places nearer than a pixel over this are the same one: adding up advances does not always give the same last digits.
 const TWIN_STEPS: f64 = 1024.0
-/// Finds the letters written again where they were: there is no need of the same lines twice.
+/// Do two paths of their own become the same lines?
+fn same_path(a: Pending, b: Pending) -> bool {
+    if a.font != NONE || b.font != NONE || a.wind != b.wind || a.odd != b.odd || a.view != b.view || a.m != b.m { return false }
+    if a.pen is .Some(p) { if b.pen is .Some(q) { if !same_pen(p.view(), q.view()) { return false } } else { return false } } else if b.pen is .Some(_) { return false }
+    if a.path is .Some(p) { if b.path is .Some(q) { return p.view().ops == q.view().ops && p.view().pts == q.view().pts } }
+    false
+}
+fn same_pen(a: rast.Stroke, b: rast.Stroke) -> bool {
+    a.width == b.width && a.cap == b.cap && a.join == b.join && a.miter == b.miter && a.dash == b.dash && a.phase == b.phase && a.fine == b.fine
+}
+/// Finds the letters written again where they were, and the paths painted again: there is no need of the same lines twice.
 @overflow(wrap)
 fn twins_of(mut todo: Vec<Pending>) {
     let slots: Vec<u32> = Vec.filled(MOLD_SLOTS, NONE)
+    let last: u64 = 0
+    let some = false
     for i in 0..todo.len() {
         let q: view Pending = todo[i]
+        if q.font == NONE && !q.clip && q.path is .Some(_) {
+            // Those one after another.
+            if some && same_path(todo[last], q) { todo[i].twin = todo[last].at } else { last = i; some = true }
+            continue
+        }
         if q.mold == NONE || q.clip { continue }
         let x = std.f64.round(q.m.e * TWIN_STEPS)
         let y = std.f64.round(q.m.f * TWIN_STEPS)
@@ -230,7 +247,7 @@ fn Ctx.settle_some(mut c: Ctx, early: bool) needs { std.tasks.Tasks, color.Jit }
                 j += 1
             }
         }
-        if twins { for i in from..to { if todo[i].twin != NONE { c.book.twins += 1; c.book.spots.set(todo[i].at, c.book.spots.at(todo[i].twin)) } } }
+        if twins { for i in from..to { if todo[i].twin != NONE { c.book.twins += 1; c.book.spots.set(todo[i].at, c.book.spots.at(todo[i].twin)); if c.faint.get_cloned(todo[i].twin) is .Some(a) { c.faint.insert(todo[i].at, a) } } } }
         if c.edge_bytes > c.most_edges { c.stopped = true; break }
         from = to
     }
@@ -409,6 +426,14 @@ fn is_whole(mut d: cos.Doc, cs: cos.Obj, depth: u32) -> bool {
     let alt = d.at(cs, 2)
     is_whole(mut d, alt, depth + 1)
 }
+/// Is it the color space of a device, and do these resources leave it as it is?
+fn is_own(mut d: cos.Doc, res: cos.Obj, cs: cos.Obj) -> bool {
+    if !(cs is .Name(_)) { return false }
+    let n = d.name(cs)
+    let k: u64 = if n == "DeviceGray" { 0 } else if n == "DeviceRGB" { 1 } else if n == "DeviceCMYK" { 2 } else { return false }
+    let list = d.get(res, "ColorSpace")
+    d.get(list, DEFAULTS[k]) is .Null
+}
 /// Tables of colors to share, 13 KB each.
 const RAMPS: u64 = 1024
 
@@ -419,7 +444,7 @@ fn shading_key(mut d: cos.Doc, res: cos.Obj, o: cos.Obj) -> u64 {
     if id == 0 { return 0 }
     let dict = d.resolve(o)
     let cs = d.get(dict, "ColorSpace")
-    let names = if is_whole(mut d, cs, 0) { 0u64 } else { ref_key(res) }
+    let names = if is_own(mut d, res, cs) || is_whole(mut d, cs, 0) { 0u64 } else { ref_key(res) }
     id ^ (names << 20) ^ (names >> 44)
 }
 /// A shading ready to paint under `fwd`. Those that are not meshes serve any matrix, so they are kept.

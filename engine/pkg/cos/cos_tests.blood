@@ -803,3 +803,27 @@ test "a list of millions of nothing in an object stream is dropped while it is r
         assert arena_bytes(d.ar) < 1 << 20 && d.ar.stack.is_empty()
     }
 }
+
+test "the piece of a stream too big to be kept is not taken for the whole" {
+    provide { std.tasks.PoolTasks } {
+        let r = std.rand.seeded(5)
+        let text: Vec<u8> = [(r.below(256) & 0x7f).to_u8() for _ in 0..60_000u64]
+        while text.len() < POOL_MOST * 2 { text.push(7) }
+        let z = std.compress.deflate.deflate_zlib(text)
+        assert z.len() > POOL_LEAST
+        let b: Vec<u8> = []
+        b.push_str("%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj 2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj 3 0 obj <</Type/Page>> endobj\n4 0 obj << /Filter /FlateDecode /Length ${z.len()} >> stream\n")
+        b.push_bytes(z)
+        b.push_str("\nendstream endobj trailer << /Root 1 0 R >>")
+        let d = Doc.open(b)?
+        let pool = Pool.new(3)
+        {
+            for _ in 0..3u64 {
+                let e = d.twin(.Some(pool))
+                assert e.stream_shared(.Ref { num: 4, gen: 0 }, POOL_MOST + 4096).data.len() == POOL_MOST + 4096
+                assert e.stream_shared(.Ref { num: 4, gen: 0 }, POOL_MOST * 3).data.len() == text.len()
+            }
+        }
+        pool.close()
+    }
+}

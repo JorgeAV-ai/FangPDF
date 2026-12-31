@@ -4,7 +4,7 @@ namespace cos
 /// Compressed bytes from which it is worth it.
 priv const POOL_LEAST: u64 = 8192
 /// Bytes kept at once for those who have not come yet. They may never come.
-priv const POOL_MOST: u64 = 12 << 20
+pub const POOL_MOST: u64 = 12 << 20
 priv const POOL_SLOTS: u64 = 64
 
 /// `key` is where the stream starts, plus one; `left`, how many have not taken it.

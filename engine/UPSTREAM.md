@@ -36,5 +36,9 @@ Changes made here:
   that need them to place their strokes.
 - `pkg/dct/flow.blood`, `pkg/jpx/flow.blood`: big photos are handed over a few rows at a time as they are decoded.
 - `pkg/engine/photo.blood`: where only a photo is seen, its bytes go straight to the page.
+- `pkg/engine/photo.blood`, `blend.blood`, `lazy.blood`: what an opaque color or an axial shading hides is not painted, plain colors
+  laid over the same place are painted once, and so are paths painted again.
+- `pkg/engine/interp.blood`: a soft mask chosen again in the same place is read once.
+- `pkg/engine/text.blood`: a huge font program is unpacked only as far as its tables go.
 
 The list is not complete: `git log -- engine` has every change since the copy.

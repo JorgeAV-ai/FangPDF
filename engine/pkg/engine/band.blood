@@ -516,6 +516,18 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
                     if !shared { box = rast.narrow(book.edges[book.own(it.shape)], box) } else if !book.is_letter(it.shape) { box = rast.narrow(w.spare, box) }
                     if box.is_empty() { w.mask = move m; continue }
                 }
+                // Worth it with one before or one coming.
+                let mixes = it.op is .Fill && it.mate == 0 && it.source == NONE && it.blend is .Normal
+                    && (if wash.n > 0 { wash.box == box } else { at < n && same_spot(book, scene, if some { order[at].to_u64() } else { at }, layers[top].box, box) })
+                    && !careful(layers[top]) && !layers[top].joint && layers[top].alone.is_empty()
+                // A rectangle all over the box: there is no need to write its mask down.
+                if mixes && it.clip == NONE && it.smask == NONE && it.shape != NONE && speck is .None && w.shares.is_empty()
+                    && (if shared { w.spare.core(box) } else { book.edges[book.own(it.shape)].core(box) }) == box {
+                    wash.box = box
+                    wash.add(it.rgb, it.alpha, 255)
+                    w.mask = move m
+                    continue
+                }
                 if it.op is .Dabs { dabs_mask(book, book.dabs[it.shape.to_u64()], box, mut w.bits, mut m) }
                 else if it.shape != NONE && !(it.op is .Chain | .Strips) {
                     if speck is .Some(v) { solid_mask(box, mut m); m.data[0] = v }
@@ -525,9 +537,7 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
                 } else { solid_mask(box, mut m) }
                 let form = if careful(layers[top]) { shape_of(it, stack, m) } else { rast.Mask.new() }
                 limit(book, it, stack, band, mut m, mut w)
-                // Worth it with one before or one coming.
-                let washes = box.h() == 1 && it.op is .Fill && it.mate == 0 && it.source == NONE && it.blend is .Normal && m.box == box
-                    && (wash.n > 0 || (at < n && same_spot(book, scene, if some { order[at].to_u64() } else { at }, layers[top].box, box))) && !careful(layers[top]) && !layers[top].joint && layers[top].alone.is_empty() && uniform(m.data)
+                let washes = mixes && m.box == box && uniform(m.data)
                 if washes { wash.box = box; wash.add(it.rgb, it.alpha, m.data[0]); w.mask = move m; continue }
                 if wash.n > 0 { wash.lay(mut layers[top]) }
                 let rows = std.mem.take(mut w.rows)
@@ -774,14 +784,17 @@ fn one_band(book: Book, scene: u32, bins: [Vec<u32>], k: u64, w: u32, box: geo.I
     let px = std.mem.take(mut wk.band)
     let n = area4(box)
     if px.len() < n { px = Vec.filled(w.to_u64() * BAND * 4, 1.0f32) }
-    let first = if bins.is_empty() { 0u32 } else if bins[k].is_empty() { NONE } else { bins[k][0] }
+    // From the last one that hides the rest.
+    let from = if !wk.shares.is_empty() { 0u64 } else if bins.is_empty() { buried(book, scene, every, false, box) } else { buried(book, scene, bins[k], true, box) }
+    if bins.is_empty() && from > 0 { for i in from..book.scenes[scene.to_u64()].items.len() { every.push(i.to_u32()) } }
+    let first = if bins.is_empty() { from.to_u32() } else if bins[k].is_empty() { NONE } else { bins[k][from] }
     wk.begun = [scene, NONE]
     let paper = if book.clear { 0.0f32 } else { 1.0f32 }
     if backdrop_of(book, scene, first, box) is .Some(b) { wk.begun = [scene, first]; backdrop_fill(mut px.items.slice_mut(0, n), b, box, paper) }
     else { std.slice.fill(mut px.items.slice_mut(0, n), paper) }
     let layer = Layer { box: box, px: move px, base: [], alone: [], knockout: false }
     // An empty list would mean every item.
-    if bins.is_empty() { replay(book, scene, [], mut layer, mut wk) } else if !bins[k].is_empty() { replay(book, scene, bins[k], mut layer, mut wk) }
+    if bins.is_empty() { replay(book, scene, every, mut layer, mut wk) } else if !bins[k].is_empty() { replay(book, scene, bins[k][from..], mut layer, mut wk) }
     if book.clear { on_white(mut layer.px) }
     let wide = box.w().to_u64()
     for y in 0..box.h().to_u64() {

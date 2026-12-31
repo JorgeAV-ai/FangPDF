@@ -314,3 +314,23 @@ test "crossings gathered line by line measure the same as eight lines at once" (
         }
     }
 }
+
+test "with too many pieces for once, a few rows at a time are the same as all" {
+    let s: u64 = 77
+    let p = geo.Path.new()
+    for i in 0..1200u64 {
+        p.move_to(rnd(mut s) * 300.0, rnd(mut s) * 60.0)
+        p.line_to(rnd(mut s) * 300.0, rnd(mut s) * 60.0)
+        p.line_to(rnd(mut s) * 300.0, if i % 3 == 0 { 30.5 } else { rnd(mut s) * 60.0 })
+        p.close()
+    }
+    let e = flatten(p, geo.Mat.identity(), 0.1)
+    for rule in [Rule.NonZero, Rule.EvenOdd] {
+        assert banded(e, rule, 300, 60, 60) == banded(e, rule, 300, 60, 1)
+        // And no more is kept than what was asked for.
+        let sc = Scratch.new()
+        let m = Mask.new()
+        fill(e, rule, geo.IRect { x1: 300, y1: 60 }, true, mut sc, mut m)
+        assert sc.links.cap() > LINKS_MOST / 4 && sc.links.cap() < LINKS_MOST * 3
+    }
+}

@@ -1334,3 +1334,96 @@ test "names of resources may have digits, dots and signs" {
     assert names_before(b"BT /F1 12 Tf (a) Tj /F2 9.5 Tf /T1_0 1 Tf /F1 8 Tf ET /A-b.c+d 3 Tf", b"Tf") == ["F1", "F2", "T1_0", "A-b.c+d"]
     assert names_before(b"q /Im0 Do Q /Im10 Do", b"Do") == ["Im0", "Im10"]
 }
+
+test "a shading with the colors of a device takes the default ones of each form" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let more = "10 0 obj<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>>>endobj\n"
+        more.push("20 0 obj<</Shading<</N 10 0 R>>>>endobj\n21 0 obj<</Shading<</N 10 0 R>>/ColorSpace<</DefaultRGB 14 0 R>>>>endobj\n")
+        more.push("14 0 obj[/CalRGB<</WhitePoint[0.95 1 1.09]/Matrix[0 0 1 0.4 0.2 0 0.3 0.7 0.1]>>]endobj\n")
+        let (c, names): (str, str) = ("", "")
+        for k in 0..4u64 {
+            more.push(form(30 + k, "/Resources ${20 + k % 2} 0 R", "${k * 10} 0 10 100 re W n /N sh"))
+            c.push("q /A$k Do Q ")
+            names.push("/A$k ${30 + k} 0 R")
+        }
+        let v = shot("", "/XObject<<$names>>", c, more)
+        assert at(v, 5, 50) == [255u8, 0, 0]
+        assert at(v, 25, 50) == [255u8, 0, 0]
+        assert at(v, 15, 50) != [255u8, 0, 0]
+        assert at(v, 35, 50) == at(v, 15, 50)
+    }
+}
+
+test "a soft mask chosen again is the same, and another one in another place" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // Each group uses the next one twice: twenty-four of them would be read sixteen million times.
+        let more = ""
+        for k in 0..24u64 { more.push(form(10 + k, "/Group<</S/Transparency/CS/DeviceGray>>/Resources<</ExtGState<</M<</SMask<</S/Luminosity/G ${11 + k} 0 R>>>>>>>>", "1 g /M gs 0 0 20 100 re f /M gs 20 0 20 100 re f")) }
+        more.push(form(34, "/Group<</S/Transparency/CS/DeviceGray>>", "1 g 0 0 100 50 re f"))
+        let v = shot("", "/ExtGState<</M<</SMask<</S/Luminosity/G 10 0 R>>>>>>", "1 0 0 rg q /M gs 0 0 100 100 re f Q q 1 0 0 1 50 50 cm /M gs 0 0 50 50 re f Q q /M gs 0 0 1 rg 0 0 10 100 re f Q", more)
+        assert at(v, 5, 75) == [0u8, 0, 255] && at(v, 30, 75) == [255u8, 0, 0]
+        assert at(v, 5, 25) == [255u8, 255, 255] && at(v, 45, 75) == [255u8, 255, 255]
+        assert at(v, 60, 25) == [255u8, 0, 0] && at(v, 95, 25) == [255u8, 255, 255]
+    }
+}
+test "inline text without its end is looked for once, and found again in other contents" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let one = "BI /W 1 /H 1 /BPC 8 /CS /G /F /A85 ID !! EI "
+        let whole = "q 50 0 0 100 50 0 cm BI /W 1 /H 1 /BPC 8 /CS /G /F /A85 ID !!~> EI Q"
+        let v = shot("", "/XObject<</X 10 0 R>>", "$one$one$one/X Do $one 1 0 0 rg 0 0 20 100 re f", form(10, "", "$whole $one 0 0 1 rg 20 0 20 100 re f"))
+        assert at(v, 10, 50) == [255u8, 0, 0]
+        assert at(v, 30, 50) == [0u8, 0, 255]
+        assert at(v, 75, 50) == [0u8, 0, 0]
+    }
+}
+
+test "thin colors laid many times over the same place are like one by one" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let more = "/ExtGState<</G<</ca 0.1>>/O<</ca 1>>>>"
+        let c = "q 10 10 60 60 re W n /G gs "
+        // What it has to be, by hand: half red and half blue, one after the other.
+        let want = [1.0f64, 1.0, 1.0]
+        for k in 0..40u64 {
+            let rgb = if k % 2 == 0 { [1.0f64, 0.0, 0.0] } else { [0.0f64, 0.0, 1.0] }
+            c.push("${rgb[0]} 0 ${rgb[2]} rg 0 0 100 100 re f ")
+            for i in 0..3u64 { want[i] = want[i] * 0.9 + rgb[i] * 0.1 }
+        }
+        // And one that takes only a part comes on top.
+        let v = shot("", more, "$c Q 0 1 0 rg 20 20 10 10 re f", "")
+        for p in [(12u64, 35u64), (50, 60), (69, 89)] {
+            let got = at(v, p.0, p.1)
+            for i in 0..3u64 { assert std.f64.abs(got[i].to_f64() - want[i] * 255.0) <= 1.0 }
+        }
+        assert at(v, 25, 75) == [0u8, 255, 0] && at(v, 5, 50) == [255u8, 255, 255] && at(v, 75, 50) == [255u8, 255, 255]
+    }
+}
+
+test "a stroke painted again and again is like one by one, and its neighbors are not taken for it" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let more = "/ExtGState<</G<</CA 0.05>>>>"
+        let c = "/G gs 20 w "
+        for _ in 0..100u64 { c.push("0 50 m 100 50 l S ") }
+        // The same line with another pen, and another line.
+        c.push("0 0 1 RG 4 w 0 50 m 100 50 l S 0 90 m 100 90 l S")
+        let v = shot("", more, c, "")
+        let dark: f64 = 255.0
+        for _ in 0..100u64 { dark = dark * 0.95 }
+        assert std.f64.abs(at(v, 50, 42)[0].to_f64() - dark) <= 1.0
+        assert at(v, 50, 50)[2] > at(v, 50, 42)[2] + 8
+        assert at(v, 50, 10)[2] == 255 && at(v, 50, 10)[0] < 250 && at(v, 50, 14) == [255u8, 255, 255]
+    }
+}
+
+test "what an opaque color hides is not seen, and what it does not hide is" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let more = "/ExtGState<</H<</ca 0.5>>/O<</ca 1>>>>"
+        // All over, but for a clip or an opacity.
+        let whole = shot("", more, "1 0 0 rg 0 0 100 100 re f 10 10 30 30 re f 0 1 0 rg 0 0 100 100 re f 0 0 1 rg 60 60 20 20 re f", "")
+        assert at(whole, 20, 80) == [0u8, 255, 0] && at(whole, 70, 30) == [0u8, 0, 255]
+        let part = shot("", more, "1 0 0 rg 0 0 100 100 re f q 0 0 50 100 re W n 0 1 0 rg 0 0 100 100 re f Q 0 0 1 rg 60 60 20 20 re f", "")
+        assert at(part, 20, 80) == [0u8, 255, 0] && at(part, 90, 80) == [255u8, 0, 0] && at(part, 70, 30) == [0u8, 0, 255]
+        let half = shot("", more, "1 0 0 rg 0 0 100 100 re f /H gs 0 1 0 rg 0 0 100 100 re f", "")
+        let got = at(half, 50, 50)
+        assert got[0] > 120 && got[0] < 135 && got[1] > 120 && got[1] < 135
+    }
+}

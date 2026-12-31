@@ -271,11 +271,11 @@ pub fn flate_size(input: [u8], most: u64) -> Option<u64> {
     flate_start(mut z, input, skip * 8)
     let out: Vec<u8> = []
     let pos: u64 = 0
-    // Only the window behind is needed, so what is older goes away.
+    // What the bytes are does not matter, only how many: the room is used again.
     let made: u64 = 0
     while z.mode is .Header | .Stored | .Codes {
         run_bytes(input, mut z, mut out, mut pos, 0, 0, KEPT + (1u64 << 20), NOWHERE)
-        if pos > KEPT { made += pos - KEPT; let _ = std.slice.copy_within(mut out.view_of_mut(), pos - KEPT, pos, 0); pos = KEPT }
+        if pos > KEPT { made += pos - KEPT; pos = KEPT }
         if made > most { return .None }
     }
     if !(z.mode is .End) { return .None }
