@@ -35,6 +35,8 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src" -w /src "quay.io/pypa/manylinux_2_28_$(uname -m)" sh -euc '
             dnf -q install -y clang lld
+            # Blood names the target, and then Clang takes the libgcc of the system, too old to have every function.
+            echo "--gcc-install-dir=$(dirname "$(gcc -print-libgcc-file-name)")" > /etc/clang/clang.cfg
             python=/opt/python/cp312-cp312/bin/python
             $python -m pip -q install build
             $python -m build --wheel
