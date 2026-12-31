@@ -1,8 +1,8 @@
-/// PDF arena adapter: `sangria FILE.pdf SIDE_PX PREFIX PAGE [PAGE...]`.
+/// PDF arena adapter: `fangpdf FILE.pdf SIDE_PX PREFIX PAGE [PAGE...]`.
 /// Opens the file once, draws every page asked for to PREFIX_pN.ppm and prints one JSON line per step.
 namespace app
 
-const VERSION: str = "0.1.1"
+const VERSION: str = "0.1.0"
 
 fn secs(a: u64, b: u64) -> f64 { (b - a).to_f64() / 1.0e9 }
 /// Fixed notation with `digits` decimals: JSON readers want plain numbers.
@@ -18,10 +18,10 @@ fn fixed(v: f64, digits: u64) -> str {
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() < 4 {
-        std.sys.Stdio.eprintln("usage: sangria FILE.pdf SIDE_PX PREFIX PAGE [PAGE...]")
+        std.sys.Stdio.eprintln("usage: fangpdf FILE.pdf SIDE_PX PREFIX PAGE [PAGE...]")
         return 2
     }
-    std.sys.Stdio.write_out("{\"paso\":\"motor\",\"nombre\":\"Sangría\",\"version\":\"$VERSION\"}\n")?
+    std.sys.Stdio.write_out("{\"paso\":\"motor\",\"nombre\":\"FangPDF\",\"version\":\"$VERSION\"}\n")?
     // SANGRIA_PLAIN=1 draws everything by the general path, to compare the fast ones with it.
     let plain = std.sys.Env.var("SANGRIA_PLAIN") is .Some(_)
     let side = (std.num.parse_u64(args[1]) ?? 0).to_u32()

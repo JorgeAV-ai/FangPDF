@@ -1259,6 +1259,15 @@ fn in_parts(parts: Vec<str>) -> Vec<u8> needs { std.tasks.Tasks, std.sys.Fs, col
     std.mem.take(mut m.rgb)
 }
 
+test "contents may unpack to more than 512 MB only when the file is big too" {
+    assert(most_contents(1_000_000, 2_000_000) == MAX_CONTENTS)
+    // A plan of 202 MB in two streams of ASCII85, which says 1 GB.
+    assert(most_contents(202_000_000, 203_000_000) > 1_002_000_000)
+    // The same stream a thousand times in a small file.
+    assert(most_contents(1_000_000_000, 1_000_000) == MAX_CONTENTS)
+    assert(most_contents(1 << 40, 1 << 40) == MAX_STREAM * 4)
+}
+
 test "contents cut in streams draw as if they were one, wherever they are cut" {
     provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
         // Enough for a piece of its own: what matters is at the end of each stream.
