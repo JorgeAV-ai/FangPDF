@@ -90,7 +90,7 @@ ni Blood. Se lanza a mano o al subir una etiqueta `v*`, y deja uno por sistema e
 Descárgalo, descomprímelo y elige el tuyo:
 
 ```bash
-uv pip install fangpdf-0.1.0-py3-none-macosx_15_0_arm64.whl
+uv pip install fangpdf-0.1.1-py3-none-macosx_15_0_arm64.whl
 ```
 
 Los de Linux necesitan glibc 2.28 o posterior.
