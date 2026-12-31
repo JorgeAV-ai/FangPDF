@@ -14,6 +14,24 @@ fangpdf.render_pdf("informe.pdf", "salida", pages=[0, 2], format="jpeg")
 `render_pdf` crea un archivo por página (`informe-0001.png`, …), reemplaza los que ya
 existan y devuelve sus rutas. Los índices de `pages` empiezan en 0. Para PDF protegidos, usa `password=`.
 
+También desde la terminal:
+
+```bash
+fangpdf informe.pdf salida --dpi 150
+fangpdf informe.pdf salida --pages 1,3-5,8- --format jpeg
+```
+
+Aquí las páginas empiezan en 1, y el comando escribe la ruta de cada imagen. Con `--password` pregunta la contraseña.
+
+Solo escribe archivos PNG o JPEG: no devuelve las imágenes en memoria ni extrae texto.
+
+Si algo falla:
+
+- `FangPDFError`: el PDF no se puede abrir, falta la contraseña o no es la correcta, o alguna página no se puede dibujar. En ese
+  último caso las demás páginas sí se guardan, aunque no se devuelvan sus rutas.
+- `IndexError`: se pide una página que no existe. No se dibuja ninguna.
+- `FileNotFoundError`: el archivo no existe.
+
 ## Resultados
 
 45.194 PDF ajenos, muchos de ellos dañados, medidos el 30 de diciembre de 2026 en un Mac con M4 Pro. De cada uno se dibujan
@@ -48,22 +66,41 @@ Requiere Python 3.10 o posterior, Clang 16 o posterior y uno de estos sistemas:
 - macOS 15 o posterior con Apple Silicon, donde está más optimizado.
 - Linux x86_64 o ARM64.
 
+No funciona en Windows ni en Mac con Intel.
+
 ```bash
+git clone https://github.com/JorgeAV-ai/FangPDF.git
+cd FangPDF
 uv venv
 uv pip install -e . --group dev
 .venv/bin/pytest
 ```
 
 La instalación compila el motor con `tools/build_engine.sh`, que la primera vez descarga Blood 0.0.21
-en `engine/.toolchain`. Tras cambiar el motor, vuelve a ejecutar ese script. Los tests del motor se
-pasan desde `engine` con `blood test`.
+en `engine/.toolchain`. Tras cambiar el motor, vuelve a ejecutar ese script.
+
+Para usarlo en otro proyecto, instálalo en su entorno con `uv pip install RUTA_DE_FANGPDF`; también compila el motor.
+
+Los tests del motor se pasan con `tools/test_engine.sh`.
+
+### Sin compilar
+
+El flujo [wheels](.github/workflows/wheels.yml) de GitHub Actions compila paquetes con el motor dentro, que se instalan sin Clang
+ni Blood. Se lanza a mano o al subir una etiqueta `v*`, y deja uno por sistema en los resultados de la ejecución; no publica nada.
+Descárgalo, descomprímelo y elige el tuyo:
+
+```bash
+uv pip install fangpdf-0.1.0-py3-none-macosx_15_0_arm64.whl
+```
+
+Los de Linux necesitan glibc 2.28 o posterior.
 
 ## Carpetas
 
 - `python/fangpdf`: el paquete de Python.
 - `engine`: el motor. Su diseño está en [engine/DESIGN.md](engine/DESIGN.md).
 - `tests`: las pruebas del paquete y, en `tests/external`, las que usan PDF ajenos.
-- `tools`: la compilación del motor.
+- `tools`: la compilación y los tests del motor.
 
 ## Notas
 

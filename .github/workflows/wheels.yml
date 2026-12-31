@@ -1,0 +1,53 @@
+# Builds the packages with the engine inside and tests them. It publishes nothing: they are left as artifacts of the run.
+name: wheels
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, runner: macos-15 }
+          - { name: linux-x86_64, runner: ubuntu-24.04 }
+          - { name: linux-arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+
+      - name: Build on macOS
+        if: runner.os == 'macOS'
+        run: uv build --wheel
+
+      # In an old system, or the engine would need a glibc as new as the runner's.
+      - name: Build on Linux
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "quay.io/pypa/manylinux_2_28_$(uname -m)" sh -euc '
+            dnf -q install -y clang lld
+            python=/opt/python/cp312-cp312/bin/python
+            $python -m pip -q install build
+            $python -m build --wheel
+          '
+
+      - name: Test the package
+        run: |
+          uv venv
+          uv pip install dist/*.whl "pypdf[crypto]>=6" "pytest>=8"
+          .venv/bin/pytest
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fangpdf-${{ matrix.name }}
+          path: dist/*.whl
+          if-no-files-found: error

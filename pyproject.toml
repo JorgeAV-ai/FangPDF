@@ -13,6 +13,9 @@ license-files = ["LICENSE", "engine/LICENSE", "engine/THIRD-PARTY.md", "engine/p
 requires-python = ">=3.10"
 classifiers = ["Programming Language :: Python"]
 
+[project.scripts]
+fangpdf = "fangpdf.__main__:main"
+
 [dependency-groups]
 dev = ["pypdf[crypto]>=6", "pytest>=8"]
 
