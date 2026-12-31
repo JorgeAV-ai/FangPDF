@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the Blood engine into python/fastpdf/bin. Blood changes without backward
+# Builds the Blood engine into python/fangpdf/bin. Blood changes without backward
 # compatibility, so its version is pinned and kept in engine/.toolchain.
 set -eu
 
@@ -40,8 +40,8 @@ if [ ! -x "$toolchain/blood" ]; then
     rm "$archive"
 fi
 
-mkdir -p "$toolchain/home" "$root/python/fastpdf/bin"
+mkdir -p "$toolchain/home" "$root/python/fangpdf/bin"
 cd "$root/engine"
 export HOME="$toolchain/home" BLOOD_TOOLCHAIN=local
 "$toolchain/blood" pkg fetch
-"$toolchain/blood" build "$entry" --opt 3 -o "$root/python/fastpdf/bin/fastpdf-engine"
+"$toolchain/blood" build "$entry" --opt 3 -o "$root/python/fangpdf/bin/fangpdf-engine"

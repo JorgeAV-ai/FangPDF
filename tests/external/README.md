@@ -1,6 +1,6 @@
 # PDF ajenos
 
-Pasa FastPDF y PDFium por PDF que no ha escrito este proyecto, para ver si aguanta y si dibuja bien.
+Pasa FangPDF y PDFium por PDF que no ha escrito este proyecto, para ver si aguanta y si dibuja bien.
 
 ```bash
 brew install mupdf-tools poppler
@@ -9,8 +9,8 @@ uv run tests/external/run.py run
 ```
 
 Necesita macOS, [uv](https://docs.astral.sh/uv/) y las herramientas de Xcode. `run` guarda lo que dibuja cada motor, así que
-al cambiar el nuestro solo se repite FastPDF. `report` vuelve a contar sin dibujar y `show ID PÁGINA` deja en `data/show` el
-dibujo de FastPDF, PDFium, MuPDF, Poppler y PDFKit, en ese orden.
+al cambiar el nuestro solo se repite FangPDF. `report` vuelve a contar sin dibujar y `show ID PÁGINA` deja en `data/show` el
+dibujo de FangPDF, PDFium, MuPDF, Poppler y PDFKit, en ese orden.
 
 ## Colecciones
 
@@ -76,7 +76,7 @@ Los tiempos no sirven para comparar velocidad: hay varios procesos a la vez. Los
 Los porcentajes de los dos motores no se comparan tal cual, porque cada uno tiene otros jueces y otras páginas juzgadas.
 `wrong` es una señal, no una sentencia: líneas finas y suavizado también cruzan el umbral, así que hay que mirarlas con `show`.
 
-En `crawl10k` y `verapdf` se anotan además las instrucciones, los ciclos y la memoria de FastPDF y PDFium. A PDFium lo arranca
+En `crawl10k` y `verapdf` se anotan además las instrucciones, los ciclos y la memoria de FangPDF y PDFium. A PDFium lo arranca
 Python, y eso cuesta unos 0,31 G de ciclos por PDF que hay que descontar. Cada PDF tiene una línea en `results/*.jsonl.gz`.
 
 ## Lo que queda de las colecciones grandes

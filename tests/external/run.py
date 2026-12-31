@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["numpy", "pillow", "pypdfium2"]
 # ///
-"""Try FastPDF on PDFs nobody here wrote, next to PDFium. See README.md.
+"""Try FangPDF on PDFs nobody here wrote, next to PDFium. See README.md.
 
     uv run tests/external/run.py fetch  [pdfium] [crawl]
     uv run tests/external/run.py run    [pdfium] [crawl] [--engine PATH] [--again] [--jobs N]
@@ -471,8 +471,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("fetch", "run", "report", "show"))
     parser.add_argument("what", nargs="*")
-    parser.add_argument("--engine", type=Path, default=ROOT / "python/fastpdf/bin/fastpdf-engine")
-    parser.add_argument("--again", action="store_true", help="draw with FastPDF again")
+    parser.add_argument("--engine", type=Path, default=ROOT / "python/fangpdf/bin/fangpdf-engine")
+    parser.add_argument("--again", action="store_true", help="draw with FangPDF again")
     parser.add_argument("--jobs", type=int, default=5)
     args = parser.parse_args()
     if sys.platform != "darwin":

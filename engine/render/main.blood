@@ -1,7 +1,7 @@
-/// The program behind the `fastpdf` Python package.
+/// The program behind the `fangpdf` Python package.
 ///
-///   fastpdf-engine count FILE.pdf
-///   fastpdf-engine draw FILE.pdf DPI png|jpeg PREFIX [PAGE...]
+///   fangpdf-engine count FILE.pdf
+///   fangpdf-engine draw FILE.pdf DPI png|jpeg PREFIX [PAGE...]
 ///
 /// `draw` writes every page, or those asked for (from 1), to PREFIX-0001.png and so on, several at a time. The password of the
 /// document, if it has one, comes by standard input, which has to be closed. Standard output is `pages N` and then `failed N`
@@ -36,7 +36,7 @@ pub fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tas
     let drawing = args.len() >= 5 && args[0] == "draw"
     let dpi = if drawing { std.num.parse_f64(args[2]) ?? 0.0 } else { 0.0 }
     if !(drawing && dpi > 0.0 && std.f64.is_finite(dpi)) && !(args.len() == 2 && args[0] == "count") {
-        std.sys.Stdio.eprintln("usage: fastpdf-engine count FILE | draw FILE DPI png|jpeg PREFIX [PAGE...]")
+        std.sys.Stdio.eprintln("usage: fangpdf-engine count FILE | draw FILE DPI png|jpeg PREFIX [PAGE...]")
         return 2
     }
     let password = std.bytes.Bytes.new()

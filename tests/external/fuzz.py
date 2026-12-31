@@ -183,7 +183,7 @@ def main() -> None:
     p.add_argument("kind", choices=["pdf", "jpx"])
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--seconds", type=float, default=60)
-    p.add_argument("--engine", type=Path, default=HERE.parents[1] / "python/fastpdf/bin/fastpdf-engine")
+    p.add_argument("--engine", type=Path, default=HERE.parents[1] / "python/fangpdf/bin/fangpdf-engine")
     a = p.parse_args()
     WORK.mkdir(parents=True, exist_ok=True)
     if a.kind == "pdf":

@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal
 
-__all__ = ["FastPDFError", "page_count", "render_pdf"]
+__all__ = ["FangPDFError", "page_count", "render_pdf"]
 
 _REASONS = {
     "unreadable": "the file cannot be read",
@@ -23,7 +23,7 @@ _REASONS = {
 _MEMORY = {"MallocLargeCache": "0"}
 
 
-class FastPDFError(RuntimeError):
+class FangPDFError(RuntimeError):
     """The document could not be opened or drawn."""
 
 
@@ -32,7 +32,7 @@ def _run(path: Path, password: str | None, *args: str) -> tuple[int, list[int]]:
 
     It is a process of its own, so a damaged PDF cannot take this one down.
     """
-    engine = os.environ.get("FASTPDF_ENGINE") or Path(__file__).parent / "bin" / "fastpdf-engine"
+    engine = os.environ.get("FANGPDF_ENGINE") or Path(__file__).parent / "bin" / "fangpdf-engine"
     command, *rest = args
     try:
         result = subprocess.run(
@@ -42,7 +42,7 @@ def _run(path: Path, password: str | None, *args: str) -> tuple[int, list[int]]:
             env={**_MEMORY, **os.environ},
         )
     except OSError as e:
-        raise FastPDFError(f"could not run the engine: {e}") from e
+        raise FangPDFError(f"could not run the engine: {e}") from e
 
     total, failed = None, []
     for line in result.stdout.decode(errors="replace").splitlines():
@@ -54,10 +54,10 @@ def _run(path: Path, password: str | None, *args: str) -> tuple[int, list[int]]:
         elif key == "error" and value == "range":
             raise IndexError(f"page out of range: the document has {total} pages")
         elif key == "error":
-            raise FastPDFError(f"could not open {path}: {_REASONS.get(value, value)}")
+            raise FangPDFError(f"could not open {path}: {_REASONS.get(value, value)}")
     if result.returncode or total is None:
         detail = result.stderr.decode(errors="replace").strip()[-500:]
-        raise FastPDFError(
+        raise FangPDFError(
             f"the engine stopped with {path} (exit code {result.returncode}): {detail}"
         )
     return total, sorted(failed)
@@ -88,7 +88,7 @@ def render_pdf(
 
     ``pages`` holds 0-based indices; by default every page is rendered. Files are
     named ``<pdf name>-0001.png`` (1-based) and replace existing ones. If some page
-    cannot be drawn, the rest are written before raising ``FastPDFError``.
+    cannot be drawn, the rest are written before raising ``FangPDFError``.
     """
     path = _existing(path)
     if not (math.isfinite(dpi) and dpi > 0):
@@ -108,7 +108,7 @@ def render_pdf(
         path, password, "draw", f"{dpi:f}", format, str(prefix), *map(str, numbers or [])
     )
     if failed:
-        raise FastPDFError(f"could not draw pages {failed} (from 1) of {path}")
+        raise FangPDFError(f"could not draw pages {failed} (from 1) of {path}")
     extension = "jpg" if format == "jpeg" else "png"
     return [
         out_dir / f"{path.stem}-{number:04}.{extension}"
