@@ -37,7 +37,8 @@ fn reach(p: geo.Path, m: geo.Mat, pen: Option<rast.Stroke>) -> geo.IRect {
     if pen is .Some(k) {
         // Half the width in the direction the matrix stretches most, times what a miter or a square cap can stick out.
         let far = std.f64.max((m.a * m.a + m.b * m.b).sqrt() + (m.c * m.c + m.d * m.d).sqrt(), 0.0)
-        grow = k.width * 0.5 * far * (if k.join is .Miter { std.f64.clamp(k.miter, 1.5, 1.0e6) } else { 1.5 }) + 1.0
+        let half = if k.width > 0.0 { k.width * 0.5 * far } else { std.f64.max(0.0, std.f64.max(k.hair[0], k.hair[1]) - 1.0) * 0.5 }
+        grow = half * (if k.join is .Miter { std.f64.clamp(k.miter, 1.5, 1.0e6) } else { 1.5 }) + 1.0
     }
     geo.Rect { x0: b.x0 - grow, y0: b.y0 - grow, x1: b.x1 + grow, y1: b.y1 + grow }.cover()
 }
@@ -98,7 +99,7 @@ fn same_path(a: Pending, b: Pending) -> bool {
     false
 }
 fn same_pen(a: rast.Stroke, b: rast.Stroke) -> bool {
-    a.width == b.width && a.cap == b.cap && a.join == b.join && a.miter == b.miter && a.dash == b.dash && a.phase == b.phase && a.fine == b.fine
+    a.width == b.width && a.cap == b.cap && a.join == b.join && a.miter == b.miter && a.dash == b.dash && a.phase == b.phase && a.fine == b.fine && a.hair == b.hair
 }
 /// Finds the letters written again where they were, and the paths painted again: there is no need of the same lines twice.
 @overflow(wrap)

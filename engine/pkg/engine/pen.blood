@@ -54,10 +54,10 @@ fn ink_by(mut kit: rast.Kit, p: geo.Path, q: Pending, k: rast.Stroke, wide: u64)
     if !k.dash.is_empty() && p.ops.contains(geo.CLOSE) { return ink_by(mut kit, cut_open(p), q, k, wide) }
     let (width, tol) = held(p, q, k, wide)
     if !k.dash.is_empty() && (endless(p, q.m) || dash_count(p, q, k) > (if width < k.width || tol > TOL || k.width * (std.f64.abs(q.m.a) + std.f64.abs(q.m.b) + std.f64.abs(q.m.c) + std.f64.abs(q.m.d)) > 4.0 * WIDE_PEN { MOST_WIDE_DASHES } else { MOST_DASHES })) {
-        return rast.stroke_ink_by(mut kit, p, rast.Stroke { width: width, cap: k.cap, join: k.join, miter: k.miter }, q.m, tol, 0.0, q.view)
+        return rast.stroke_ink_by(mut kit, p, rast.Stroke { width: width, cap: k.cap, join: k.join, miter: k.miter, hair: k.hair }, q.m, tol, 0.0, q.view)
     }
     if width == k.width { return rast.stroke_ink_by(mut kit, p, k, q.m, tol, 0.0, q.view) }
-    rast.stroke_ink_by(mut kit, p, rast.Stroke { width: width, cap: k.cap, join: k.join, miter: k.miter, dash: k.dash.clone(), phase: k.phase, fine: k.fine }, q.m, tol, 0.0, q.view)
+    rast.stroke_ink_by(mut kit, p, rast.Stroke { width: width, cap: k.cap, join: k.join, miter: k.miter, dash: k.dash.clone(), phase: k.phase, fine: k.fine, hair: k.hair }, q.m, tol, 0.0, q.view)
 }
 
 /// About how many dashes the rasterizer would cut along `p`: those within reach of the view.

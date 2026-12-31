@@ -1427,3 +1427,41 @@ test "what an opaque color hides is not seen, and what it does not hide is" {
         assert got[0] > 120 && got[0] < 135 && got[1] > 120 && got[1] < 135
     }
 }
+
+test "letters of a text object do not mix with one another, unless they are told to" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let font = "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>>>"
+        let text = "BT /F 100 Tf 1 0 0 rg 1 0 0 1 36 15 Tm (I) Tj /H gs 0 0 1 rg 1 0 0 1 36 15 Tm (I) Tj ET"
+        let one = at(shot("", "$font/ExtGState<</H<</ca 0.5>>>>", text, ""), 50, 50)
+        assert one[0] > 125 && one[0] < 130 && one[1] > 125 && one[1] < 130 && one[2] == 255
+        let two = at(shot("", "$font/ExtGState<</H<</ca 0.5/TK false>>>>", "/H gs $text", ""), 50, 50)
+        assert two[0] > 125 && two[0] < 130 && two[1] < 70 && two[2] > 185
+        // Something else in between: not only letters.
+        let mixed = at(shot("", "$font/ExtGState<</H<</ca 0.5>>>>", "BT /F 100 Tf 1 0 0 rg 1 0 0 1 36 15 Tm (I) Tj 0 0 5 5 re f /H gs 0 0 1 rg 1 0 0 1 36 15 Tm (I) Tj ET", ""), 50, 50)
+        assert mixed[0] > 125 && mixed[1] < 5
+    }
+}
+
+test "a pattern chosen outside a form stays where it was" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let more = "/XObject<</X 10 0 R>>/Pattern<</P 11 0 R>>"
+        let tile = "11 0 obj<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 40 40]/XStep 40/YStep 40/Resources<<>>/Length 29>>stream\n1 0 0 rg 0 0 20 40 re f      \nendstream endobj\n"
+        let f = form(10, "/Matrix[1 0 0 1 20 0]", "0 0 80 100 re f")
+        let v = shot("", more, "/Pattern cs /P scn /X Do", "$f$tile")
+        assert at(v, 30, 50) == [255u8, 255, 255] && at(v, 50, 50) == [255u8, 0, 0] && at(v, 70, 50) == [255u8, 255, 255] && at(v, 90, 50) == [255u8, 0, 0]
+    }
+}
+
+test "a palette over a device space is over the one in its place" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let swap = "10 0 obj<</FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1 0 1 0 1]/Length 12>>stream\n{ 3 1 roll }\nendstream endobj\n"
+        let v = shot("", "/ColorSpace<</DefaultRGB[/DeviceN[/A/B/C]/DeviceRGB 10 0 R]/X[/Indexed/DeviceRGB 0<ff0000>]>>", "/X cs 0 sc 0 0 100 100 re f", swap)
+        assert at(v, 50, 50) == [0u8, 255, 0]
+    }
+}
+
+test "after the EI of an image a comment may have any byte" {
+    let s = b"xx\nEI Q\n% \xe1\xe9\xed\n0 g"
+    assert next_ei(s, 0, false) == (3u64, 5u64)
+    assert next_ei(b"x EI \x01\x02 EI Q", 0, false).0 == 8
+}

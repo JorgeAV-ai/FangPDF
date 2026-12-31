@@ -87,3 +87,8 @@ test "ToUnicode maps give characters" {
     assert m.lookup(2, 0x42) == 0x63 && m.lookup(2, 0x50) == 0x41 && m.lookup(2, 0x51) == 0x20 && m.lookup(2, 0x52) == 0x43
     assert m.lookup(2, 0x53) == 0
 }
+
+test "a big range without characters has the same one for all its codes" {
+    let m = CMap.parse(b"1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidchar <8001> 9 endcidchar 1 beginnotdefrange <8000> <8fff> 7 endnotdefrange", .None)
+    assert m.lookup(2, 0x8000) == 7 && m.lookup(2, 0x8001) == 9 && m.lookup(2, 0x8fff) == 7 && m.lookup(2, 0x9000) == 0
+}

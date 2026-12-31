@@ -36,6 +36,13 @@ Changes made here:
   that need them to place their strokes.
 - `pkg/dct/flow.blood`, `pkg/jpx/flow.blood`: big photos are handed over a few rows at a time as they are decoded.
 - `pkg/engine/photo.blood`: where only a photo is seen, its bytes go straight to the page.
+- `pkg/engine/interp.blood`: translucent letters of a text object do not mix with one another unless `/TK` says so, patterns
+  stay where they were chosen, and an inline image may be followed by a comment with any byte.
+- `pkg/engine/cell.blood`, `fine.blood`, `pkg/rast/stroke.blood`: lines of width 0 are one pixel of the page inside textures too,
+  and pattern cells far bigger than their step keep the marks that are far from their corner.
+- `pkg/engine/res.blood`, `pkg/color/mesh_paint.blood`: the default color spaces also count under palettes and inks, and the
+  colors of Lab meshes are mixed in Lab.
+- `pkg/font/cmap.blood`, `pkg/engine/text.blood`: CMaps of the file built one on another, and big `notdef` ranges.
 - `pkg/engine/photo.blood`, `blend.blood`, `lazy.blood`: what an opaque color or an axial shading hides is not painted, plain colors
   laid over the same place are painted once, and so are paths painted again.
 - `pkg/engine/interp.blood`: a soft mask chosen again in the same place is read once.

@@ -414,19 +414,23 @@ fn file_part(fd: std.os.Fd, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } {
     b.into_vec()
 }
 
+/// Maps of the file built one on another that are followed.
+const CMAPS_DEEP: u32 = 8
+fn own_cmap(mut d: cos.Doc, o: cos.Obj, depth: u32) -> font.CMap needs { std.tasks.Tasks } {
+    let s = read(mut d, o, 67_108_864)
+    let u = d.get(o, "UseCMap")
+    let base: Option<font.CMap> = .None
+    if u is .Name(_) { base = font.CMap.named(d.name(u)) } else if u is .Stream(_) && depth < CMAPS_DEEP { base = .Some(own_cmap(mut d, u, depth + 1)) }
+    font.CMap.parse(s.data, base)
+}
+
 fn load_composite(mut d: cos.Doc, o: cos.Obj, name: str, mut f: Font) needs { std.tasks.Tasks, std.sys.Fs } {
     f.composite = true
     let list = d.get(o, "DescendantFonts")
     let c = if list is .Arr(_) { d.at(list, 0) } else { list }
     let enc = d.get(o, "Encoding")
     if enc is .Name(_) { f.cmap = font.CMap.named(d.name(enc)) }
-    else if enc is .Stream(_) {
-        let s = read(mut d, enc, 67_108_864)
-        let u = d.get(enc, "UseCMap")
-        let base: Option<font.CMap> = .None
-        if u is .Name(_) { base = font.CMap.named(d.name(u)) } else if u is .Stream(_) { let b = read(mut d, u, 67_108_864); base = .Some(font.CMap.parse(b.data, .None)) }
-        f.cmap = .Some(font.CMap.parse(s.data, base))
-    }
+    else if enc is .Stream(_) { f.cmap = .Some(own_cmap(mut d, enc, 0)) }
     if f.cmap is .None { f.cmap = font.CMap.named("Identity-H") }
     if f.cmap is .Some(m) { f.vertical = m.vertical }
     let info = d.get(c, "CIDSystemInfo")

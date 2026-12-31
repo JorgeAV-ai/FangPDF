@@ -148,6 +148,17 @@ fn default_space(mut d: cos.Doc, res: cos.Obj, comps: u32) -> Option<color.Space
     .Some(s.clone())
 }
 
+/// The space under a palette or an ink: a device one there is also the one that the resources put in its place.
+fn load_under(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Option<color.Space> needs { std.tasks.Tasks } {
+    let c = d.resolve(o)
+    if c is .Name(_) {
+        let n = d.name(c)
+        let k: u32 = if n == "DeviceGray" || n == "G" { 1 } else if n == "DeviceRGB" || n == "RGB" { 3 } else if n == "DeviceCMYK" || n == "CMYK" { 4 } else { 0 }
+        if k != 0 { if default_space(mut d, res, k) is .Some(s) { return .Some(s.clone()) } }
+    }
+    load_space(mut d, res, o, depth)
+}
+
 pub fn load_space(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Option<color.Space> needs { std.tasks.Tasks } {
     if depth > 8 { return .None }
     let c = d.resolve(o)
@@ -208,7 +219,7 @@ pub fn load_space(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Optio
         return .Some(move made)
     }
     if n == "Indexed" || n == "I" {
-        let .Some(base) = load_space(mut d, res, one, depth + 1) else { return .None }
+        let .Some(base) = load_under(mut d, res, one, depth + 1) else { return .None }
         if base is .Pattern(_) || base is .Indexed { .. } { return .None }
         let hi = d.at(c, 2)
         let t = d.at(c, 3)
@@ -225,7 +236,7 @@ pub fn load_space(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Optio
             for i in 0..count.to_u64() { let e = d.at(one, i); if d.name(e) != "None" { none = false } }
         }
         let a = d.at(c, 2)
-        let .Some(alt) = load_space(mut d, res, a, depth + 1) else { return .None }
+        let .Some(alt) = load_under(mut d, res, a, depth + 1) else { return .None }
         let g = d.at(c, 3)
         let .Some(f) = load_func(mut d, g, count, 0) else { return .None }
         return .Some(.Tint { n: count, alt: Box.new(move alt), func: Box.new(move f), none: none })

@@ -117,6 +117,14 @@ fn Pen.new(s: Stroke, m: geo.Mat, tol: f64, min_px: f64) -> Option<Pen> {
         d = -(su * big * sv) + cu * small * cv
         small = least
     }
+    if half == 0.0 && !(min_px > 0.0) && (s.hair[0] != 1.0 || s.hair[1] != 1.0) {
+        a = s.hair[0] * 0.5
+        d = s.hair[1] * 0.5
+        b = 0.0
+        c = 0.0
+        big = std.f64.max(a, d)
+        small = std.f64.min(a, d)
+    }
     let k = a * d - b * c
     if !(small > big * 1.0e-9) || !(small > 1.0e-150) || !(big < 1.0e30) || k == 0.0 { return .None }
     let p = Pen {

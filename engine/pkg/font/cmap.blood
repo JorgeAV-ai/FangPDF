@@ -8,6 +8,8 @@ pub struct CMap { pub vertical: bool, pub ranges: Vec<CMapRange>, pub spaces: Ve
 
 const DELETED: u32 = 0xFFFFFFFF
 const MAX_SPACES: u64 = 256
+/// Codes that big .notdef ranges may add to a map.
+const MOST_NOTDEF: u64 = 66_000
 
 priv fn identity(vertical: bool) -> CMap {
     CMap { vertical, ranges: [CMapRange { bytes: 2, lo: 0, hi: 65535, cid: 0 }], spaces: [CodeSpace { bytes: 2, lo: 0, hi: 65535 }] }
@@ -291,8 +293,8 @@ pub fn CMap.parse(data: [u8], base: Option<CMap>) -> CMap {
                 let c = std.num.clamp(cid ?? 0, 0, 0x7FFFFFFF).to_u32()
                 if hi < lo { continue }
                 if !nd { own.push(CMapRange { bytes: std.num.max(n, k), lo, hi, cid: c }) }
-                // The same CID for every code. Big ones only say what to do with codes that do not exist.
-                else if hi - lo < 256 { for v in lo..hi + 1 { notdef.push(CMapRange { bytes: n, lo: v, hi: v, cid: c }) } }
+                // The same CID for every code.
+                else if hi - lo < 256 || (c != 0 && notdef.len() + (hi - lo).to_u64() < MOST_NOTDEF) { for v in lo..hi + 1 { notdef.push(CMapRange { bytes: n, lo: v, hi: v, cid: c }) } }
             }
         } else if std.bytes.eq(w, b"begincidchar") || std.bytes.eq(w, b"beginnotdefchar") {
             let nd = w[5] == 'n'

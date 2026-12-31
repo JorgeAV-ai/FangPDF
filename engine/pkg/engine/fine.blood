@@ -76,7 +76,10 @@ fn Ctx.fine(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
     c.dense = true
     c.grain = grain / k.to_f64()
     c.size = [size[0] * k.to_u32(), size[1] * k.to_u32()]
+    let hair = c.hair
+    c.hair = [hair[0] * k.to_f64(), hair[1] * k.to_f64()]
     c.form_body(mut d, res, f, q, depth)
+    c.hair = hair
     let sc = c.seal(move saved)
     c.blended = blended
     c.deep = deep
@@ -129,7 +132,10 @@ fn Ctx.grouped(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: Stat
         let deep = c.deep
         c.deep = 0
         // One clear texel all around: past its edge a form is transparent.
+        let hair = c.hair
+        c.hair = [hair[0] * side.to_f64() / std.f64.max((ax * ax + ay * ay).sqrt(), 0.01), hair[1] * side.to_f64() / std.f64.max((bx * bx + by * by).sqrt(), 0.01)]
         c.form_body(mut d, res, f, plain_state(outer, to, geo.IRect { x0: 1, y0: 1, x1: s + 1, y1: s + 1 }), depth)
+        c.hair = hair
         let sc = c.seal_kiln(move saved)
         c.blended = blended
         c.grain = grain

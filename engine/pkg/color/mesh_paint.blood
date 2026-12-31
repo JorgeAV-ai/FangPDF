@@ -58,6 +58,24 @@ priv fn place_vertices(m: Mesh, k: geo.Mat, from: u64, to: u64) -> Vec<i32> {
     }
     out
 }
+/// Are the colors between the corners far from those of a mix in sRGB? Then they are mixed as they are, and turned at the end.
+priv fn mixes_as_is(s: Space) -> bool { s is .Lab { .. } }
+/// Turns the pixels painted with colors of `space`.
+priv fn turn_painted(space: Space, mut out: [f32]) {
+    let n = out.len() / 4
+    let from: u64 = 0
+    let xs: Vec<f32> = []
+    let rgb: Vec<f32> = []
+    while from < n {
+        let to = std.num.min(n, from + 1024)
+        let k = to - from
+        xs.clear()
+        for h in 0..3u64 { for i in from..to { xs.push(out[4 * i + h]) } }
+        space.rgb_many(xs, k, mut rgb)
+        for i in 0..k { if out[4 * (from + i) + 3] != 0.0 { for h in 0..3u64 { out[4 * (from + i) + h] = rgb[h * k + i] } } }
+        from = to
+    }
+}
 /// Colors (or parameters) of vertices from..to.
 priv fn vertex_colors(m: Mesh, space: Space, func: Func, from: u64, to: u64) -> Vec<f32> {
     let n = to - from
@@ -76,6 +94,11 @@ priv fn vertex_colors(m: Mesh, space: Space, func: Func, from: u64, to: u64) -> 
     if !(func is .Identity) {
         planar.truncate(n)
         return planar
+    }
+    if mixes_as_is(space) {
+        let own = Vec.with_capacity<f32>(3 * n)
+        for i in 0..n { for k in 0..3u64 { own.push(planar[k * n + i]) } }
+        return own
     }
     let rgb: Vec<f32> = []
     space.rgb_many(planar, n, mut rgb)
@@ -322,7 +345,7 @@ priv fn paint_mesh(m: Mesh, b: Binned, func: Func, space: Space, ramp: Option<Ra
         }
     }
     // Until here they had the value of the parameter.
-    if ramp is .Some(t) { t.color_all(func, space, mut out) }
+    if ramp is .Some(t) { t.color_all(func, space, mut out) } else if func is .Identity && m.comps == 3 && mixes_as_is(space) { turn_painted(space, mut out) }
 }
 const NO_VERTEX: u64 = 0xffff_ffff_ffff_ffff
 

@@ -14,7 +14,7 @@ const MAX_DRAW_NS: u64 = 35_000_000_000
 fn time_for(content: u64) -> u64 { MAX_NS + std.num.min(MAX_NS, content * 50) }
 
 @derive(Copy, Eq)
-struct Ink { space: u32 = 0, rgb: [f32; 3] = [0.0, 0.0, 0.0], pattern: cos.Obj = .Null, none: bool = false }
+struct Ink { space: u32 = 0, rgb: [f32; 3] = [0.0, 0.0, 0.0], pattern: cos.Obj = .Null, none: bool = false, place: u32 = 0 }
 
 /// Graphics state. Plain bits, so that `q` costs nothing: the dash array lives in `Ctx.dashes`.
 @derive(Copy, Eq)
@@ -42,6 +42,8 @@ struct State {
     leading: f64 = 0.0,
     rise: f64 = 0.0,
     mode: i64 = 0,
+    /// Letters of one text object mix with one another: /TK false.
+    apart: bool = false,
 }
 
 /// Everything that lives as long as the page.
@@ -106,6 +108,8 @@ pub struct Ctx {
     solid: bool = false,
     /// Page pixels to a pixel of the surface being drawn: less than one inside textures.
     grain: f64 = 1.0,
+    /// Pixels of what is being drawn, across and down, that one of the page takes: the thinnest line there is.
+    hair: [f64; 2] = [1.0, 1.0],
     /// Decoded images: (image, reduction, stencil color) to a texture source.
     rasters: Map<(u64, u64, u64), u32>,
     /// Images that were drawn without their exact picture.
@@ -163,6 +167,8 @@ pub struct Ctx {
     tiles: Map<(u64, u64, u32), u32>,
     /// Matrix patterns are relative to: the one of the page, form or cell being run.
     base: geo.Mat,
+    /// Those that the patterns chosen so far had.
+    places: Vec<geo.Mat>,
     blended: bool = false,
     /// Patterns whose cells are being drawn in place, one inside another, with their seams apart.
     sewing: u32 = 0,
@@ -197,7 +203,7 @@ pub struct Ctx {
 fn Ctx.new() -> Ctx {
     Ctx {
         book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), font_twins: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), parted: Set.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), once: Set.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
-        faint: Map.new(), inlines: Map.new(), shades: Map.new(), keep: Keep.new(), base: geo.Mat.identity(), deadline: color.Due.after(std.perf.now_ns(), MAX_NS),
+        faint: Map.new(), inlines: Map.new(), shades: Map.new(), keep: Keep.new(), base: geo.Mat.identity(), places: [], deadline: color.Due.after(std.perf.now_ns(), MAX_NS),
     }
 }
 
@@ -400,7 +406,7 @@ const NOTHING: f64 = 0.0003
 fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Item, ink: Ink, alpha: f32, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     if depth > MAX_DEPTH || c.late() { return }
     let p = ink.pattern
-    let m = matrix_of(mut d, p, "Matrix").then(c.base)
+    let m = matrix_of(mut d, p, "Matrix").then(c.places[ink.place.to_u64()])
     if int_of(mut d, p, "PatternType", 0) == 2 {
         // Text fills each letter with it: the same shading in the same place is worked out once.
         let key = (if ref_key(p) == 0 { 0u64 } else { ref_key(p) ^ (ref_key(res) << 20) ^ (ref_key(res) >> 44) }, stir([m.a, m.b, m.c, m.d, m.e, m.f]))
@@ -616,6 +622,7 @@ fn Ctx.set_state(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, mut s: St
                 else { c.set_dash(mut s, d.nums(a), phase); c.dash_from = a; c.dash_to = s.dash }
             },
             "ca" => s.fill_alpha = std.f64.clamp(n ?? 1.0, 0.0, 1.0).to_f32(),
+            "TK" => s.apart = if v is .Bool(b) { !b } else { false },
             "CA" => s.line_alpha = std.f64.clamp(n ?? 1.0, 0.0, 1.0).to_f32(),
             "BM" => {
                 if v is .Arr(_) { for k in 0..d.arr_len(v) { let e = d.at(v, k); if blend_of(d.name(e)) is .Some(b) { s.blend = b; break } } }
@@ -670,7 +677,7 @@ fn Looks.keep(mut k: Looks, mut d: cos.Doc, res: cos.Obj, name: [u8], o: cos.Obj
             "CA" => says |= 32,
             "BM" => { if v is .Arr(_) { return }; says |= 64 },
             "SMask" => { if is_dict(v) { return }; says |= 128 },
-            "D" | "Font" => return,
+            "D" | "Font" | "TK" => return,
             _ => {},
         }
     }
@@ -749,6 +756,8 @@ fn Ctx.load_smask(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, s: State
     let size = c.size
     if step > 1 { c.size = [size[0] / step.to_u32() + 2, size[1] / step.to_u32() + 2] }
     c.grain *= step.to_f64()
+    let hair = c.hair
+    c.hair = [hair[0] / step.to_f64(), hair[1] / step.to_f64()]
     c.form(mut d, res, g, q, depth + STEEP, true)
     c.hidden = hidden
     c.knock = knock
@@ -757,6 +766,7 @@ fn Ctx.load_smask(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, s: State
     let sc = c.seal_soon(move saved, 0)
     c.size = size
     c.grain /= step.to_f64()
+    c.hair = hair
     c.blended = blended
     c.book.smasks.push(SoftMask { scene: sc, luminosity: lumi, backdrop: back, transfer: move table, box: box, step: step })
     (c.book.smasks.len() - 1).to_u32()
@@ -780,7 +790,7 @@ fn inherited(s: State, c: Ctx) -> u64 {
         s.fill.rgb[0].to_f64(), s.fill.rgb[1].to_f64(), s.fill.rgb[2].to_f64(), s.line.rgb[0].to_f64(), s.line.rgb[1].to_f64(), s.line.rgb[2].to_f64(),
         s.fill.space.to_f64(), s.line.space.to_f64(), s.width, s.miter, s.phase, s.dash.to_f64(), s.font.to_f64(), s.size, s.char_space, s.word_space,
         s.scale, s.leading, s.rise, s.mode.to_f64(), if s.cap is .Butt { 0.0 } else if s.cap is .Round { 1.0 } else { 2.0 },
-        if s.join is .Miter { 0.0 } else if s.join is .Round { 1.0 } else { 2.0 }, if c.locked { 1.0 } else { 0.0 },
+        if s.join is .Miter { 0.0 } else if s.join is .Round { 1.0 } else { 2.0 }, if c.locked { 1.0 } else { 0.0 }, if s.apart { 1.0 } else { 0.0 },
     ])
 }
 @overflow(wrap)
@@ -831,7 +841,10 @@ fn Ctx.tile(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
         q.smask = NONE
         let deep = c.deep
         c.deep = 0
+        let hair = c.hair
+        c.hair = [hair[0] * kw / std.f64.max(w, 0.01), hair[1] * kh / std.f64.max(h, 0.01)]
         c.form_body(mut d, res, f, q, depth)
+        c.hair = hair
         if c.items.is_empty() && !c.stopped {
             c.items = move saved
             c.blended = blended
@@ -1199,7 +1212,10 @@ fn Ctx.font_of(mut c: Ctx, mut d: cos.Doc, raw: cos.Obj) -> u32 needs { std.task
 /// Coordinates one text clip may have: twelve million edges.
 const MOST_CLIP: u64 = 50_000_000
 
-struct TextState { tm: geo.Mat, lm: geo.Mat, clip: Vec<f32>, clip_box: geo.IRect, clipping: bool }
+struct TextState { tm: geo.Mat, lm: geo.Mat, clip: Vec<f32>, clip_box: geo.IRect, clipping: bool
+    /// The items there were when the text object began, and after its last letters; `mixed` when others came in between.
+    from: u64 = 0, last: u64 = 0, mixed: bool = true
+}
 
 fn Ctx.show(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut s: State, mut t: TextState, str_: [u8], depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     if s.font == NONE { return }
@@ -1207,6 +1223,8 @@ fn Ctx.show(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut s: State, mut t: TextS
     let at: u64 = 0
     let composite = c.fonts[fi].composite
     let vertical = c.fonts[fi].vertical
+    if c.items.len() != t.last || s.apart { t.mixed = true }
+    defer { t.last = c.items.len() }
     while at < str_.len() {
         if c.stopped { return }
         let code: u32 = str_[at].to_u32()
@@ -1278,6 +1296,59 @@ fn Ctx.show(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut s: State, mut t: TextS
     }
 }
 
+/// The letters of a text object do not mix with one another (ISO 32000-1, 9.3.8): each is painted on what was there before the
+/// text. It only shows where a translucent one falls on another, and just then they are put in a knockout group.
+fn Ctx.text_knock(mut c: Ctx, mut t: TextState) {
+    let from = t.from
+    let n = c.items.len()
+    let alone = !t.mixed && t.last == n
+    t.mixed = true
+    if !alone || n < from + 2 || c.knock || c.under || c.solid || c.hidden > 0 || n + 2 >= MAX_ITEMS { return }
+    let clear = false
+    let blends = false
+    for it in c.items.view_of()[from..n] {
+        if !(it.op is .Fill | .Text) || it.source != NONE || it.smask != NONE { return }
+        if !(it.blend is .Normal) { blends = true }
+        if it.alpha < 1.0 || !(it.blend is .Normal) { clear = true }
+    }
+    if !clear || !c.letters_meet(from) { return }
+    let box = c.painted(from)
+    let own = c.items.view_of()[from..n].to_vec()
+    c.items.truncate(from)
+    c.items.push(Item { op: .Push, isolated: !blends, knockout: true, box: box, smooth: true, mate: n.to_u32() + 1 })
+    for it in own { c.items.push(it) }
+    c.items.push(Item { op: .Pop, mate: from.to_u32(), box: box })
+    c.letter.shape = NONE
+}
+/// Whether a translucent item from `from` on falls on another by more than the border that neighbours share.
+fn Ctx.letters_meet(c: Ctx, from: u64) -> bool {
+    let all = c.items.view_of()[from..c.items.len()]
+    let order: Vec<(i32, u32)> = [(all[i].box.x0, i.to_u32()) for i in 0..all.len()]
+    order.sort()
+    // Those that are still open at this column. None of them meet, so they are few.
+    let open: Vec<u32> = []
+    for (x, i) in order {
+        let a = all[i.to_u64()]
+        let k: u64 = 0
+        while k < open.len() {
+            let b = all[open[k].to_u64()]
+            if b.box.x1 <= x { open[k] = open[open.len() - 1]; open.truncate(open.len() - 1); continue }
+            k += 1
+            let m = a.box.meet(b.box)
+            if m.is_empty() { continue }
+            let last = if i > open[k - 1] { a } else { b }
+            if last.alpha >= 1.0 && (last.blend is .Normal) { continue }
+            let least = std.num.min(a.box.w() * a.box.h(), b.box.w() * b.box.h())
+            if (m.w() > 2 && m.h() > 2) || m.w() * m.h() * 2 > least { return true }
+        }
+        open.push(i)
+        if open.len() > OPEN_MOST { return true }
+    }
+    false
+}
+/// Letters one over another in a column that are compared; with more they are taken to meet.
+const OPEN_MOST: u64 = 512
+
 fn Ctx.draw_glyph(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, mut t: TextState, fi: u64, gid: u32, m: geo.Mat, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let k = c.fonts[fi].glyph(gid).to_u64()
     if c.fonts[fi].paths[k].is_empty() { return }
@@ -1317,7 +1388,7 @@ fn Ctx.draw_glyph(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, mut t: Tex
 }
 
 fn Ctx.stroke_path(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move p: geo.Path, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
-    let pen: Option<rast.Stroke> = .Some(rast.Stroke { width: s.width, cap: s.cap, join: s.join, miter: s.miter, dash: c.dash_of(s), phase: s.phase })
+    let pen: Option<rast.Stroke> = .Some(rast.Stroke { width: s.width, cap: s.cap, join: s.join, miter: s.miter, dash: c.dash_of(s), phase: s.phase, hair: c.hair })
     if s.cap is .Square { p = drop_points(move p); if p.is_empty() { return } }
     let b = reach(p, s.ctm, pen)
     c.paint_shape(mut d, res, s, Pending { at: 0, path: .Some(Box.new(move p)), m: s.ctm, view: roomy(s.clip_box), pen: pen_of(move pen) }, b, false, s.line, s.line_alpha, depth)
@@ -1385,7 +1456,9 @@ fn Ctx.set_color(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, old: Ink, n: [f64], n
         if !is_dict(o) { return Ink { space: old.space, none: true } }
         let rgb: [f32; 3] = [0.0, 0.0, 0.0]
         if b is .Some(x) { if n.len() >= x.view().comps().to_u64() { rgb = x.view().rgb(n) } }
-        return Ink { space: old.space, rgb: rgb, pattern: o }
+        // A form that goes on with it has a matrix of its own, but the pattern stays where it was.
+        if c.places.is_empty() || c.places[c.places.len() - 1] != c.base { c.places.push(c.base) }
+        return Ink { space: old.space, rgb: rgb, pattern: o, place: (c.places.len() - 1).to_u32() }
     }
     let want = c.spaces[k].comps().to_u64()
     if n.len() < want { return old }
@@ -1725,7 +1798,7 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
                     let g = MISSING
                     if both {
                         // No bigger than the object: a page may have thousands of them.
-                        let pen: Option<rast.Stroke> = .Some(rast.Stroke { width: q.width, cap: q.cap, join: q.join, miter: q.miter })
+                        let pen: Option<rast.Stroke> = .Some(rast.Stroke { width: q.width, cap: q.cap, join: q.join, miter: q.miter, hair: c.hair })
                         g = c.open_group(q, true, true, 1.0, join_box(reach(f.path, q.ctm, .None), reach(f.path, q.ctm, pen)).meet(q.clip_box))
                         q.blend = .Normal
                         q.smask = NONE
@@ -1783,14 +1856,14 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
         .StrokeColor => if !c.locked { f.s.line = c.set_color(mut d, res, f.s.line, f.num, cos.name_text(src[f.name.0..f.name.1])) },
         .Do => c.xobject(mut d, res, cos.name_text(src[f.name.0..f.name.1]), f.s, depth),
         .Inline => {},
-        .BeginText => { f.t.tm = geo.Mat.identity(); f.t.lm = geo.Mat.identity(); f.t.clip.clear(); f.t.clipping = false },
-        .EndText => if f.t.clipping {
+        .BeginText => { f.t.tm = geo.Mat.identity(); f.t.lm = geo.Mat.identity(); f.t.clip.clear(); f.t.clipping = false; f.t.from = c.items.len(); f.t.last = f.t.from; f.t.mixed = false },
+        .EndText => { c.text_knock(mut f.t); if f.t.clipping {
             f.t.clipping = false
             if f.t.clip.is_empty() { f.s.clip_box = geo.IRect {} } else {
                 let e = rast.Edges { lines: std.mem.take(mut f.t.clip), box: f.t.clip_box }
                 c.add_clip(mut f.s, move e, false)
             }
-        },
+        } },
         .CharSpace => if n >= 1 { f.s.char_space = f.num[n - 1] },
         .WordSpace => if n >= 1 { f.s.word_space = f.num[n - 1] },
         .Scale => if n >= 1 { f.s.scale = f.num[n - 1] / 100.0 },
@@ -1928,7 +2001,8 @@ fn inline_rest(mut d: cos.Doc, o: cos.Obj, src: [u8], begin: u64, end: u64) -> O
     let (e, after) = next_ei(src, begin + n, false)
     .Some((e, after))
 }
-/// The first EI from `i` on that stands alone, and the place after it. Some writers put it right after the last byte.
+/// The first EI from `i` on that stands alone, and the place after it. Some writers put it right after the last byte. What
+/// follows has to read as content, up to a comment or a string: those may have any byte in them.
 fn next_ei(src: [u8], from: u64, bare: bool) -> (u64, u64) {
     let i = from
     let due = i
@@ -1937,7 +2011,7 @@ fn next_ei(src: [u8], from: u64, bare: bool) -> (u64, u64) {
     while i + 1 < src.len() {
         if src[i] == 'E' && src[i + 1] == 'I' && (i == due || CLASS[src[i - 1].to_u64()] == 1 || !bare) && (i + 2 >= src.len() || CLASS[src[i + 2].to_u64()] == 1) {
             let ok = true
-            for k in i + 2..std.num.min(src.len(), i + 12) { let b = src[k]; if b > 126 || (b < 32 && CLASS[b.to_u64()] != 1) { ok = false } }
+            for k in i + 2..std.num.min(src.len(), i + 12) { let b = src[k]; if b == '%' || b == '(' { break }; if b > 126 || (b < 32 && CLASS[b.to_u64()] != 1) { ok = false } }
             if ok { end = i; after = i + 2; break }
         }
         i += 1
