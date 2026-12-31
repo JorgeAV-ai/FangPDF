@@ -222,10 +222,10 @@ fn plain_band(book: Book, scene: u32, order: [u32], some: bool, w: u32, box: geo
         limit(book, it, stack, box, mut m, mut wk)
         b = m.box
         let wide = b.w().to_u64()
-        if b.is_empty() {} else if it.source != NONE { photo_bytes(book, it, m, w, mut rows, mut wk) } else { for y in b.y0..b.y1 {
+        if b.is_empty() {} else if it.source != NONE { photo_bytes(book, it, m, w, mut rows, mut wk) } else { let ink = Paint.of(it.rgb, it.alpha); for y in b.y0..b.y1 {
             let r = (y - b.y0).to_u64() * wide
             let to = ((y.to_u64() % BAND) * w.to_u64() + b.x0.to_u64()) * 3
-            solid_bytes(mut rows[to..to + wide * 3], m.data.view_of()[r..r + wide], it.rgb, it.alpha)
+            ink.row(mut rows[to..to + wide * 3], m.data.view_of()[r..r + wide])
         } }
         wk.mask = move m
     }
@@ -234,17 +234,25 @@ fn plain_band(book: Book, scene: u32, order: [u32], some: bool, w: u32, box: geo
 
 /// [[row_solid]] on bytes.
 @overflow(wrap)
-fn solid_bytes(mut dst: [u8], cov: [u8], rgb: [f32; 3], alpha: f32) {
-    let n = cov.len()
-    if dst.len() < n * 3 { return }
+fn solid_bytes(mut dst: [u8], cov: [u8], rgb: [f32; 3], alpha: f32) { Paint.of(rgb, alpha).row(mut dst, cov) }
+
+/// A color ready to be laid on bytes: 16 pixels of it, the three bytes in a word and what a step of coverage is worth.
+struct Paint { pat: [u8; 48], word: u64, k: u64, opaque: bool }
+@overflow(wrap)
+fn Paint.of(rgb: [f32; 3], alpha: f32) -> Paint {
     let ink = [0u32; 3]
     for c in 0..3u64 { ink[c] = (std.f32.clamp(rgb[c], 0.0, 1.0) * 255.0f32 + 0.5f32).to_u32() }
     let pat = [0u8; 48]
     for i in 0..48u64 { pat[i] = ink[i % 3].to_u8() }
+    Paint { pat: pat, word: ink[0].to_u64() | ink[1].to_u64() << 21 | ink[2].to_u64() << 42, k: share_of(alpha), opaque: alpha >= 1.0 }
+}
+@overflow(wrap)
+fn Paint.row(ink: Paint, mut dst: [u8], cov: [u8]) {
+    let n = cov.len()
+    if dst.len() < n * 3 { return }
+    let pat = ink.pat
     let (p, q, r) = (std.simd.u8x16.load(pat, 0), std.simd.u8x16.load(pat, 16), std.simd.u8x16.load(pat, 32))
-    let word = ink[0].to_u64() | ink[1].to_u64() << 21 | ink[2].to_u64() << 42
-    let k = share_of(alpha)
-    let opaque = alpha >= 1.0
+    let (word, k, opaque) = (ink.word, ink.k, ink.opaque)
     let i: u64 = 0
     while i < n {
         if i + 16 <= n {
@@ -261,7 +269,8 @@ fn solid_bytes(mut dst: [u8], cov: [u8], rgb: [f32; 3], alpha: f32) {
         let e = std.num.min(n, i + 16)
         while i < e {
             let c = cov[i].to_u64()
-            if c != 0 { lay_word(mut dst, i * 3, word, (c * k + 32768) >> 16) }
+            if c == 255 && opaque { dst[i * 3] = pat[0]; dst[i * 3 + 1] = pat[1]; dst[i * 3 + 2] = pat[2] }
+            else if c != 0 { lay_word(mut dst, i * 3, word, (c * k + 32768) >> 16) }
             i += 1
         }
     }
