@@ -61,12 +61,25 @@ De dónde salen los PDF, cómo se prueba y qué páginas salen distintas: [tests
 
 ## Instalación
 
-Requiere Python 3.10 o posterior, Clang 16 o posterior y uno de estos sistemas:
+Requiere Python 3.10 o posterior. Los paquetes de la [última versión](https://github.com/JorgeAV-ai/FangPDF/releases/latest) llevan
+el motor ya compilado; instala en tu entorno el de tu sistema:
 
-- macOS 15 o posterior con Apple Silicon, donde está más optimizado.
-- Linux x86_64 o ARM64.
+```bash
+# macOS 15 o posterior con Apple Silicon, donde está más optimizado
+uv pip install https://github.com/JorgeAV-ai/FangPDF/releases/download/v0.1.1/fangpdf-0.1.1-py3-none-macosx_15_0_arm64.whl
+
+# Linux x86_64 con glibc 2.28 o posterior
+uv pip install https://github.com/JorgeAV-ai/FangPDF/releases/download/v0.1.1/fangpdf-0.1.1-py3-none-manylinux_2_28_x86_64.whl
+
+# Linux ARM64 con glibc 2.28 o posterior
+uv pip install https://github.com/JorgeAV-ai/FangPDF/releases/download/v0.1.1/fangpdf-0.1.1-py3-none-manylinux_2_28_aarch64.whl
+```
 
 No funciona en Windows ni en Mac con Intel.
+
+### Desde el código
+
+Requiere además Clang 16 o posterior:
 
 ```bash
 git clone https://github.com/JorgeAV-ai/FangPDF.git
@@ -77,23 +90,10 @@ uv pip install -e . --group dev
 ```
 
 La instalación compila el motor con `tools/build_engine.sh`, que la primera vez descarga Blood 0.0.21
-en `engine/.toolchain`. Tras cambiar el motor, vuelve a ejecutar ese script.
+en `engine/.toolchain`. Tras cambiar el motor, vuelve a ejecutar ese script. Sus tests se pasan con `tools/test_engine.sh`.
 
-Para usarlo en otro proyecto, instálalo en su entorno con `uv pip install RUTA_DE_FANGPDF`; también compila el motor.
-
-Los tests del motor se pasan con `tools/test_engine.sh`.
-
-### Sin compilar
-
-El flujo [wheels](.github/workflows/wheels.yml) de GitHub Actions compila paquetes con el motor dentro, que se instalan sin Clang
-ni Blood. Se lanza a mano o al subir una etiqueta `v*`, y deja uno por sistema en los resultados de la ejecución; no publica nada.
-Descárgalo, descomprímelo y elige el tuyo:
-
-```bash
-uv pip install fangpdf-0.1.1-py3-none-macosx_15_0_arm64.whl
-```
-
-Los de Linux necesitan glibc 2.28 o posterior.
+El flujo [wheels](.github/workflows/wheels.yml) de GitHub Actions compila y prueba los paquetes. Se lanza a mano o al subir una
+etiqueta `v*`, y los deja en los resultados de la ejecución; a la release se suben aparte.
 
 ## Carpetas
 
