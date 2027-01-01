@@ -1571,3 +1571,69 @@ test "a long content unpacked as it is read draws what it draws when it is there
         assert shots[0] == shots[1]
     }
 }
+
+test "a soft mask of a single figure says what it would with another one beside it" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // The other is far below the page's middle, where nobody looks.
+        let figures = ["1 0.4 0.2 rg 0 0 100 100 re f", ".7 g 10 20 m 90 30 l 50 95 l f", "/H gs .9 g 10 20 m 90 30 l 50 95 l f", "/U gs .9 .2 .4 rg 10.3 20.6 70 70 re f", "0 0 0 rg 30 30 40 50 re 20 40 60 20 re f*"]
+        let kinds = ["/S/Luminosity", "/S/Luminosity/BC[.3 .6 .9]", "/S/Alpha", "/S/Luminosity/TR<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 2>>"]
+        for f in figures { for k in kinds {
+            let seen: Vec<Vec<u8>> = []
+            for more in ["", " 1 g 0 0 1 1 re f"] {
+                let mask = form(11, "/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</ExtGState<</H<</ca .37>>/U<</BM/Multiply/ca .8>>>>>>", "$f$more")
+                seen.push(shot("", "/ExtGState<</M<</SMask<<$k/G 11 0 R>>>>>>", "/M gs 0 0 1 rg 0 0 100 100 re f", mask))
+            }
+            assert seen[0].len() == 30000 && seen[1].len() == 30000
+            for i in 0..29_000u64 { assert seen[0][i] == seen[1][i] }
+        } }
+    }
+}
+
+test "the quick ways of a knockout group paint what the slow one does" {
+    let form: Vec<u8> = []
+    let cov: Vec<u8> = []
+    for i in 0..300u64 { let f = [0u64, 255, 90, 255, 0, 7][(i / 21) % 6]; form.push(f.to_u8()); cov.push((f * (i % 5) / 4).to_u8()) }
+    let src: Vec<f32> = []
+    for _ in 0..300 { src.push(0.2); src.push(0.9); src.push(0.5); src.push(1.0) }
+    for based in [false, true] {
+        let first: Vec<f32> = [if based { (i * 7 % 11).to_f32() / 20.0f32 } else { 0.0f32 } for i in 0..1200u64]
+        let all: Vec<Layer> = []
+        for _ in 0..3 {
+            let l = Layer.clear(geo.IRect { x1: 300, y1: 1 })
+            l.knockout = true
+            l.px = first.clone()
+            if based { l.base = first.clone(); l.alone = Vec.filled(1200, 0.0f32) }
+            all.push(l)
+        }
+        let (fs, op): (Vec<f32>, Vec<f32>) = ([], [])
+        shape_rows(src, form, cov, 0.6, [], mut fs, mut op)
+        knock_solid(mut all[0], 0, [0.2, 0.9, 0.5], form, cov, 0.6)
+        knock_plain(mut all[1], 0, src, fs, op)
+        // The same sums, one channel after another.
+        for i in 0..300u64 {
+            let (f, s) = (fs[i], op[i])
+            if f <= 0.0 { continue }
+            for j in 0..4u64 { all[2].px[i * 4 + j] = all[2].px[i * 4 + j] * (1.0f32 - f) + first[i * 4 + j] * (f - s) + src[i * 4 + j] * s }
+            if based { all[2].alone[i * 4 + 3] = s }
+        }
+        for k in 0..2u64 {
+            for i in 0..1200u64 { assert std.f32.abs(all[k].px[i] - all[2].px[i]) < 1.0e-5 }
+            if based { for i in 0..1200u64 { assert std.f32.abs(all[k].alone[i] - all[2].alone[i]) < 1.0e-5 } }
+        }
+    }
+}
+
+test "a color over equal pixels gives each what it would get on its own" {
+    let cov: Vec<u8> = [[255u8, 255, 255, 40, 40, 0, 200][(i / 9) % 7] for i in 0..400u64]
+    let under: Vec<f32> = []
+    for i in 0..400u64 { let k = (i / 13 % 4).to_f32(); under.push(0.2f32 * k); under.push(0.1f32); under.push(0.15f32 * k); under.push(0.25f32 + 0.25f32 * k) }
+    for m in [Blend.Hue, .Saturation, .Soft, .Dodge, .Burn, .Hard, .Overlay] {
+        let all = under.clone()
+        row_solid(mut all, cov, [0.9, 0.3, 0.1], 0.7, m)
+        for i in 0..400u64 {
+            let one: Vec<f32> = under.slice(i * 4, i * 4 + 4)
+            if cov[i] != 0 { put(mut one, 0, m, [0.9, 0.3, 0.1], 0.7f32 * cov[i].to_f32() / 255.0f32) }
+            assert one.view_of() == all.view_of()[i * 4..i * 4 + 4]
+        }
+    }
+}

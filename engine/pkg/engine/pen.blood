@@ -79,8 +79,8 @@ fn dash_count(p: geo.Path, q: Pending, k: rast.Stroke) -> f64 {
         ay = y
         i += 2
     }
-    // The shortest a user space unit can be on the page; dashes are never finer than 1/128 of a pixel.
-    let thin = std.f64.max(std.f64.abs(m.det()) / std.f64.max(norm, 1.0e-300) * period, 1.0 / 128.0)
+    // The shortest a user space unit can be on the page; dashes are never finer than 1/64 of a pixel.
+    let thin = std.f64.max(std.f64.abs(m.det()) / std.f64.max(norm, 1.0e-300) * period, 1.0 / 64.0)
     let n = sum / thin * (k.dash.len() / 2 + 1).to_f64()
     if norm * period <= k.fine { return 0.0 }
     // The rasterizer blurs fine patterns by itself rather than cut more than a million.
@@ -89,14 +89,14 @@ fn dash_count(p: geo.Path, q: Pending, k: rast.Stroke) -> f64 {
 }
 /// Dashes cut for all the shapes of a page together, before finer patterns than usual are blurred.
 const ENOUGH_DASHES: f64 = 2.0e6
-/// Says from which period on, in pixels of the surface, patterns are blurred: a 128th of a page pixel, `zoom` of the surface's,
-/// or up to sixteen times that when there are too many dashes in all. A blurred pixel is off by half a period at most.
+/// Says from which period on, in pixels of the surface, patterns are blurred: a 64th of a page pixel, `zoom` of the surface's,
+/// or up to eight times that when there are too many dashes in all. A blurred pixel is off by half a period at most.
 fn tame_dashes(mut todo: Vec<Pending>, zoom: f64) {
     let any = false
     for q in todo { if q.pen is .Some(k) { if !k.view().dash.is_empty() { any = true } } }
     if !any { return }
-    let fine = 0.0078125 * zoom
-    for _ in 0..5u64 {
+    let fine = 0.015625 * zoom
+    for _ in 0..4u64 {
         let sum = 0.0
         for i in 0..todo.len() {
             if todo[i].pen is .Some(kb) {

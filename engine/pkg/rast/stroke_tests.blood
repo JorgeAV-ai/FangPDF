@@ -413,3 +413,51 @@ test "lines that only cross or are apart stay as they are" {
     assert got.lines.len() > 5 * 2 * 4
     compare(got, pile.lines, 5.0, 0.12, "apart")
 }
+
+test "a line or a curve that goes there and back many times is as round and as square as its pen says" (seed: u64) {
+    let s = seed * 457 + 11
+    for round in 0..40u64 {
+        let st = style(mut s)
+        let m = matrix(mut s)
+        let (ax, ay, bx, by) = (12.0 + rnd(mut s) * 10.0, 12.0 + rnd(mut s) * 24.0, 30.0 + rnd(mut s) * 10.0, 12.0 + rnd(mut s) * 24.0)
+        let bent = round % 2 == 1
+        let p = geo.Path.new()
+        let v: Vec<f64> = []
+        // Sometimes it comes from elsewhere, and sometimes it goes on.
+        if rnd(mut s) < 0.3 { v.push(20.0); v.push(44.0); p.move_to(20.0, 44.0); p.line_to(ax, ay) } else { p.move_to(ax, ay) }
+        v.push(ax); v.push(ay)
+        for i in 0..1 + (rnd(mut s) * 9.0).to_u64() {
+            let (fx, fy, tx, ty) = if i % 2 == 0 { (ax, ay, bx, by) } else { (bx, by, ax, ay) }
+            // Straight all the same.
+            if bent { p.cubic_to(fx + (tx - fx) * 0.3, fy + (ty - fy) * 0.3, fx + (tx - fx) * 0.7, fy + (ty - fy) * 0.7, tx, ty) } else { p.line_to(tx, ty) }
+            v.push(tx); v.push(ty)
+        }
+        if rnd(mut s) < 0.3 { v.push(40.0); v.push(44.0); p.line_to(40.0, 44.0) }
+        let pile = Pile { lines: [], m }
+        // A turn all the way back has two halves of a disc to choose from: the whole of it is the same there.
+        let plain = Stroke { width: st.width, cap: st.cap, join: if st.join is .Round { .Bevel } else { st.join }, miter: st.miter }
+        pile.line(v, plain, false)
+        if st.join is .Round { for i in 1..v.len() / 2 - 1 { pile.disc(v[i * 2], v[i * 2 + 1], st.width * 0.5) } }
+        compare(stroke(p, st, m, 0.01, 0.0), pile.lines, 5.0, 0.2, "round $round w ${st.width} legs ${v.len() / 2 - 1}")
+    }
+}
+
+test "the same lines over and over take the edges of one" {
+    let st = Stroke { width: 1.3, join: .Round, cap: .Round }
+    let one = geo.Path.new()
+    one.move_to(5.0, 6.0); one.cubic_to(20.0, 50.0, 30.0, -10.0, 45.0, 40.0)
+    let many = geo.Path.new()
+    for _ in 0..500 { many.move_to(5.0, 6.0); many.cubic_to(20.0, 50.0, 30.0, -10.0, 45.0, 40.0) }
+    let back = geo.Path.new()
+    back.move_to(5.0, 6.0)
+    for _ in 0..500 { back.cubic_to(20.0, 50.0, 30.0, -10.0, 45.0, 40.0); back.cubic_to(30.0, -10.0, 20.0, 50.0, 5.0, 6.0) }
+    let m = geo.Mat.identity()
+    let a = stroke(one, st, m, 0.01, 0.0)
+    assert stroke(many, st, m, 0.01, 0.0).lines == a.lines
+    let b = stroke(back, st, m, 0.01, 0.0)
+    assert b.lines.len() < a.lines.len() * 6
+    compare(b, a.lines, 5.0, 0.12, "back")
+    // One that differs in the end stays.
+    many.move_to(5.0, 6.0); many.cubic_to(20.0, 50.0, 30.0, -10.0, 45.0, 41.0)
+    assert stroke(many, st, m, 0.01, 0.0).lines.len() > a.lines.len()
+}

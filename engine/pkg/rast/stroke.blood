@@ -26,7 +26,7 @@ pub fn stroke(p: geo.Path, s: Stroke, m: geo.Mat, tol: f64, min_px: f64) -> Edge
 }
 
 /// `stroke` for the pixels of `view` only. When the dash pattern is far smaller than a pixel (a period under
-/// 1/128 of one, or under 1/8 if there are more than a million dashes in view) the result is the solid
+/// 1/64 of one, or under 1/8 if there are more than a million dashes in view) the result is the solid
 /// stroke and the share of it that the dashes cover, caps included; no pixel is off by more than `error`,
 /// half a period.
 pub fn stroke_ink(p: geo.Path, s: Stroke, m: geo.Mat, tol: f64, min_px: f64, view: geo.IRect) -> Ink {
@@ -196,7 +196,27 @@ fn Stroker.path(mut t: Stroker, p: geo.Path, m: geo.Mat, dash: Dash) {
     let nib = Nib { on: !dash.on, far: t.pen.reach * 1.01 + 2.0, near: t.pen.thin * 0.99 - 2.0, view: [t.sink.x0, t.sink.y0, t.sink.x1, t.sink.y1] }
     if nib.near < 0.0 { nib.near = 0.0 }
     let stack = std.mem.take(mut t.stack)
-    for op in p.ops {
+    let ops: [u8] = p.ops
+    let k: u64 = 0
+    // Where the last subpath that is not a copy of the one before begins.
+    let (k0, i0): (u64, u64) = (0, 0)
+    while k < ops.len {
+        let op = ops[k]
+        k += 1
+        if op == geo.MOVE && k > 1 {
+            // The same line again paints nothing new.
+            let (nk, ni) = (k - 1 - k0, i - i0)
+            if nk > 1 && ni >= 4 && i + ni <= np && pts[i] == pts[i0] && pts[i + 1] == pts[i0 + 1] && ops[k0] == geo.MOVE && k - 1 + nk <= ops.len
+                && (k - 1 + nk == ops.len || ops[k - 1 + nk] == geo.MOVE) && std.slice.eq(ops[k0..k0 + nk], ops[k - 1..k - 1 + nk]) && std.slice.eq(pts[i0..i0 + ni], pts[i..i + ni]) {
+                k0 = k - 1
+                i0 = i
+                k += nk - 1
+                i += ni
+                continue
+            }
+            k0 = k - 1
+            i0 = i
+        }
         if op == geo.MOVE || (op == geo.LINE && !open) {
             if i + 2 > np { break }
             t.subpath(false, m, dash)
@@ -214,9 +234,16 @@ fn Stroker.path(mut t: Stroker, p: geo.Path, m: geo.Mat, dash: Dash) {
             i += 2
             cx = tame(x, cx)
             cy = tame(y, cy)
-            t.add(cx, cy, false)
+            if dash.on || !t.retrace(cx, cy) { t.add(cx, cy, false) }
         } else if op == geo.CUBIC {
             if i + 6 > np { break }
+            // Two curves that repeat the two before, and those the two before them, paint nothing new.
+            if !dash.on && k >= 5 && k < ops.len && i >= 24 && i + 12 <= np && ops[k] == geo.CUBIC && ops[k - 2] == geo.CUBIC && ops[k - 3] == geo.CUBIC && ops[k - 4] == geo.CUBIC
+                && ops[k - 5] == geo.CUBIC && pts[i] == pts[i - 12] && std.slice.eq(pts[i - 24..i], pts[i - 12..i + 12]) {
+                k += 1
+                i += 12
+                continue
+            }
             let (ax, ay) = m.apply(pts[i], pts[i + 1])
             let (bx, by) = m.apply(pts[i + 2], pts[i + 3])
             let (ex, ey) = m.apply(pts[i + 4], pts[i + 5])
@@ -254,6 +281,26 @@ fn Stroker.path(mut t: Stroker, p: geo.Path, m: geo.Mat, dash: Dash) {
     t.stack = move stack
 }
 
+/// Does the line only go from one point to another and back, painting no more than going once?
+fn Stroker.goes_back(t: Stroker) -> bool {
+    let n = t.nodes.len()
+    if n != 3 && n != 4 { return false }
+    for i in 2..n { if t.nodes[i].x != t.nodes[i - 2].x || t.nodes[i].y != t.nodes[i - 2].y { return false } }
+    // The cap of the far end is only there if the line ends at it, and the join of a turn all the way back is flat unless round.
+    if t.pen.join == .Round { t.pen.cap == .Round } else { t.pen.cap == .Butt || n == 4 }
+}
+/// Goes back to (`x`, `y`) if that only repeats a line that has already turned at both ends: what it paints, joins included, is there.
+@inline
+fn Stroker.retrace(mut t: Stroker, x: f64, y: f64) -> bool {
+    let n = t.pts.len()
+    if n < 10 || t.pts[n - 10] != t.pts[n - 2] || t.pts[n - 9] != t.pts[n - 1] || t.pts[n - 4] != x || t.pts[n - 3] != y || t.pts[n - 8] != x || t.pts[n - 7] != y { return false }
+    if t.pts[n - 6] != t.pts[n - 2] || t.pts[n - 5] != t.pts[n - 1] { return false }
+    let s = t.soft.len()
+    if t.soft[s - 1] || t.soft[s - 2] || t.soft[s - 3] || t.soft[s - 4] { return false }
+    t.pts.truncate(n - 2)
+    t.soft.truncate(s - 1)
+    true
+}
 @inline fn Stroker.add(mut t: Stroker, x: f64, y: f64, soft: bool) {
     t.pts.push(x)
     t.pts.push(y)
@@ -397,6 +444,7 @@ priv fn Stroker.subpath(mut t: Stroker, closed: bool, m: geo.Mat, dash: Dash) {
         t.nodes[0].smooth = true
         closed = true
     }
+    if !dash.on && !closed && t.goes_back() { t.nodes.truncate(2) }
     t.pts.clear()
     t.soft.clear()
     t.sink.ox = ox

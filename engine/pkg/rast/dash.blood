@@ -12,8 +12,9 @@ struct Dash {
     left: f64 = 0.0
 }
 
-/// Patterns with a period under this many pixels are never cut, unless the stroke says otherwise (`Stroke.fine`).
-const FINE: f64 = 0.0078125
+/// Patterns with a period under this many pixels are never cut, unless the stroke says otherwise (`Stroke.fine`): a pixel is off
+/// by a level of 255 at most.
+const FINE: f64 = 0.015625
 /// Those under this many are not when there would be too many dashes.
 const FINE_MANY: f64 = 0.125
 const MANY_DASHES: f64 = 1.0e6

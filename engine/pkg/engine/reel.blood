@@ -101,7 +101,8 @@ fn Reel.wind(mut s: Reel) {
     let solid = (0u64, 0u64)
     if n < REEL_MARGIN * 4 { return }
     if !s.on {
-        let i = chunk_start(s.rest, 0, mut solid)
+        let bare: u64 = 0
+        let i = if chunk_start(s.rest, 0, mut solid, mut bare) is .Some(a) { a } else { bare }
         if i + REEL_MARGIN * 4 > n { if n > REEL_MOST { s.bad = true }; return }
         s.head = s.rest.slice(0, i)
         s.rest.drop_front(i)
@@ -116,7 +117,9 @@ fn Reel.wind(mut s: Reel) {
         t.nums.reserve(q.nums.len() + q.nums.len() / 8)
         t.slow.reserve(q.slow.len() + q.slow.len() / 8)
     }
-    t.fill(s.rest, chunk_start(s.rest, n - REEL_MARGIN * 2, mut solid), LOOK)
+    let bare: u64 = 0
+    let stop = if chunk_start(s.rest, n - REEL_MARGIN * 2, mut solid, mut bare) is .Some(a) { a } else { bare }
+    t.fill(s.rest, stop, LOOK)
     // Nothing but blanks after the last operator.
     if !t.whole && !t.inline && !t.dangling && t.left >= n && s.rest[n - 1] != 0x25 && CLASS[s.rest[n - 1].to_u64()] == 1 {
         let all = std.mem.take(mut s.rest)

@@ -56,5 +56,11 @@ Changes made here:
 - `pkg/rast/cell.blood`: pieces that meet inside a pixel share their end, so that no stray pixel comes out darker.
 - `pkg/codec/flate.blood`, `pkg/engine/engine.blood`, `image.blood`: long contents are unpacked as they are read, and bare photos
   are decoded in parts.
+- `pkg/rast/stroke.blood`, `dash.blood`, `pkg/engine/pen.blood`: lines that are there again or go there and back are stroked once, and
+  dashes under 1/64 of a pixel are a solid line of partial coverage.
+- `pkg/rast/sink.blood`: convex contours that lie one past another need no search for overlaps.
+- `pkg/engine/tape.blood`, `reel.blood`: long comments are skipped at once.
+- `pkg/engine/band.blood`, `blend.blood`, `knock.blood`: soft masks of a single figure are not painted, and blend modes and knockout
+  groups take fewer steps per pixel.
 
 The list is not complete: `git log -- engine` has every change since the copy.

@@ -201,3 +201,22 @@ test "reels skip blanks between operators, but not those of strings, wherever th
         }
     }
 }
+
+test "comments longer than a chunk looks ahead leave no chunk of their own" {
+    provide { std.tasks.PoolTasks } {
+        let s = std.bytes.Bytes.new()
+        s.push_str("1 0 0 rg 0 0 9 9 re f\n")
+        for _ in 0..30_000 { s.push_str("% 1 2 m 3 4 l S                                              \n") }
+        s.push_str("0 1 0 rg 0 0 5 5 re f 1 2 m 3 4 l S\n")
+        for _ in 0..3_000 { s.push_str("7 8 m 9 1 l S\n") }
+        let v = tapes(s, 20_000)
+        // One for each chunk of what comes after, and not for the ninety of comments.
+        assert v.len() < 8
+        assert total(v) == total(tapes(s, 100_000_000))
+        // The same some at a time.
+        let w = Winder.new(s, 20_000)
+        let all: Vec<Tape> = []
+        while !w.done(s) { for t in move w.next(s, 3) { all.push(move t) } }
+        assert all.len() == v.len()
+    }
+}

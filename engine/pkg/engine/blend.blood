@@ -148,8 +148,17 @@ pub fn row_solid(mut dst: [f32], cov: [u8], rgb: [f32; 3], alpha: f32, m: Blend)
         }
         return
     }
+    // What is under a color is flat more often than not: the same pixel again gives the same.
+    let (was, got) = (std.simd.f32x4.splat(-1.0), std.simd.f32x4.splat(0.0))
+    let over: u8 = 0
     for i in 0..n {
-        if cov[i] != 0 { put(mut dst, i * 4, m, rgb, alpha * cov[i].to_f32() / 255.0f32) }
+        if cov[i] == 0 { continue }
+        let d = std.simd.f32x4.load_slice(dst, i * 4)
+        if cov[i] == over && (d == was).all() { got.store_slice(mut dst, i * 4); continue }
+        put(mut dst, i * 4, m, rgb, alpha * cov[i].to_f32() / 255.0f32)
+        was = d
+        over = cov[i]
+        got = std.simd.f32x4.load_slice(dst, i * 4)
     }
 }
 

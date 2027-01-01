@@ -96,10 +96,22 @@ fn without(mut px: [f32], base: [f32], alone: [f32]) {
 @overflow(wrap)
 fn light_row(px: [f32], light: bool, map: [u8], mut out: [u8]) {
     let n = std.num.min(px.len / 4, out.len)
-    for i in 0..n {
+    let i: u64 = 0
+    while i < n {
         let k = i * 4
+        // Most of a mask is flat: what is like the four before says the same.
+        if i >= 4 && i + 4 <= n {
+            let a = std.simd.f32x8.load_slice(px, k) == std.simd.f32x8.load_slice(px, k - 16)
+            let b = std.simd.f32x8.load_slice(px, k + 8) == std.simd.f32x8.load_slice(px, k - 8)
+            if (a & b).all() {
+                for q in i..i + 4 { out[q] = out[q - 4] }
+                i += 4
+                continue
+            }
+        }
         let v = if light { lum(px[k], px[k + 1], px[k + 2]) } else { px[k + 3] }
         out[i] = std.f32.min(255.0, std.f32.max(0.0, v * 255.0f32 + 0.5f32)).to_u8()
+        i += 1
     }
     if map.len == 256 { for i in 0..n { out[i] = map[out[i].to_u64()] } }
 }
@@ -302,7 +314,7 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
             },
         }
         if rows.len() < area4(b) { if lent { wk.kept.source = NONE }; return }
-    } else if slow {
+    } else if slow && !(layer.knockout && layer.form.is_empty() && (it.blend is .Normal)) {
         rows.clear()
         for _ in 0..area4(b) / 4 { rows.push(it.rgb[0]); rows.push(it.rgb[1]); rows.push(it.rgb[2]); rows.push(1.0) }
     }
@@ -314,6 +326,10 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
         let cov = m.data.view_of()[r..r + w]
         let at = row_at(layer.box, b.x0, y) * 4
         if layer.joint { row_join(mut layer.px.items.slice_mut(at, at + w * 4), rows.view_of()[r * 4..(r + w) * 4], cov); continue }
+        if slow && it.source == NONE && !(it.op is .Chain | .Strips) && layer.knockout && layer.form.is_empty() && (it.blend is .Normal) {
+            knock_solid(mut layer, at, it.rgb, form.data.view_of()[r..r + w], cov, it.alpha)
+            continue
+        }
         if slow {
             let src = rows.view_of()[r * 4..(r + w) * 4]
             shape_rows(src, form.data.view_of()[r..r + w], cov, it.alpha, [], mut wk.fs, mut wk.op)
@@ -409,13 +425,12 @@ fn mask_values(book: Book, sm: SoftMask, box: geo.IRect, mut w: Worker) -> Vec<u
     let inner = box.meet(sm.box)
     let out: Vec<u8> = Vec.filled(area4(box) / 4, outside(sm))
     if inner.is_empty() { return out }
+    if one_figure(book, sm, inner, box, mut out, mut w) { return out }
     let layer = w.layer(inner)
     if sm.luminosity {
+        let back = std.simd.f32x4.from_array([sm.backdrop[0], sm.backdrop[1], sm.backdrop[2], 1.0])
         let i: u64 = 0
-        while i < area4(inner) {
-            layer.px[i] = sm.backdrop[0]; layer.px[i + 1] = sm.backdrop[1]; layer.px[i + 2] = sm.backdrop[2]; layer.px[i + 3] = 1.0
-            i += 4
-        }
+        while i < area4(inner) { std.simd.f32x4.store_slice(back, mut layer.px, i); i += 4 }
     }
     replay(book, sm.scene, [], mut layer, mut w)
     let wide = inner.w().to_u64()
@@ -427,6 +442,46 @@ fn mask_values(book: Book, sm: SoftMask, box: geo.IRect, mut w: Worker) -> Vec<u
     }
     w.drop_layer(move layer)
     out
+}
+/// [[mask_values]] of a mask with a single figure of one color, which is most of them: each coverage gives always the same, so the
+/// 256 there are get worked out once and no pixel has to be painted.
+fn one_figure(book: Book, sm: SoftMask, inner: geo.IRect, box: geo.IRect, mut out: Vec<u8>, mut w: Worker) -> bool needs { color.Jit } {
+    if book.scenes[sm.scene.to_u64()].items.len() != 1 || area4(inner) < 4096 || !w.shares.is_empty() || w.begun[0] == sm.scene { return false }
+    let it = book.scenes[sm.scene.to_u64()].items[0]
+    if !(it.op is .Fill) || it.source != NONE || it.shape == NONE || it.clip != NONE || it.smask != NONE || it.mate != 0 { return false }
+    let px: Vec<f32> = Vec.filled(272 * 4, 0.0f32)
+    if sm.luminosity { for i in 0..272u64 { for j in 0..3u64 { px[i * 4 + j] = sm.backdrop[j] }; px[i * 4 + 3] = 1.0 } }
+    // All whole goes its own way in [[row_solid]], so the last one is taken from a run.
+    let cov: Vec<u8> = Vec.filled(272, 255u8)
+    for i in 0..256u64 { cov[i] = i.to_u8() }
+    row_solid(mut px.items.slice_mut(0, 272 * 4), cov, it.rgb, it.alpha, it.blend)
+    let says: Vec<u8> = Vec.filled(272, 0u8)
+    let map: [u8] = if sm.transfer.len() == 256 { sm.transfer } else { [] }
+    light_row(px, sm.luminosity, map, mut says.items.slice_mut(0, 272))
+    says[255] = says[271]
+    let shared = book.cast(it.shape, mut w.spare)
+    let part = it.box.meet(inner)
+    let whole = !part.is_empty() && (if shared { w.spare.core(part) } else { book.edges[book.own(it.shape)].core(part) }) == part
+    let m = std.mem.replace(mut w.mask, rast.Mask.new())
+    if !whole && !part.is_empty() {
+        let rule = if it.even_odd { rast.Rule.EvenOdd } else { rast.Rule.NonZero }
+        if shared { rast.fill(w.spare, rule, part, it.smooth, mut w.scratch, mut m) } else { rast.fill(book.edges[book.own(it.shape)], rule, part, it.smooth, mut w.scratch, mut m) }
+    }
+    let b = if whole { part } else { m.box }
+    let n = b.w().to_u64()
+    for y in inner.y0..inner.y1 {
+        let d = row_at(box, inner.x0, y)
+        std.slice.fill(mut out.items.slice_mut(d, d + inner.w().to_u64()), says[0])
+        if b.is_empty() || y < b.y0 || y >= b.y1 { continue }
+        let at = row_at(box, b.x0, y)
+        let to = out.items.slice_mut(at, at + n)
+        if whole { std.slice.fill(mut to, says[255]); continue }
+        let r = (y - b.y0).to_u64() * n
+        let from = m.data.view_of()[r..r + n]
+        for i in 0..n { to[i] = says[from[i].to_u64()] }
+    }
+    w.mask = move m
+    true
 }
 fn outside(sm: SoftMask) -> u8 {
     let v = if sm.luminosity { std.f32.clamp(lum(sm.backdrop[0], sm.backdrop[1], sm.backdrop[2]) * 255.0f32 + 0.5f32, 0.0, 255.0).to_u8() } else { 0u8 }

@@ -23,6 +23,7 @@ fn add_form(mut form: [f32], fs: [f32]) {
 /// shape times all its opacity but that of `src`.
 @overflow(wrap)
 fn row_knock(mut l: Layer, at: u64, src: [f32], fs: [f32], op: [f32], mode: Blend) {
+    if mode is .Normal { knock_plain(mut l, at, src, fs, op); return }
     for i in 0..fs.len() {
         let f = fs[i]
         if f <= 0.0 { continue }
@@ -45,15 +46,65 @@ fn row_knock(mut l: Layer, at: u64, src: [f32], fs: [f32], op: [f32], mode: Blen
     }
 }
 
+/// [[row_knock]] with no mode: the four channels at once.
+@overflow(wrap)
+fn knock_plain(mut l: Layer, at: u64, src: [f32], fs: [f32], op: [f32]) {
+    let one = std.simd.f32x4.splat(1.0)
+    let none = std.simd.f32x4.splat(0.0)
+    let (based, lone) = (!l.base.is_empty(), !l.alone.is_empty())
+    for i in 0..fs.len() {
+        let f = fs[i]
+        if f <= 0.0 { continue }
+        let k = at + i * 4
+        let p = std.simd.f32x4.load_slice(src, i * 4)
+        let a = p.lane(3)
+        let s = a * op[i]
+        let c = if a > 0.0 { std.simd.f32x4.min(one, p * std.simd.f32x4.splat(1.0f32 / a)) } else { none }
+        let b = if based { std.simd.f32x4.load_slice(l.base, k) } else { none }
+        let left = std.simd.f32x4.splat(1.0f32 - f)
+        (std.simd.f32x4.load_slice(l.px, k) * left + b * std.simd.f32x4.splat(f - s) + c * std.simd.f32x4.splat(s)).store_slice(mut l.px, k)
+        if lone { l.alone[k + 3] = l.alone[k + 3] * (1.0f32 - f) + s }
+    }
+}
+
+/// [[knock_plain]] of one opaque color, straight from the bytes of its shape and of its mask with everything.
+@overflow(wrap)
+fn knock_solid(mut l: Layer, at: u64, rgb: [f32; 3], form: [u8], cov: [u8], alpha: f32) {
+    let c = std.simd.f32x4.min(std.simd.f32x4.splat(1.0), std.simd.f32x4.from_array([rgb[0], rgb[1], rgb[2], 1.0]))
+    let none = std.simd.f32x4.splat(0.0)
+    let (based, lone) = (!l.base.is_empty(), !l.alone.is_empty())
+    let (kf, ks) = (1.0f32 / 255.0f32, alpha / 255.0f32)
+    let n = std.num.min(form.len, cov.len)
+    let i: u64 = 0
+    while i < n {
+        if form[i] == 0 {
+            i += 1
+            while i + 16 <= n && std.simd.boolx16.all(std.simd.u8x16.load_slice(form, i) == std.simd.u8x16.splat(0)) { i += 16 }
+            continue
+        }
+        let f = form[i].to_f32() * kf
+        let s = cov[i].to_f32() * ks
+        let k = at + i * 4
+        let b = if based { std.simd.f32x4.load_slice(l.base, k) } else { none }
+        let left = std.simd.f32x4.splat(1.0f32 - f)
+        (std.simd.f32x4.load_slice(l.px, k) * left + b * std.simd.f32x4.splat(f - s) + c * std.simd.f32x4.splat(s)).store_slice(mut l.px, k)
+        if lone { l.alone[k + 3] = l.alone[k + 3] * (1.0f32 - f) + s }
+        i += 1
+    }
+}
+
 /// Shape and opacity rows of an object from its shape mask `form`, its mask with everything `cov`, and its own opacity.
 @overflow(wrap)
 fn shape_rows(src: [f32], form: [u8], cov: [u8], alpha: f32, own: [f32], mut fs: Vec<f32>, mut op: Vec<f32>) {
-    fs.clear()
-    op.clear()
-    for i in 0..form.len() {
+    let n = form.len()
+    if fs.len() != n { fs = Vec.filled(n, 0.0f32) }
+    if op.len() != n { op = Vec.filled(n, 0.0f32) }
+    let (to, top) = (fs.view_of_mut(), op.view_of_mut())
+    let (k, q) = (1.0f32 / 255.0f32, alpha / 255.0f32)
+    for i in 0..n {
         // An image or a pattern has no shape where it is clear; a group knows its own.
         let f = if own.is_empty() { if src[i * 4 + 3] > 0.0 { src[i * 4 + 3] } else { 0.0f32 } } else { own[i] }
-        fs.push(form[i].to_f32() / 255.0f32 * f)
-        op.push(cov[i].to_f32() / 255.0f32 * alpha)
+        to[i] = form[i].to_f32() * k * f
+        top[i] = cov[i].to_f32() * q
     }
 }

@@ -340,7 +340,7 @@ fn Ctx.paint_shape(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move q: P
 fn Ctx.clip_path(mut c: Ctx, mut s: State, move p: geo.Path, m: geo.Mat, even_odd: bool) {
     let short = p.ops.len() <= 12 && p.pts.len() <= 24
     let near = if short { geo.IRect {} } else { reach(p, m, .None) }
-    let q = Pending { at: 0, path: .Some(Box.new(move p)), m: m, view: roomy(s.clip_box), clip: true }
+    let q = Pending { at: 0, path: .Some(Box.new(move p)), m: m, view: roomy(s.clip_box), clip: true, wind: !even_odd }
     if short { let e = q.flat(); c.add_clip(mut s, move e, even_odd); return }
     let was = s.clip_box
     s.clip_box = s.clip_box.meet(near)

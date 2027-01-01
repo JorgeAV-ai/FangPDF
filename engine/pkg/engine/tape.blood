@@ -211,8 +211,8 @@ fn same_end(s: [u8], i: u64, n: u64, c: u8) -> u64 {
     k
 }
 
-/// How far past its end a chunk looks for an operator. Content without any for this long (a stream that is all blanks, or one
-/// endless string) is walked once, when the chunks are put together, instead of once per chunk.
+/// How far past its end a chunk looks for an operator. Where there is none for this long (all blanks or comments, or one endless
+/// string) no chunk starts, and the one before goes on.
 const LOOK: u64 = 524_288
 
 /// Tokenizes operators from `t.end` until one of them ends at or after `stop`. Gives up at the last whole operator when it
@@ -243,7 +243,7 @@ fn Tape.fill(mut t: Tape, all: [u8], stop: u64, look: u64) {
         }
         if k == 1 { i += 1; if i < n && s[i] == c { i = long_blank(s, i, n) }; continue }
         if k == 2 {
-            if c == '%' { while i < n && s[i] != 10 && s[i] != 13 { i += 1 }; continue }
+            if c == '%' { i = std.bytes.find_byte2(s, i, n, 10, 13); continue }
             plain = false
             if c == '(' { i = skip_group(s, i); continue }
             if c == '/' { i += 1; while i < n && (CLASS[s[i].to_u64()] & 3) == 0 { i += 1 }; continue }
@@ -324,10 +324,11 @@ fn Tape.fill(mut t: Tape, all: [u8], stop: u64, look: u64) {
     t.end = if n < full { begin } else { full }
 }
 
-/// Position just after the first operator that starts at or after `from`, or `LOOK` bytes on if there is none before.
+/// Position just after the first operator that starts at or after `from`, or `LOOK` bytes on if there is none before, and whether
+/// there is one.
 /// `solid` is a stretch with nothing that ends a token, found by the calls before: there are contents of megabytes in one piece.
 @overflow(wrap)
-fn after_operator(s: [u8], from: u64, mut solid: (u64, u64)) -> u64 {
+fn after_operator(s: [u8], from: u64, mut solid: (u64, u64)) -> (u64, bool) {
     let n = std.num.min(s.len(), from + LOOK)
     let i = from
     // The boundary may cut a token in two.
@@ -337,31 +338,33 @@ fn after_operator(s: [u8], from: u64, mut solid: (u64, u64)) -> u64 {
     while i < n {
         let c = s[i]
         let k = CLASS[c.to_u64()]
-        if k == 0 { while i < n && (CLASS[s[i].to_u64()] & 3) == 0 { i += 1 }; return i }
+        if k == 0 { while i < n && (CLASS[s[i].to_u64()] & 3) == 0 { i += 1 }; return (i, true) }
         if k == 4 { while i < n && (CLASS[s[i].to_u64()] & 3) == 0 { i += 1 }; continue }
         if k == 1 { i = blank_end(s, i, n); continue }
-        if c == '%' { while i < n && s[i] != 10 && s[i] != 13 { i += 1 }; continue }
+        if c == '%' { i = std.bytes.find_byte2(s, i, n, 10, 13); continue }
         if c == '/' { i += 1; while i < n && (CLASS[s[i].to_u64()] & 3) == 0 { i += 1 }; continue }
         if c == '(' { i = skip_group(s[0..n], i); continue }
         if c == '<' && i + 1 < n && s[i + 1] != '<' { while i < n && s[i] != '>' { i += 1 } }
         i += 1
     }
-    n
+    (n, false)
 }
 
 /// Where a chunk that covers byte `from` begins: after the first operator past it, or better, after the first that paints if
 /// one is near, so that a figure is not torn in two. Any operator end would do: the tape of the chunk before decides.
-fn chunk_start(s: [u8], from: u64, mut solid: (u64, u64)) -> u64 {
-    let first = after_operator(s, from, mut solid)
+/// None if there is no operator near. `bare`: up to where the calls before looked and found none.
+fn chunk_start(s: [u8], from: u64, mut solid: (u64, u64), mut bare: u64) -> Option<u64> {
+    let (first, found) = after_operator(s, std.num.max(from, bare), mut solid)
+    if !found { bare = first; return .None }
     let i = first
     for _ in 0..64u64 {
         if i == 0 || i >= s.len() || i > first + 4096 { break }
         let c = s[i - 1]
-        if i >= 2 && (CLASS[s[i - 2].to_u64()] & 7) != 0 && (c == 'S' || c == 'f' || c == 's' || c == 'F') { return i }
-        if i >= 3 && c == '*' && s[i - 2] == 'f' && (CLASS[s[i - 3].to_u64()] & 7) != 0 { return i }
-        i = after_operator(s, i, mut solid)
+        if i >= 2 && (CLASS[s[i - 2].to_u64()] & 7) != 0 && (c == 'S' || c == 'f' || c == 's' || c == 'F') { return .Some(i) }
+        if i >= 3 && c == '*' && s[i - 2] == 'f' && (CLASS[s[i - 3].to_u64()] & 7) != 0 { return .Some(i) }
+        i = after_operator(s, i, mut solid).0
     }
-    first
+    .Some(first)
 }
 
 pub fn tapes(s: [u8], chunk: u64) -> Vec<Tape> needs { std.tasks.Tasks } {
@@ -374,7 +377,7 @@ struct Winder {
     /// Chunks handed out, and where the last tape stopped.
     k: u64 = 0, at: u64 = 0
     /// Where the chunks from `k` on that are known start.
-    from: u64 = 0, solid: (u64, u64)
+    from: u64 = 0, solid: (u64, u64), bare: u64 = 0
 }
 fn Winder.new(s: [u8], chunk: u64) -> Winder {
     let parts = std.num.max(1, s.len() / chunk)
@@ -392,29 +395,34 @@ fn Winder.next(mut w: Winder, s: [u8], many: u64) -> Vec<Tape> needs { std.tasks
         if head.inline { w.k = parts; w.at = s.len(); return [move head] }
     }
     let to = std.num.min(parts, k0 + many)
-    let idx: Vec<u64> = [i for i in k0..to]
     // Each chunk ends where the next one starts guessing: the operator that crosses it is still its own.
     let starts: Vec<u64> = [w.from]
-    for i in k0 + 1..std.num.min(parts, to + 1) { starts.push(chunk_start(s, i * w.size, mut w.solid)) }
-    if to < parts { w.from = starts[to - k0] }
+    for i in k0 + 1..to { if chunk_start(s, i * w.size, mut w.solid, mut w.bare) is .Some(a) { starts.push(a) } }
+    let n = starts.len()
+    // The last one ends where the next ones will start.
+    while to < parts {
+        if chunk_start(s, to * w.size, mut w.solid, mut w.bare) is .Some(a) { starts.push(a); w.from = a; break }
+        to += 1
+    }
+    let idx: Vec<u64> = [i for i in 0..n]
     let v = std.tasks.par_map_dynamic(idx, 1) { i =>
-        let from = starts[i - k0]
+        let from = starts[i]
         let t = Tape.at(from)
-        if i + 1 == parts { t.fill(s, s.len(), 0) } else if from < s.len() { t.fill(s, starts[i - k0 + 1], LOOK) }
+        if i + 1 == starts.len() { t.fill(s, s.len(), 0) } else if from < s.len() { t.fill(s, starts[i + 1], LOOK) }
         t
     }
     w.k = to
     // Stitch: every chunk must begin where the one before it stopped.
     let out: Vec<Tape> = []
     let at = w.at
-    let k = k0
+    let k: u64 = 0
     for t in move v {
         k += 1
         if at >= s.len() { break }
         if t.start == at { at = t.end; out.push(move t); continue }
         if t.end <= at { continue }
         let r = Tape.at(at)
-        r.fill(s, if k == parts { s.len() } else { t.end }, s.len())
+        r.fill(s, if k == starts.len() { s.len() } else { t.end }, s.len())
         at = r.end
         out.push(move r)
     }

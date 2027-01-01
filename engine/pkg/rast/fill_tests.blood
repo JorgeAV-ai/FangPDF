@@ -334,3 +334,25 @@ test "with too many pieces for once, a few rows at a time are the same as all" {
         assert sc.links.cap() > LINKS_MOST / 4 && sc.links.cap() < LINKS_MOST * 3
     }
 }
+
+test "contours one past another need no winding numbers, however many, unless one of them turns back" {
+    let view = geo.IRect { x1: 400, y1: 20 }
+    for odd in [false, true] {
+        let p = geo.Path.new()
+        for i in 0..300u64 {
+            let x = i.to_f64() * 1.3
+            if odd && i == 150 { p.move_to(x, 2.0); p.line_to(x, 17.0); p.line_to(x + 1.0, 18.0); p.line_to(x + 1.0, 3.0) }
+            else { p.move_to(x, 2.0); p.line_to(x + 1.0, 3.0); p.line_to(x + 1.0, 18.0); p.line_to(x, 17.0) }
+            p.close()
+        }
+        let e = flatten_in(p, geo.Mat.identity(), 0.02, view)
+        assert e.safe != odd
+        let m = Mask.new()
+        let s = Scratch.new()
+        fill(e, .NonZero, view, true, mut s, mut m)
+        let t = truth(e.lines, .NonZero, 400, 20, 32)
+        let a = banded(e, .NonZero, 400, 20, 16)
+        let (top, _) = worst(a, t)
+        assert top <= 9.0
+    }
+}
