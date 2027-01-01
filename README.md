@@ -66,13 +66,13 @@ el motor ya compilado; instala en tu entorno el de tu sistema:
 
 ```bash
 # macOS 15 o posterior con Apple Silicon, donde está más optimizado
-uv pip install https://github.com/JorgeAV-ai/FangPDF/releases/download/v0.1.4/fangpdf-0.1.4-py3-none-macosx_15_0_arm64.whl
+uv pip install https://github.com/JorgeAV-ai/FangPDF/releases/download/v0.1.5/fangpdf-0.1.5-py3-none-macosx_15_0_arm64.whl
 
 # Linux x86_64 con glibc 2.28 o posterior
-uv pip install https://github.com/JorgeAV-ai/FangPDF/releases/download/v0.1.4/fangpdf-0.1.4-py3-none-manylinux_2_28_x86_64.whl
+uv pip install https://github.com/JorgeAV-ai/FangPDF/releases/download/v0.1.5/fangpdf-0.1.5-py3-none-manylinux_2_28_x86_64.whl
 
 # Linux ARM64 con glibc 2.28 o posterior
-uv pip install https://github.com/JorgeAV-ai/FangPDF/releases/download/v0.1.4/fangpdf-0.1.4-py3-none-manylinux_2_28_aarch64.whl
+uv pip install https://github.com/JorgeAV-ai/FangPDF/releases/download/v0.1.5/fangpdf-0.1.5-py3-none-manylinux_2_28_aarch64.whl
 ```
 
 No funciona en Windows ni en Mac con Intel.
