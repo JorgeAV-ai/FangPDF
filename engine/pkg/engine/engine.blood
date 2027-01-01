@@ -135,6 +135,7 @@ fn stage(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, due: color.
     }
     c.hidden = 0
     annotations(mut c, mut d, p.obj, p.rotate.to_i64(), s)
+    d.big = []
     let sc = c.seal([])
     c.develop()
     c.book.clear = c.blended

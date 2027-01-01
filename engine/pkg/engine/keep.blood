@@ -109,6 +109,7 @@ fn Ctx.frieze(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s: State, de
     if !known { return false }
     let own = d.get(f, "Resources")
     if own is .Null { let st = read(mut d, f, MAX_STREAM); if !nameless(st.data) { return false } }
+    c.grind()
     let saved = std.mem.take(mut c.items)
     let blended = c.blended
     c.blended = false

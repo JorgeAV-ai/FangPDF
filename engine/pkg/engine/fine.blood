@@ -67,6 +67,7 @@ fn Ctx.fine(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
     if box.x0 < 0 || box.y0 < 0 || box.x1 > 8192 || box.y1 > 8192 { return false }
     let k = SAMPLES
     let q = plain_state(outer, m.then(geo.Mat.scale(k.to_f64(), k.to_f64())), geo.IRect { x0: box.x0 * k, y0: box.y0 * k, x1: box.x1 * k, y1: box.y1 * k })
+    c.grind()
     let saved = std.mem.take(mut c.items)
     let blended = c.blended
     let grain = c.grain
@@ -122,6 +123,7 @@ fn Ctx.grouped(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: Stat
         // Counted before what is inside asks for its own.
         c.form_px += (side + 2).to_u64() * (side + 2).to_u64()
         let s = side.to_i32()
+        c.grind()
         let saved = std.mem.take(mut c.items)
         let blended = c.blended
         let grain = c.grain

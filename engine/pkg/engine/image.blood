@@ -206,6 +206,31 @@ fn image_key(mut d: cos.Doc, o: cos.Obj, long: str, short: str) -> cos.Obj {
     if o is .Dict(_) { let v = d.get(o, short); return if v is .Null { d.get(o, long) } else { v } }
     d.get(o, long)
 }
+/// The /Decode of an image, as what its samples become between 0 and 1 in every space but that of a palette. Empty: as they are.
+fn decode_of(mut d: cos.Doc, o: cos.Obj) -> Vec<f64> {
+    let dv = image_key(mut d, o, "Decode", "D")
+    if dv is .Null { return [] }
+    // Those of JPEG 2000 are already what they should be (ISO 32000-1, 7.4.9). Not with four inks: programs write those the other
+    // way round, as in JPEG, and only /Decode tells.
+    let f = image_key(mut d, o, "Filter", "F")
+    if f is .Arr(_) { let n = d.arr_len(f); f = if n > 0 { d.at(f, n - 1) } else { cos.Obj.Null } }
+    let v = d.nums(dv)
+    if d.name(f) == "JPXDecode" && v.len() != 8 && !is_stencil(mut d, o) { return [] }
+    // In Lab, lightness goes up to 100 and the others where /Range says.
+    let cs = image_key(mut d, o, "ColorSpace", "CS")
+    if v.len() < 6 || !(cs is .Arr(_)) { return v }
+    let family = d.at(cs, 0)
+    if d.name(family) != "Lab" { return v }
+    let about = d.at(cs, 1)
+    let range = numbers(mut d, about, "Range")
+    if range.len() < 4 { range = [-100.0, 100.0, -100.0, 100.0] }
+    let ends: [f64; 6] = [0.0, 100.0, range[0], range[1], range[2], range[3]]
+    for i in 0..6u64 {
+        let (lo, hi) = (ends[i / 2 * 2], ends[i / 2 * 2 + 1])
+        if hi != lo { v[i] = (v[i] - lo) / (hi - lo) }
+    }
+    v
+}
 fn image_int(mut d: cos.Doc, o: cos.Obj, long: str, short: str, other: i64) -> i64 {
     let v = image_key(mut d, o, long, short)
     whole(d.num(v) ?? other.to_f64())
@@ -381,8 +406,7 @@ fn in_place(space: color.Space, comps: u64, n: u64, mut v: Vec<u8>) needs { std.
 /// Full-resolution RGB (or gray) plus alpha.
 fn to_pixels(mut d: cos.Doc, o: cos.Obj, move s: Samples) -> Pixels needs { std.tasks.Tasks } {
     let n = s.w * s.h
-    let dv = image_key(mut d, o, "Decode", "D")
-    let decode = d.nums(dv)
+    let decode = decode_of(mut d, o)
     let p = Pixels { w: s.w, h: s.h, gray: false, rgb: [], alpha: std.mem.take(mut s.alpha) }
     let .Some(space) = s.space else { return p }
     let indexed = space is .Indexed { .. }
@@ -401,11 +425,16 @@ fn to_pixels(mut d: cos.Doc, o: cos.Obj, move s: Samples) -> Pixels needs { std.
             // Samples of a byte are there already.
             let raw: Vec<u8> = []
             if s.bpc == 8 && s.data.len() >= n * s.comps { raw = std.mem.take(mut s.data) } else { unpack(s.data, s.w, s.h, s.comps, s.bpc, [], true, mut raw) }
-            let shift = if s.bpc == 16 { 256.0 } else { 1.0 }
+            // Of two bytes, both count.
+            let wide = s.bpc == 16
             p.alpha = Vec.filled(n, 255u8)
             for i in 0..n {
                 let hit = true
-                for c in 0..s.comps { let v = raw[i * s.comps + c].to_f64() * shift; if v < range[c * 2] || v > range[c * 2 + 1] { hit = false; break } }
+                for c in 0..s.comps {
+                    let j = i * s.comps + c
+                    let v = if !wide { raw[j].to_f64() } else if j * 2 + 1 < s.data.len() { s.data[j * 2].to_f64() * 256.0 + s.data[j * 2 + 1].to_f64() } else { 0.0 }
+                    if v < range[c * 2] || v > range[c * 2 + 1] { hit = false; break }
+                }
                 if hit { p.alpha[i] = 0 }
             }
         }
@@ -424,17 +453,14 @@ fn reindex(decode: [f64], bpc: u64, mut bytes: Vec<u8>) {
     let most = ((1u64 << std.num.min(bpc, 8).to_u32()) - 1).to_f64()
     if decode.len() < 2 || (decode[0] == 0.0 && decode[1] == most) { return }
     let (lo, hi) = (decode[0], decode[1])
-    // [0 1] is what other spaces have by default, and some write it here too without meaning it.
-    if lo == 0.0 && hi == 1.0 { return }
     let to: Vec<u8> = []
-    for v in 0..256u64 { to.push(if lo == 1.0 && hi == 0.0 { std.f64.max(most - v.to_f64(), 0.0) } else { std.f64.clamp(lo + v.to_f64() * (hi - lo) / most + 0.5, 0.0, 255.0) }.to_u8()) }
+    for v in 0..256u64 { to.push(std.f64.clamp(lo + v.to_f64() * (hi - lo) / most + 0.5, 0.0, 255.0).to_u8()) }
     for i in 0..bytes.len() { bytes[i] = to[bytes[i].to_u64()] }
 }
 
 /// One 8-bit plane (soft masks and stencils): the image's own gray values.
 fn to_plane(mut d: cos.Doc, o: cos.Obj, move s: Samples, stencil: bool) -> Vec<u8> needs { std.tasks.Tasks } {
-    let dv = image_key(mut d, o, "Decode", "D")
-    let decode = d.nums(dv)
+    let decode = decode_of(mut d, o)
     if stencil {
         // Sample 0 paints unless /Decode is [1 0].
         let flip = decode.len() >= 2 && decode[0] > decode[1]
@@ -470,8 +496,7 @@ fn unmix(mut d: cos.Doc, o: cos.Obj, mut s: Samples, mask: cos.Obj) needs { std.
     let v = to_plane(mut d, mask, move q, false)
     let a = replane(v, w, h, s.w, s.h)
     let matte = numbers(mut d, mask, "Matte")
-    let dv = image_key(mut d, o, "Decode", "D")
-    let decode = d.nums(dv)
+    let decode = decode_of(mut d, o)
     let k = s.comps
     // In what is stored, before /Decode: that is a straight line, and does not matter.
     for c in 0..k {
@@ -600,9 +625,11 @@ const PACK_MIN: u64 = 1 << 18
 @overflow(wrap)
 fn thinned(move v: Vec<u8>, n: u64, w: u64, h: u64, fx: u64, fy: u64) -> Vec<u8> needs { std.tasks.Tasks } {
     if fx == 1 && fy == 1 { return v }
+    thinned_of(v, n, w, h, fx, fy)
+}
+fn thinned_of(src: [u8], n: u64, w: u64, h: u64, fx: u64, fy: u64) -> Vec<u8> needs { std.tasks.Tasks } {
     let tw = std.num.max(1, w / fx)
     let th = std.num.max(1, h / fy)
-    let src = v.view_of()
     let out: Vec<u8> = Vec.filled(tw * th * n, 0u8)
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw * n) { ty, mut row =>
         let y0 = ty * h / th
@@ -948,8 +975,7 @@ fn part_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, dw: f
     // The mask first, so that nothing of what it takes to unpack it is there with the colors.
     let ms = read(mut d, mask, MAX_STREAM)
     if !(ms.codec is .None) { return .None }
-    let dv = image_key(mut d, mask, "Decode", "D")
-    let decode = d.nums(dv)
+    let decode = decode_of(mut d, mask)
     let flip = decode.len() >= 2 && decode[0] > decode[1]
     let row = (mw + 7) / 8
     if ms.data.len() < row * mh { ms.data.resize_u8(row * mh, if flip { 0 } else { 255 }) }
@@ -1027,8 +1053,7 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
         raw = std.mem.take(mut s.data)
         raw.resize_u8(w * h, 0)
     } else if bits && (!many || fx * fy == 1) {
-        let dv = image_key(mut d, o, "Decode", "D")
-        let decode = d.nums(dv)
+        let decode = decode_of(mut d, o)
         let flip = decode.len() >= 2 && decode[0] > decode[1]
         let want = (w + 7) / 8 * h
         if stencil && s.data.len() < want { s.data.resize_u8(want, if flip { 0 } else { 255 }) }
@@ -1049,8 +1074,7 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
             }
         } else { size = reduce_bits(s.data, w, h, fx, fy, zero, one, if stencil { .Some(ink) } else { .None }, mut px) }
     } else if bits {
-        let dv = image_key(mut d, o, "Decode", "D")
-        let decode = d.nums(dv)
+        let decode = decode_of(mut d, o)
         let flip = decode.len() >= 2 && decode[0] > decode[1]
         size = (std.num.max(1, w / fx), std.num.max(1, h / fy))
         if stencil {
@@ -1101,8 +1125,7 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
                 let many = std.num.max(w / fx, mw / kx) * std.num.max(h / fy, mh / ky) >= PACK_MIN
                 if hard && many && kx * ky > 1 && p.alpha.is_empty() && q.bpc == 1 && q.comps == 1 && q.alpha.is_empty() {
                     // Straight from its bits: a byte for each takes eight times the room of them.
-                    let dv = image_key(mut d, mask, "Decode", "D")
-                    let decode = d.nums(dv)
+                    let decode = decode_of(mut d, mask)
                     let flip = decode.len() >= 2 && decode[0] > decode[1]
                     let want = (mw + 7) / 8 * mh
                     if q.data.len() < want { q.data.resize_u8(want, if flip { 0 } else { 255 }) }
@@ -1143,8 +1166,14 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
         } else if ((fx == 1 && fy == 1) || (w / fx) * (h / fy) >= PACK_MIN) && a.is_empty() && p.alpha.is_empty() && p.rgb.len() >= w * h * (if p.gray { 1 } else { 3 }) {
             tone = plain_tones()
             size = (std.num.max(1, w / fx), std.num.max(1, h / fy))
-            raw = thinned(std.mem.take(mut p.rgb), if p.gray { 1 } else { 3 }, w, h, fx, fy)
-        } else { size = reduce(p, fx, fy, mut px) }
+            if fx * fy == 1 { raw = std.mem.take(mut p.rgb) } else {
+                raw = thinned_of(p.rgb, if p.gray { 1 } else { 3 }, w, h, fx, fy)
+                if p.rgb.cap() > SPARE_MOST && p.rgb.cap() <= BIG_SPARE { d.big = std.mem.take(mut p.rgb) }
+            }
+        } else {
+            size = reduce(p, fx, fy, mut px)
+            if p.rgb.cap() > SPARE_MOST && p.rgb.cap() <= BIG_SPARE { d.big = std.mem.take(mut p.rgb) }
+        }
         if !mixed.is_empty() && grid == size && a.len() * 4 == px.len() { unmatte(mut px, a, mixed) }
         else if !a.is_empty() { px = combine(move px, size.0, size.1, a, grid.0, grid.1, mut size) }
     }

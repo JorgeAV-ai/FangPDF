@@ -12,6 +12,30 @@ fn most_contents(packed: u64, size: u64) -> u64 {
     std.num.min(std.num.max(MAX_CONTENTS, std.num.min(packed, size) * 16), MAX_STREAM * 4)
 }
 
+/// Bytes unpacked from one stream by [[squeezed]].
+const SQUEEZED_MOST: u64 = 2_147_483_648
+/// The bytes of a stream that [[read]] leaves cut short, with its stretches of a megabyte of blanks made one blank: hundreds of
+/// megabytes of them pack to nothing. Nothing if there is another reason for its size.
+fn squeezed(mut d: cos.Doc, o: cos.Obj) -> Vec<u8> needs { std.tasks.Tasks } {
+    if !d.ends_in_plain_flate(o) { return [] }
+    let inner = d.all_but_last(o, 67_108_864)
+    let (_, len, _) = d.stream_raw(o)
+    let most = 67_108_864 + len * 64
+    let p = codec.Pour.new(inner)
+    let out: Vec<u8> = []
+    let part: Vec<u8> = []
+    let made: u64 = 0
+    let goes = true
+    while goes && made < SQUEEZED_MOST {
+        part.clear()
+        goes = p.next(inner, 1 << 20, mut part)
+        made += part.len()
+        if one_blank(part) { out.push(part[0]) } else { out.push_bytes(part) }
+        if out.len() > most { return [] }
+    }
+    out
+}
+
 /// Decodes a stream, trusting it with memory in proportion to its size in the file: no honest content packs 64 to 1 past 64 MB.
 fn read(mut d: cos.Doc, o: cos.Obj, most: u64) -> cos.Decoded needs { std.tasks.Tasks } {
     let (_, len, _) = d.stream_raw(o)
@@ -70,7 +94,7 @@ fn load_func_as(mut d: cos.Doc, o: cos.Obj, inputs: u32, depth: u32, later: bool
         // An object used by many pieces is read once.
         let which: Vec<u32> = []
         let known: Map<u32, u32> = Map.new()
-        for i in 0..std.num.min(d.arr_len(list), 4096) {
+        for i in 0..std.num.min(d.arr_len(list), 65_536) {
             let e = d.at_raw(list, i)
             if e is .Ref { num, .. } {
                 if known.get_cloned(num) is .Some(k) { which.push(k); continue }

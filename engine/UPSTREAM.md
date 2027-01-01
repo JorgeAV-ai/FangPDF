@@ -72,5 +72,14 @@ Changes made here:
 - `pkg/engine/notes.blood`, `notes_text.blood`: choice fields with the same options read them once.
 - `pkg/engine/fetch.blood`: the content is searched for fonts and images only until all of them are found.
 - `pkg/cos/pages.blood`: on the way down to a page every node is counted once.
+- `pkg/engine/interp.blood`, `cell.blood`: patterns may be hundreds deep and one inside itself ends, cells much bigger than their step
+  keep all that reaches it, and what blends in a small cell blends with the page.
+- `pkg/engine/interp.blood`, `text.blood`: letters too small for a pixel to tell add up as ink, strips of pictures thinner than a pixel
+  cover those under them, and translucent letters filled with a pattern do not show through one another.
+- `pkg/engine/image.blood`, `area.blood`: /Decode is read as the standard says for palettes, Lab and JPEG 2000, and holes of 16 bits
+  compare both bytes.
+- `pkg/engine/area.blood`, `image.blood`, `pkg/cos/filter.blood`: big pictures, one after another, use the same memory, and inline ones
+  are unpacked only as far as their size says.
+- `pkg/engine/res.blood`: stitched functions of up to 65,536 pieces, and very long blanks in the content become one.
 
 The list is not complete: `git log -- engine` has every change since the copy.

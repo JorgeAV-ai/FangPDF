@@ -40,6 +40,8 @@ struct Font {
     paths: Vec<geo.Path> = [],
     /// Bounds of the control points of every path, as it is.
     boxes: Vec<geo.Rect> = [],
+    /// The part of its box that each fills, or less than nothing if nobody has asked.
+    shares: Vec<f64> = [],
     unicode: Option<font.CMap> = .None,
 }
 fn Font.new() -> Font { Font { face: .None, cid_widths: Map.new(), cid_v: Map.new(), outlines: Map.new() } }
@@ -415,7 +417,7 @@ fn file_part(fd: std.os.Fd, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } {
 }
 
 /// Maps of the file built one on another that are followed.
-const CMAPS_DEEP: u32 = 8
+const CMAPS_DEEP: u32 = 32
 fn own_cmap(mut d: cos.Doc, o: cos.Obj, depth: u32) -> font.CMap needs { std.tasks.Tasks } {
     let s = read(mut d, o, 67_108_864)
     let u = d.get(o, "UseCMap")
@@ -562,6 +564,16 @@ fn Font.bounds(f: Font, k: u64, m: geo.Mat) -> geo.Rect {
     // Without a turn the ends stay the ends.
     if (m.b != 0.0 || m.c != 0.0) && (m.a != 0.0 || m.d != 0.0) { return f.paths[k].bounds(m) ?? geo.Rect {} }
     f.boxes[k].transform(m)
+}
+/// The part of its box that outline `k` fills.
+fn Font.share(mut f: Font, k: u64) -> f64 {
+    while f.shares.len() <= k { f.shares.push(-1.0) }
+    if f.shares[k] < 0.0 {
+        let b = f.boxes[k]
+        let full = (b.x1 - b.x0) * (b.y1 - b.y0)
+        f.shares[k] = if full > 0.0 { std.f64.min(ink_of(f.paths[k]) / full, 1.0) } else { 0.0 }
+    }
+    f.shares[k]
 }
 /// Index of the outline of `gid` in `paths`.
 fn Font.glyph(mut f: Font, gid: u32) -> u32 needs { std.sys.Fs } {

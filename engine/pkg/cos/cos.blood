@@ -41,6 +41,8 @@ pub struct Doc {
     pub worked: Map<u64, Vec<u8>>
     /// Room of a stream that nobody needs any longer, for the next one: pages may have thousands of small images.
     pub spare: Vec<u8> = []
+    /// The same of a big picture, for another that takes as much.
+    pub big: Vec<u8> = []
     /// Streams decoded before they are asked for, by where they start: see [[Doc.fetch]].
     priv fetched: Vec<(u64, Decoded)> = []
     /// Bytes of contents read as part of objects that never end: see [[LOST_MAX]].

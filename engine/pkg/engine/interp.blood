@@ -2,8 +2,9 @@
 namespace engine
 
 const MAX_DEPTH: u32 = 640
-/// What a pattern, a soft mask or a letter inside another counts for: they take far more of the stack than a form.
-const STEEP: u32 = 9
+/// What a pattern, a soft mask or a letter inside another counts for: they take up to twice the stack of a form, which overflows
+/// at some 790 forms.
+const STEEP: u32 = 2
 const MAX_ITEMS: u64 = 24_000_000
 const MAX_STATES: u64 = 65_536
 /// Interpretation stops here and the page shows what it has: better late than never. Content that is really there, byte by
@@ -65,6 +66,11 @@ pub struct Ctx {
     /// Pixels of the surface to one of the page, each way.
     zoom: f64 = 1.0,
     pending: Vec<Pending> = [],
+    grains: Grains,
+    /// How much was spent on [[Ctx.cell_mixes]].
+    mixed: f64 = 0.0,
+    /// Contents of forms that are mostly blanks, without them.
+    long: Vec<(u64, Vec<u8>)> = [],
     /// Graphics states by name, for when they come again.
     looks: Looks = Looks {},
     /// The last soft masks read, and which of them goes next.
@@ -213,7 +219,7 @@ pub struct Ctx {
 }
 fn Ctx.new() -> Ctx {
     Ctx {
-        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), starts: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), font_twins: Map.new(), cells: Map.new(), twins: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), parted: Set.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), inked: Map.new(), raw: [], shadings: Map.new(), once: Set.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
+        grains: Grains { ink: Map.new() }, book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), starts: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), font_twins: Map.new(), cells: Map.new(), twins: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), parted: Set.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), inked: Map.new(), raw: [], shadings: Map.new(), once: Set.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
         faint: Map.new(), inlines: Map.new(), shades: Map.new(), keep: Keep.new(), base: geo.Mat.identity(), places: [], deadline: color.Due.after(std.perf.now_ns(), MAX_NS),
     }
 }
@@ -231,6 +237,7 @@ fn ref_key(o: cos.Obj) -> u64 {
 // ---- painting ----
 
 fn Ctx.push(mut c: Ctx, one: Item) {
+    if c.grains.s is .Some(_) { c.grind() }
     let it = one
     it.box = c.seen_box(it.smask, it.box)
     if c.items.len() < MAX_ITEMS && !it.box.is_empty() && c.hidden == 0 { c.items.push(it); if !(it.blend is .Normal) { c.blended = true } }
@@ -245,6 +252,7 @@ const LETTER_STEP: f64 = 0.05
 /// `x`: where it is written. One that does not move on starts another item: text written over itself is then in equal ones,
 /// which [[Book.fold_repeats]] finds.
 fn Ctx.push_letter(mut c: Ctx, one: Item, x: f64) {
+    if c.grains.s is .Some(_) { c.grind() }
     let n = c.items.len()
     if n < CROWDED { c.push(one); return }
     let last = c.items[n - 1]
@@ -411,10 +419,31 @@ const TOL: f64 = 0.05
 /// The visible area with room for anti-aliasing at its border.
 fn roomy(b: geo.IRect) -> geo.IRect { geo.IRect { x0: b.x0 - 4, y0: b.y0 - 4, x1: b.x1 + 4, y1: b.y1 + 4 } }
 const MAX_DIRECT: u64 = 6000
+/// Most bytes of content run on a page for cells that blend with it.
+const MIXING_MOST: f64 = 4.0e6
+/// Does some graphics state of `res` blend?
+fn Ctx.cell_mixes(c: Ctx, mut d: cos.Doc, res: cos.Obj) -> bool {
+    let list = d.get(res, "ExtGState")
+    for i in 0..std.num.min(d.dict_len(list), 64) {
+        let (_, raw) = d.dict_at(list, i)
+        let o = d.resolve(raw)
+        let m = d.get(o, "BM")
+        if m is .Name(_) && !((blend_of(d.name(m)) ?? .Normal) is .Normal) { return true }
+    }
+    false
+}
 /// A letter with no side longer than this many pixels: tens of thousands of them on one pixel would not change it.
 const NOTHING: f64 = 0.0003
 
 fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Item, ink: Ink, alpha: f32, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    // As with forms, one inside itself is an error.
+    let id = ref_key(ink.pattern)
+    if id != 0 && c.within.contains(id) { return }
+    c.within.push(id)
+    c.paint_with(mut d, res, s, it, ink, alpha, depth)
+    let _ = c.within.try_pop()
+}
+fn Ctx.paint_with(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Item, ink: Ink, alpha: f32, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     if depth > MAX_DEPTH || c.late() { return }
     let p = ink.pattern
     let m = matrix_of(mut d, p, "Matrix").then(c.places[ink.place.to_u64()])
@@ -427,15 +456,18 @@ fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Ite
         let .Some(g) = load_shading(mut d, res, sh, 0.1 / std.f64.max(1.0e-12, m.mean_scale())) else { return }
         let gs = d.get(p, "ExtGState")
         let k = if is_dict(gs) { number_of(mut d, gs, "ca", 1.0).to_f32() } else { 1.0f32 }
+        // It is painted as `sh` would with that state (ISO 32000-1, 11.6.7).
+        let mode = if is_dict(gs) { d.get(gs, "BM") } else { cos.Obj.Null }
+        let own: Blend = if mode is .Name(_) { blend_of(d.name(mode)) ?? .Normal } else { .Normal }
         let whose = d.get_raw(p, "Shading")
         c.share_ramp(mut d, res, whose, mut g, m)
         if g.ready is .None { ready_shade(mut g, inv, m) }
         // Those that depend on the area painted stay apart.
-        if key.0 != 0 && !(g.geometry is .Plane { .. }) { c.filled.insert(key, (c.book.sources.len().to_u32(), k)) }
+        if key.0 != 0 && (own is .Normal) && !(g.geometry is .Plane { .. }) { c.filled.insert(key, (c.book.sources.len().to_u32(), k)) }
         c.book.sources.push(.Shade(Box.new(ShadeUse { shading: move g, inv: inv, fwd: m })))
         let at = (c.book.sources.len() - 1).to_u32()
         let seen = c.reached(at, m, it.box)
-        c.push(Item { source: at, alpha: alpha * k, box: seen, ..it })
+        c.push(Item { source: at, alpha: alpha * k, box: seen, blend: if it.blend is .Normal { own } else { it.blend }, ..it })
         return
     }
     if !(p is .Stream(_)) { return }
@@ -481,9 +513,13 @@ fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Ite
         } }
         seen <= if dw >= 256.0 && dh >= 256.0 { 64 } else { 30 }
     }
+    // What blends in a cell does it with the page (11.6.7), which a texture knows nothing of. Nor can seams be drawn apart then, so
+    // each step goes to whole pixels, and that takes straight ones.
+    let whole = false
+    if !few && square_on(m) && dw >= 3.0 && dh >= 3.0 && count * (st.data.len() + 64).to_f64() < MIXING_MOST && c.cell_mixes(mut d, r) { c.mixed += count * (st.data.len() + 64).to_f64(); few = c.mixed < MIXING_MOST; whole = few }
     if few && c.direct < MAX_DIRECT && dw >= 3.0 && dh >= 3.0 {
         // One on its own, in the page's content, is no more than any other drawing.
-        if met > 1.0 || c.nest > 0 { c.direct += met.to_u64() }
+        if (met > 1.0 || c.nest > 0) && met < MAX_DIRECT.to_f64() { c.direct += met.to_u64() }
         // Few enough: run the cell once per tile, exactly where it goes.
         let q = State { ctm: m, clip: s.clip, clip_box: s.clip_box }
         let e = rast.Edges.new()
@@ -501,6 +537,7 @@ fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Ite
             for i in 0..(i1 - i0 + 1.0).to_u64() {
                 let t = geo.Mat.translate((i0 + i.to_f64()) * xs, (j0 + j.to_f64()) * ys).then(m)
                 if cell.transform(t).cover().meet(q.clip_box).is_empty() { continue }
+                if whole { t = to_pixels_whole(t, geo.Rect { x0: cell.x0, y0: cell.y0, x1: cell.x0 + xs, y1: cell.y0 + ys }) }
                 let from = c.items.len().to_u32()
                 let own = c.run_cell(mut d, r, st.data, t, cell, q, ink, colored, depth)
                 if own != NONE && apart { cells.push(Patch { from: from, to: c.items.len().to_u32(), shape: c.book.clips[own.to_u64()].shape, clip: own }) }
@@ -527,6 +564,16 @@ fn Ctx.paint_pattern(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Ite
         return
     }
     c.repeat(mut d, it, motif, inv, dw, dh)
+}
+
+/// `t`, straight, so changed that `step` goes from whole pixel to whole pixel. Steps side by side still are.
+fn to_pixels_whole(t: geo.Mat, step: geo.Rect) -> geo.Mat {
+    let r = step.transform(t)
+    let (x, y) = (std.f64.floor(r.x0 + HALF), std.f64.floor(r.y0 + HALF))
+    let (w, h) = (std.f64.floor(r.x1 + HALF) - x, std.f64.floor(r.y1 + HALF) - y)
+    if !(w >= 1.0 && h >= 1.0 && r.x1 > r.x0 && r.y1 > r.y0) { return t }
+    let (a, d) = (w / (r.x1 - r.x0), h / (r.y1 - r.y0))
+    t.then(geo.Mat { a: a, d: d, e: x - r.x0 * a, f: y - r.y0 * d })
 }
 
 /// Answers the clip of the cell's box, unless it does not cut anything.
@@ -570,6 +617,7 @@ fn Ctx.seal(mut c: Ctx, move saved: Vec<Item>) -> u32 needs { std.tasks.Tasks, s
 // ---- transparency groups ----
 
 fn Ctx.open_group(mut c: Ctx, s: State, isolated: bool, knockout: bool, alpha: f32, box: geo.IRect) -> u32 {
+    c.grind()
     // `push` leaves out what does not fit, but a group needs both its ends.
     if c.items.len() >= MAX_ITEMS { c.stopped = true }
     c.items.push(Item { op: .Push, blend: s.blend, isolated: isolated, knockout: knockout, clip: s.clip, smask: s.smask, alpha: alpha, box: c.seen_box(s.smask, box), even_odd: c.blended, smooth: c.knock })
@@ -578,6 +626,7 @@ fn Ctx.open_group(mut c: Ctx, s: State, isolated: bool, knockout: bool, alpha: f
     (c.items.len() - 1).to_u32()
 }
 fn Ctx.close_group(mut c: Ctx, at: u32) {
+    c.grind()
     let k = at.to_u64()
     let p = c.items[k]
     let inner = c.blended
@@ -616,7 +665,7 @@ fn blend_of(n: str) -> Option<Blend> {
 }
 
 fn Ctx.set_state(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, mut s: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
-    for i in 0..std.num.min(d.dict_len(o), 64) {
+    for i in 0..std.num.min(d.dict_len(o), 4096) {
         let (key, raw) = d.dict_at(o, i)
         let v = d.resolve(raw)
         let n = d.num(v)
@@ -674,7 +723,7 @@ fn Looks.has(mut k: Looks, res: cos.Obj, name: [u8]) -> bool {
 /// `s` is what came out of [[Ctx.set_state]] with `o`. A few are remembered; those of another page of resources go the same way.
 fn Looks.keep(mut k: Looks, mut d: cos.Doc, res: cos.Obj, name: [u8], o: cos.Obj, s: State) {
     let says: u32 = 0
-    for i in 0..std.num.min(d.dict_len(o), 64) {
+    for i in 0..std.num.min(d.dict_len(o), 4096) {
         let (key, raw) = d.dict_at(o, i)
         let v = d.resolve(raw)
         // Something that is not a number leaves what there was.
@@ -708,7 +757,31 @@ fn Ctx.set_dash(mut c: Ctx, mut s: State, move a: Vec<f64>, phase: f64) {
     if c.dashes.is_empty() || c.dashes[c.dashes.len() - 1] != a { c.dashes.push(move a) }
     s.dash = (c.dashes.len() - 1).to_u32()
 }
-fn Ctx.dash_of(c: Ctx, s: State) -> Vec<f64> { if s.dash == NONE { [] } else { c.dashes[s.dash.to_u64()].clone() } }
+/// The dashes for `p`. Of a long list, only as many as it can go through: each stroke has its own copy.
+fn Ctx.dash_for(c: Ctx, s: State, p: geo.Path) -> Vec<f64> {
+    if s.dash == NONE { return [] }
+    let all = c.dashes[s.dash.to_u64()].view_of()
+    if all.len() <= DASHES_FEW || !(s.phase >= 0.0) { return all.to_vec() }
+    // No subpath is longer than all the lines between its points, back to the first.
+    let way = s.phase
+    let (x, y) = (0.0f64, 0.0f64)
+    let i: u64 = 0
+    while i + 1 < p.pts.len() {
+        let (u, v) = (p.pts[i], p.pts[i + 1])
+        if i > 0 { way += 2.0 * (std.f64.abs(u - x) + std.f64.abs(v - y)) }
+        x = u
+        y = v
+        i += 2
+    }
+    let n: u64 = 0
+    let sum = 0.0
+    while n + 1 < all.len() && sum <= way { sum += all[n] + all[n + 1]; n += 2 }
+    // To the end and round again, or nothing is as it should be.
+    if n + 2 >= all.len() || !(sum > way) { return all.to_vec() }
+    all[0..n + 2].to_vec()
+}
+/// Lists of dashes this short are copied whole.
+const DASHES_FEW: u64 = 64
 
 /// A soft mask of the page and all that what it draws depends on, besides its own objects.
 struct Veil { o: cos.Obj, res: cos.Obj, at: VeilPlace, within: Vec<u64>, id: u32 }
@@ -753,6 +826,7 @@ fn Ctx.load_smask(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, s: State
             for i in 0..256u64 { f.eval_with([i.to_f64() / 255.0], mut ws, mut r); table.push(if r.len() > 0 { std.f64.clamp(r[0] * 255.0 + 0.5, 0.0, 255.0).to_u8() } else { i.to_u8() }) }
         }
     }
+    c.grind()
     let saved = std.mem.take(mut c.items)
     let blended = c.blended
     let hidden = c.hidden
@@ -852,6 +926,7 @@ fn Ctx.tile(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
     let to = geo.Mat { a: kw / (r.x1 - r.x0), d: kh / (r.y1 - r.y0), e: z - r.x0 * kw / (r.x1 - r.x0), f: z - r.y0 * kh / (r.y1 - r.y0) }
     let at = c.tiles.get_cloned(key) ?? NONE
     if at == NONE {
+        c.grind()
         let saved = std.mem.take(mut c.items)
         let blended = c.blended
         c.blended = false
@@ -944,6 +1019,7 @@ fn Ctx.echo(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
         if room.is_empty() || room.w() > ECHO_SIDE || room.h() > ECHO_SIDE { return false }
         // Drawn from 0, 0 on.
         let to = geo.Mat { e: px - ix - room.x0.to_f64(), f: py - iy - room.y0.to_f64(), ..m }
+        c.grind()
         let saved = std.mem.take(mut c.items)
         let blended = c.blended
         let size = c.size
@@ -1002,13 +1078,15 @@ fn Ctx.form(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
     let opaque = outer.fill_alpha >= 1.0 && (outer.blend is .Normal) && outer.smask == NONE
     let alone = d.name(gs) == "Transparency"
     let isolated = alone && flag_of(mut d, gk, "I", false)
+    // Without a group its lines bring their own opacity.
+    let even = alone || opaque && outer.line_alpha >= 1.0
     // In a knockout group every object starts from the backdrop again, so its content cannot be drawn on its own.
     let own = alone && flag_of(mut d, gk, "K", false)
     let was = c.under
     let knock = own || c.knock || c.under
     if !bare && c.hidden == 0 && isolated && !knock && (if c.dense { c.grouped(mut d, res, f, outer, depth) } else { c.fine(mut d, res, f, outer, depth) }) { return }
-    if !bare && c.hidden == 0 && (alone || opaque) && !knock && c.tile(mut d, res, f, outer, isolated, depth) { return }
-    if !bare && c.hidden == 0 && (alone || opaque) && !knock && c.echo(mut d, res, f, outer, isolated, depth) { return }
+    if !bare && c.hidden == 0 && even && !knock && c.tile(mut d, res, f, outer, isolated, depth) { return }
+    if !bare && c.hidden == 0 && even && !knock && c.echo(mut d, res, f, outer, isolated, depth) { return }
     let id = ref_key(f)
     let before = c.items.len()
     c.letter.shape = NONE
@@ -1065,6 +1143,14 @@ fn Ctx.form_content(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s: Sta
     if s.clip_box.is_empty() || (id != 0 && c.within.contains(id)) { return }
     let own = d.get(f, "Resources")
     let st = read(mut d, f, MAX_STREAM)
+    if st.data.len() >= 67_108_864 && !st.complete {
+        let k = c.long.len()
+        for i in 0..c.long.len() { if c.long[i].0 == id && id != 0 { k = i; break } }
+        if k == c.long.len() { c.long.push((id, squeezed(mut d, f))) }
+        if !c.long[k].1.is_empty() { st.data = c.long[k].1.clone() }
+        // Another one as long may come: only what is short is kept.
+        if c.long[k].1.len() > 1 << 20 { let _ = c.long.try_pop() }
+    }
     let base = c.base
     c.base = s.ctm
     c.within.push(id)
@@ -1085,7 +1171,11 @@ fn Ctx.form_body(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s0: State
 /// Draws an image on the unit square. Rasters are kept by identity, so an image used again is not decoded again.
 fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Option<cos.Decoded>, s: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let e = rast.square_in(s.ctm, roomy(s.clip_box))
-    if c.masked && square_on(s.ctm) { e = fullpixels(s.ctm, roomy(s.clip_box), true) }
+    if square_on(s.ctm) {
+        // Strips thinner than a pixel are many, one beside another: each goes to whole pixels, or they would all show through.
+        let r = geo.Rect { x1: 1.0, y1: 1.0 }.transform(s.ctm)
+        if c.masked || r.x1 - r.x0 < 0.5 || r.y1 - r.y0 < 0.5 { e = fullpixels(s.ctm, roomy(s.clip_box), true) }
+    }
     let box = e.box.meet(s.clip_box)
     if box.is_empty() || c.hidden > 0 || c.late() { return }
     let m = s.ctm
@@ -1349,26 +1439,36 @@ fn Ctx.text_knock(mut c: Ctx, mut t: TextState) {
     let blends = false
     let first = c.items[from]
     let same = true
-    for it in c.items.view_of()[from..n] {
-        if !(it.op is .Fill | .Text) || it.source != NONE || it.smask != NONE { return }
+    // A letter filled with the cells of a pattern is a group.
+    let all: Vec<Item> = []
+    let i = from
+    while i < n {
+        let it = c.items[i]
+        if !(it.op is .Fill | .Text | .Push) || it.smask != NONE { return }
+        i = if it.op is .Push { it.mate.to_u64() + 1 } else { i + 1 }
+        all.push(it)
+        if it.op is .Push { same = false }
         if !(it.blend is .Normal) { blends = true }
         if it.alpha < 1.0 || !(it.blend is .Normal) { clear = true }
-        if it.alpha != first.alpha || it.rgb != first.rgb { same = false }
+        if it.alpha != first.alpha || it.rgb != first.rgb || it.source != NONE { same = false }
     }
-    if !clear || !c.letters_meet(from) { return }
+    if !clear || !letters_meet(all) { return }
     let box = c.painted(from)
     let own = c.items.view_of()[from..n].to_vec()
     // Letters of one color and opacity give the same opaque in a group with that opacity, and nothing has to be taken away.
     let plain = same && !blends
     c.items.truncate(from)
     c.items.push(Item { op: .Push, isolated: !blends, knockout: !plain, alpha: if plain { first.alpha } else { 1.0 }, box: box, smooth: true, mate: n.to_u32() + 1 })
-    for it in own { c.items.push(if plain { Item { alpha: 1.0, ..it } } else { it }) }
+    for it in own {
+        let q = if plain { Item { alpha: 1.0, ..it } } else { it }
+        if q.op is .Push | .Pop { q.mate += 1 }
+        c.items.push(q)
+    }
     c.items.push(Item { op: .Pop, mate: from.to_u32(), box: box })
     c.letter.shape = NONE
 }
-/// Whether a translucent item from `from` on falls on another by more than the border that neighbours share.
-fn Ctx.letters_meet(c: Ctx, from: u64) -> bool {
-    let all = c.items.view_of()[from..c.items.len()]
+/// Whether a translucent item of `all` falls on another by more than the border that neighbours share.
+fn letters_meet(all: [Item]) -> bool {
     let order: Vec<(i32, u32)> = [(all[i].box.x0, i.to_u32()) for i in 0..all.len()]
     order.sort()
     // Those that are still open at this column. None of them meet, so they are few.
@@ -1395,6 +1495,58 @@ fn Ctx.letters_meet(c: Ctx, from: u64) -> bool {
 /// Letters one over another in a column that are compared; with more they are taken to meet.
 const OPEN_MOST: u64 = 512
 
+/// Letters so small that a pixel has no number for the ink of one: what they leave in each pixel, until something else is painted.
+struct Grains { s: Option<State> = .None, ink: Map<u64, f64> }
+fn Ctx.grain_of(mut c: Ctx, s: State, x: f64, y: f64, area: f64) {
+    let b = s.clip_box
+    if !(x >= b.x0.to_f64() && y >= b.y0.to_f64() && x < b.x1.to_f64() && y < b.y1.to_f64()) { return }
+    let goes = if c.grains.s is .Some(q) { q.fill.rgb == s.fill.rgb && q.fill_alpha == s.fill_alpha && q.clip == s.clip && q.smask == s.smask && q.blend == s.blend } else { false }
+    if !goes { c.grind(); c.grains.s = .Some(s) }
+    let key = (y.to_u64() << 32) | x.to_u64()
+    c.grains.ink.insert(key, (c.grains.ink.get_cloned(key) ?? 0.0) + area)
+}
+/// Paints the letters that were only noted down: each pixel as covered as they cover it.
+fn Ctx.grind(mut c: Ctx) {
+    let .Some(s) = c.grains.s else { return }
+    c.grains.s = .None
+    let all: Vec<u64> = c.grains.ink.keys()
+    all.sort()
+    let p = geo.Path.new()
+    for k in all { p.rect((k & 0xffff_ffff).to_f64(), (k >> 32).to_f64(), std.f64.min(c.grains.ink.get_cloned(k) ?? 0.0, 1.0), 1.0) }
+    c.grains.ink.clear()
+    let e = rast.flatten_in(p, geo.Mat.identity(), TOL, roomy(s.clip_box))
+    let box = e.box.meet(s.clip_box)
+    if box.is_empty() { return }
+    let shape = c.shape(move e)
+    c.push(Item { op: .Fill, blend: s.blend, shape: shape, clip: s.clip, smask: s.smask, alpha: s.fill_alpha, rgb: s.fill.rgb, box: box })
+}
+/// The area inside an outline, its curves taken as eight lines.
+fn ink_of(p: geo.Path) -> f64 {
+    let sum = 0.0
+    let (sx, sy, x, y) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    let i: u64 = 0
+    for o in p.ops {
+        if o == geo.MOVE { sum += x * sy - sx * y; x = p.pts[i]; y = p.pts[i + 1]; sx = x; sy = y; i += 2 }
+        else if o == geo.LINE { let (u, v) = (p.pts[i], p.pts[i + 1]); sum += x * v - u * y; x = u; y = v; i += 2 }
+        else if o == geo.CUBIC {
+            let (x0, y0) = (x, y)
+            for k in 1..9u32 {
+                let t = k.to_f64() / 8.0
+                let w = 1.0 - t
+                let (a, b, e, f) = (w * w * w, 3.0 * w * w * t, 3.0 * w * t * t, t * t * t)
+                let u = a * x0 + b * p.pts[i] + e * p.pts[i + 2] + f * p.pts[i + 4]
+                let v = a * y0 + b * p.pts[i + 1] + e * p.pts[i + 3] + f * p.pts[i + 5]
+                sum += x * v - u * y
+                x = u
+                y = v
+            }
+            i += 6
+        }
+    }
+    sum += x * sy - sx * y
+    std.f64.abs(sum) / 2.0
+}
+
 fn Ctx.draw_glyph(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, mut t: TextState, fi: u64, gid: u32, m: geo.Mat, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let k = c.fonts[fi].glyph(gid).to_u64()
     if c.fonts[fi].paths[k].is_empty() { return }
@@ -1406,6 +1558,10 @@ fn Ctx.draw_glyph(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, mut t: Tex
         let v = roomy(s.clip_box)
         let g = c.fonts[fi].bounds(k, m)
         if mode == 0 && !bold && g.x1 - g.x0 < NOTHING && g.y1 - g.y0 < NOTHING { return }
+        if mode == 0 && !bold && g.x1 - g.x0 < 0.25 && g.y1 - g.y0 < 0.25 && (g.x1 - g.x0) * (g.y1 - g.y0) < 0.0078125 && (s.fill.pattern is .Null) && !s.fill.none && c.hidden == 0 {
+            c.grain_of(s, (g.x0 + g.x1) / 2.0, (g.y0 + g.y1) / 2.0, c.fonts[fi].share(k) * (g.x1 - g.x0) * (g.y1 - g.y0))
+            return
+        }
         let q = Pending { at: 0, font: fi.to_u32(), glyph: k.to_u32(), m: m, view: v }
         c.paint_shape(mut d, res, s, move q, g.cover(), false, s.fill, s.fill_alpha, depth)
         if bold {
@@ -1434,7 +1590,7 @@ fn Ctx.draw_glyph(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, mut t: Tex
 }
 
 fn Ctx.stroke_path(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move p: geo.Path, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
-    let pen: Option<rast.Stroke> = .Some(rast.Stroke { width: s.width, cap: s.cap, join: s.join, miter: s.miter, dash: c.dash_of(s), phase: s.phase, hair: c.hair })
+    let pen: Option<rast.Stroke> = .Some(rast.Stroke { width: s.width, cap: s.cap, join: s.join, miter: s.miter, dash: c.dash_for(s, p), phase: s.phase, hair: c.hair })
     if s.cap is .Square { p = drop_points(move p); if p.is_empty() { return } }
     let b = reach(p, s.ctm, pen)
     c.paint_shape(mut d, res, s, Pending { at: 0, path: .Some(Box.new(move p)), m: s.ctm, view: roomy(s.clip_box), pen: pen_of(move pen) }, b, false, s.line, s.line_alpha, depth)
@@ -1568,7 +1724,9 @@ struct Frame {
     text: Vec<u8> = [],
     // Array items between brackets, for TJ and d.
     list: Vec<Tok> = [],
+    /// The last name of the operands, and the one before.
     name: (u64, u64),
+    tag: (u64, u64),
     last: cos.Obj = .Null,
     str_: (u64, u64),
     path: geo.Path,
@@ -1587,7 +1745,7 @@ struct Frame {
 @derive(Copy)
 struct Dry { len: u64 = 0, from: [u64; 2] = [0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff] }
 fn Frame.new(s: State) -> Frame {
-    Frame { name: (0, 0), str_: (0, 0), dry: Dry {}, s: s, path: geo.Path.new(), t: TextState { tm: geo.Mat.identity(), lm: geo.Mat.identity(), clip: [], clip_box: geo.IRect {}, clipping: false } }
+    Frame { name: (0, 0), tag: (0, 0), str_: (0, 0), dry: Dry {}, s: s, path: geo.Path.new(), t: TextState { tm: geo.Mat.identity(), lm: geo.Mat.identity(), clip: [], clip_box: geo.IRect {}, clipping: false } }
 }
 
 /// Streams at least this long are tokenized in parallel first.
@@ -1621,6 +1779,7 @@ fn Ctx.read_on(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame
             if !c.play_all(mut d, res, src, mut f, move some, w.done(src), depth) { break }
         }
     }
+    c.grind()
 }
 /// `last`: nothing comes after these tapes. False when the page has to stop.
 fn Ctx.play_all(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, move all: Vec<Tape>, last: bool, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
@@ -1822,7 +1981,7 @@ fn Ctx.step(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, m
         match tok {
             .End => { if c.more { f.loose = true; f.left = begin }; return false },
             .Num(x) => { if inside { f.list.push(tok) } else { if f.num.len() >= STACK { f.num.clear() }; f.num.push(x) } },
-            .Name { a, b } => { f.name = (a, b); named = true },
+            .Name { a, b } => { f.tag = if named { f.name } else { (a, a) }; f.name = (a, b); named = true },
             .Str { a, b } => { if inside { f.list.push(tok) } else { f.str_ = (a, b) } },
             .Open => { inside = true; f.list.clear() },
             .Shut => { inside = false },
@@ -1954,7 +2113,7 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
         .Do => c.xobject(mut d, res, cos.name_text(src[f.name.0..f.name.1]), f.s, depth),
         .Inline => {},
         .BeginText => { f.t.tm = geo.Mat.identity(); f.t.lm = geo.Mat.identity(); f.t.clip.clear(); f.t.clipping = false; f.t.from = c.items.len(); f.t.last = f.t.from; f.t.mixed = false },
-        .EndText => { c.text_knock(mut f.t); if f.t.clipping {
+        .EndText => { c.grind(); c.text_knock(mut f.t); if f.t.clipping {
             f.t.clipping = false
             if f.t.clip.is_empty() { f.s.clip_box = geo.IRect {} } else {
                 let e = rast.Edges { lines: std.mem.take(mut f.t.clip), box: f.t.clip_box }
@@ -1996,7 +2155,8 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
         .BeginProps => if f.marks.len() < MAX_STATES {
             // Tag and properties: `name` holds the last name read, so /OC /MC0 BDC leaves MC0 there.
             let hide = false
-            if f.last is .Null {
+            // Only under that tag is it a layer (ISO 32000-1, 8.11.3.2).
+            if f.last is .Null && std.bytes.eq(src[f.tag.0..f.tag.1], b"OC") {
                 let pl = d.get(res, "Properties")
                 let raw = d.get_raw(pl, cos.name_text(src[f.name.0..f.name.1]))
                 if !(raw is .Null) { let o = d.resolve(raw); let ty = d.get(o, "Type"); let tn = d.name(ty); if tn == "OCG" || tn == "OCMD" { hide = !d.oc_visible(raw) } }
@@ -2026,13 +2186,15 @@ fn Ctx.inline_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], at: u64
     if !is_dict(o) { return std.num.max(p, at) }
     let (begin, end, after) = inline_span(mut d, res, src, p, o, mut dry)
     if c.more && end == src.len() { c.torn = true; return at }
-    let q = d.decode_with(o, src[begin..end], MAX_STREAM)
+    // Eight times what its samples take leaves room for spaces of many colors, whose names say nothing here.
+    let most = std.num.min(image_limit(mut d, o) * 8, MAX_STREAM)
+    let q = d.decode_with(o, src[begin..end], most)
     // Data that breaks off may have an EI of its own inside: compressed data says itself where it ends.
-    if !q.complete { if inline_rest(mut d, o, src, begin, end) is .Some(e) {
+    if !q.complete && q.data.len() < most { if inline_rest(mut d, o, src, begin, end) is .Some(e) {
         end = e.0
         after = e.1
         d.spare = std.mem.take(mut q.data)
-        q = d.decode_with(o, src[begin..end], MAX_STREAM)
+        q = d.decode_with(o, src[begin..end], most)
     } }
     if again && c.inline_bytes < INLINES_MOST && is_stencil(mut d, o) && (q.codec is .None | .Fax(_)) {
         let w = std.num.max(0, image_int(mut d, o, "Width", "W", 0)).to_u64()

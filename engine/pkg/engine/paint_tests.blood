@@ -1,0 +1,113 @@
+/// What patterns, tiny letters, thin strips and odd images leave on a page.
+namespace engine
+
+fn motif_of(n: u64, box: str, x: str, y: str, res: str, c: str) -> str { "$n 0 obj<</PatternType 1/PaintType 1/TilingType 1/BBox[$box]/XStep $x/YStep $y/Resources<<$res>>/Length ${c.len()}>>stream\n$c\nendstream endobj\n" }
+fn close_to(a: [u8; 3], b: [u8; 3], most: i32) -> bool {
+    for i in 0..3u64 { if std.num.max(a[i], b[i]).to_i32() - std.num.min(a[i], b[i]).to_i32() > most { return false } }
+    true
+}
+
+test "marks in far corners of a cell much bigger than its step are all there" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let v = shot("", "/Pattern<</P 10 0 R>>", "/Pattern cs /P scn 0 0 100 100 re f", motif_of(10, "0 0 1000 1000", "10", "10", "", "1 0 0 rg 0 0 5 10 re f 0 0 1 rg 995 990 5 10 re f"))
+        assert at(v, 42, 50) == [255u8, 0, 0] && at(v, 47, 50) == [0u8, 0, 255]
+    }
+}
+
+test "what blends in a small cell blends with the page" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let v = shot("", "/Pattern<</P 10 0 R>>", "0 1 0 rg 0 0 100 100 re f /Pattern cs /P scn 0 0 100 100 re f", motif_of(10, "0 0 5 5", "5", "5", "/ExtGState<</D<</BM/Difference>>>>", "/D gs 1 1 0 rg 0 0 5 5 re f"))
+        assert close_to(at(v, 52, 52), [255, 0, 0], 2)
+        // Steps that are not of whole pixels leave no seams.
+        let w = shot("", "/Pattern<</P 10 0 R>>", "0 1 0 rg 0 0 100 100 re f /Pattern cs /P scn 0 0 100 100 re f", motif_of(10, "0 0 5.3 5.3", "5.3", "5.3", "/ExtGState<</D<</BM/Difference>>>>", "/D gs 1 1 0 rg 0 0 5.3 5.3 re f"))
+        for k in 10..90u64 { assert close_to(at(w, k, 52), [255, 0, 0], 2) && close_to(at(w, 52, k), [255, 0, 0], 2) }
+    }
+}
+
+test "patterns two hundred deep are drawn, and one inside itself ends" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let use_ = "/Pattern cs /P scn 0 0 100 100 re f"
+        let more = ""
+        for i in 0..200u64 { more.push(if i == 199 { motif_of(10 + i, "0 0 100 100", "200", "200", "", "1 0 0 rg 0 0 100 100 re f") } else { motif_of(10 + i, "0 0 100 100", "200", "200", "/Pattern<</P ${11 + i} 0 R>>", use_) }) }
+        assert at(shot("", "/Pattern<</P 10 0 R>>", use_, more), 50, 50) == [255u8, 0, 0]
+        let v = shot("", "/Pattern<</P 10 0 R>>", use_, motif_of(10, "0 0 100 100", "200", "200", "/Pattern<</P 10 0 R>>", "0 0 1 rg 0 0 50 100 re f $use_"))
+        assert at(v, 25, 50) == [0u8, 0, 255]
+    }
+}
+
+test "a shading pattern paints with the blend mode of its own state" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let p = "10 0 obj<</PatternType 2/ExtGState<</BM/Multiply>>/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Extend[true true]/Function<</FunctionType 2/Domain[0 1]/N 1/C0[1 0 1]/C1[1 0 1]>>>>>>endobj\n"
+        let v = shot("", "/Pattern<</P 10 0 R>>", "1 1 0 rg 0 0 100 100 re f /Pattern cs /P scn 0 0 100 100 re f", p)
+        assert close_to(at(v, 50, 50), [255, 0, 0], 1)
+    }
+}
+
+test "strips thinner than a pixel cover those under them" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let c = ""
+        for color in ["A", "B"] { for i in 0..1000u64 { c.push("q 100 0 0 .1 0 ${i / 10}.${i % 10} cm /$color Do Q ") } }
+        let one = dot(10, "FF0000")
+        one.push(dot(11, "0000FF"))
+        let v = shot("", "/XObject<</A 10 0 R/B 11 0 R>>", c, one)
+        for y in 5..95u64 { assert at(v, 50, y) == [0u8, 0, 255] }
+    }
+}
+fn dot(n: u64, hex: str) -> str { "$n 0 obj<</Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode/Length 7>>stream\n$hex>\nendstream endobj\n" }
+
+fn pair(extra: str, data: str) -> str { "10 0 obj<</Type/XObject/Subtype/Image/Width 2/Height 1$extra/Filter/ASCIIHexDecode/Length ${data.len()}>>stream\n$data\nendstream endobj\n" }
+
+const SQUARE: str = "10 0 obj<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/FirstChar 97/LastChar 97/Widths[1]/Encoding<</Differences[97/a]>>/CharProcs<</a 11 0 R>>>>endobj\n11 0 obj<</Length 32>>stream\n1 0 0 0 1 1 d1 0 0 1 1 re f     \nendstream endobj\n"
+test "translucent letters filled with a pattern do not show through one another" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let more = SQUARE.clone()
+        more.push(motif_of(12, "0 0 100 100", "100", "100", "", "0 g 0 0 100 100 re f"))
+        let v = shot("", "/Font<</T 10 0 R>>/Pattern<</P 12 0 R>>/ExtGState<</H<</ca .5>>>>", "/H gs /Pattern cs /P scn BT /T 40 Tf 10 30 Td (a) Tj 20 0 Td (a) Tj ET", more)
+        assert close_to(at(v, 20, 50), at(v, 40, 50), 1) && close_to(at(v, 20, 50), [128, 128, 128], 2)
+    }
+}
+
+test "the marks of hidden text do not hide what is marked for other reasons" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let root = "/Properties<</O 10 0 R>>"
+        let v = shot("", root, "/Span /O BDC 1 0 0 rg 0 0 100 100 re f EMC", "10 0 obj<</Type/OCG/Name(x)>>endobj\n")
+        assert at(v, 50, 50) == [255u8, 0, 0]
+    }
+}
+
+test "a palette read backwards, and colors of two bytes that are holes" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let v = shot("", "/XObject<</I 10 0 R>>", "q 100 0 0 100 0 0 cm /I Do Q", pair("/BitsPerComponent 1/ColorSpace[/Indexed/DeviceRGB 1<FF00000000FF>]/Decode[1 0]", "40>"))
+        assert at(v, 25, 50) == [0u8, 0, 255] && at(v, 75, 50) == [255u8, 0, 0]
+        let w = shot("", "/XObject<</I 10 0 R>>", "1 0 0 rg 0 0 100 100 re f q 100 0 0 100 0 0 cm /I Do Q", pair("/BitsPerComponent 16/ColorSpace/DeviceGray/Mask[256 256]", "01000101>"))
+        assert at(w, 20, 50) == [255u8, 0, 0] && close_to(at(w, 80, 50), [1, 1, 1], 1)
+    }
+}
+
+test "of a long list of dashes a stroke takes those it goes through" {
+    let c = Ctx.new()
+    let s = State { ctm: geo.Mat.identity(), clip_box: geo.IRect {} }
+    let all: Vec<f64> = []
+    for i in 0..1000u64 { all.push(1.0 + (i % 3).to_f64()) }
+    c.set_dash(mut s, all.clone(), 5.0)
+    let p = geo.Path.new()
+    p.move_to(0.0, 0.0)
+    p.line_to(30.0, 40.0)
+    let some = c.dash_for(s, p)
+    let sum = 0.0
+    for x in some { sum += x }
+    assert some.len() % 2 == 0 && some.len() < 200 && sum > 5.0 + 100.0
+    for i in 0..some.len() { assert some[i] == all[i] }
+    p.line_to(30000.0, 0.0)
+    assert c.dash_for(s, p).len() == 1000
+}
+
+test "the ink of an outline is its area" {
+    let p = geo.Path.new()
+    p.rect(1.0, 2.0, 3.0, 4.0)
+    assert std.f64.abs(ink_of(p) - 12.0) < 1.0e-9
+    let q = geo.Path.new()
+    q.move_to(0.0, 0.0)
+    q.cubic_to(0.0, 4.0, 4.0, 4.0, 4.0, 0.0)
+    assert std.f64.abs(ink_of(q) - 9.6) < 0.3
+}

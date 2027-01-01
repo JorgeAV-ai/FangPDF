@@ -772,8 +772,7 @@ fn area_stream(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, g: SampleGrid, kind: u3
     if kind == 1 && !(space is .Gray) { return .None }
     let comps = space.comps().to_u64()
     if comps == 0 || comps > 32 || (kind == 0 && space is .Pattern(_)) { return .None }
-    let dv = image_key(mut d, o, "Decode", "D")
-    let decode = d.nums(dv)
+    let decode = decode_of(mut d, o)
     let plan = codec.RowPlan { predictor: 1, colors: comps.to_i64(), bpc: bpc.to_i64(), columns: w.to_i64(), rows: std.num.min(h, (g.ys[g.ys.len() - 1] >> g.bits) + 1) }
     let stride = (w * comps * bpc + 7) / 8
     let pv = d.get(o, "DecodeParms")
@@ -871,8 +870,7 @@ const PROFILED_STEP: u64 = 1 << 14
 fn area_memory(mut d: cos.Doc, o: cos.Obj, mut s: Samples, at: Place, kind: u32) -> Option<Plane> needs { std.tasks.Tasks } {
     if !s.alpha.is_empty() { return .None }
     let .Some(g) = grid_of(at, s.w, s.h, s.rw, s.rh, s.lead) else { return .None }
-    let dv = image_key(mut d, o, "Decode", "D")
-    let decode = d.nums(dv)
+    let decode = decode_of(mut d, o)
     if kind == 2 {
         let flip = decode.len() >= 2 && decode[0] > decode[1]
         return .Some(area_means(Area.of(g, .Bits, 1, if flip { [0.0, 1.0] } else { [1.0, 0.0] }), g, s.data, (s.w + 7) / 8, if flip { 0 } else { 255 }))
@@ -920,8 +918,7 @@ fn area_fax(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, p: codec
         let cs = image_key(mut d, o, "ColorSpace", "CS")
         if !(cs is .Null) { if !(load_space(mut d, if kind == 1 { .Null } else { res }, cs, 0) is .Some(.Gray)) { return .None } }
     }
-    let dv = image_key(mut d, o, "Decode", "D")
-    let decode = d.nums(dv)
+    let decode = decode_of(mut d, o)
     let lo_hi: [f64; 2] = if kind == 2 { if decode.len() >= 2 && decode[0] > decode[1] { [0.0, 1.0] } else { [1.0, 0.0] } }
         else if decode.len() >= 2 { [std.f64.clamp(decode[0], 0.0, 1.0), std.f64.clamp(decode[1], 0.0, 1.0)] } else { [0.0, 1.0] }
     let need = std.num.min(g.h, (g.ys[g.ys.len() - 1] >> g.bits) + 1)
@@ -1114,6 +1111,7 @@ fn area_plane(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Dec
     if keep.id != 0 { keep.spare = spare; if once { keep.s = .Some(s.clone()) } }
     let v = area_memory(mut d, o, mut s, at, kind)
     if keep.id != 0 && !once { keep.s = .Some(move s) } else if s.data.cap() <= SPARE_MOST && s.data.cap() > d.spare.cap() { d.spare = std.mem.take(mut s.data) }
+        else if s.data.cap() > SPARE_MOST && s.data.cap() <= BIG_SPARE { d.big = std.mem.take(mut s.data) }
     v
 }
 /// Fewer samples than this may as well be all in memory.
@@ -1162,8 +1160,7 @@ fn flow_of(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, transform
     let space: color.Space = if info.comps == 1 { .Gray } else { .Rgb }
     if fits { if move named is .Some(s) { space = color.Space.plain(move s) } }
     if space is .Pattern(_) || (kind == 1 && !(space is .Gray)) { return .None }
-    let dv = image_key(mut d, o, "Decode", "D")
-    let decode = d.nums(dv)
+    let decode = decode_of(mut d, o)
     let .Some(f) = dct.Flow.open(src.bytes(d.data), MAX_PIXELS, part) else { return .None }
     let .Some(g) = grid_of(at, f.w, f.h, real_size(w, part, f.w), real_size(h, part, f.h), 0.0) else { return .None }
     let n = f.comps
@@ -1198,8 +1195,7 @@ fn area_waves(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, at: Pl
     }
     if kind == 1 && !(space is .Gray) { return .None }
     let halves = halves_for(spare, info.bits)
-    let dv = image_key(mut d, o, "Decode", "D")
-    let decode = d.nums(dv)
+    let decode = decode_of(mut d, o)
     let .Some(f) = jpx.Flow.open(src.bytes(d.data), MAX_JPX, halves) else { return .None }
     if f.w * f.h < FLOW_MIN { return .None }
     let part = 1u64 << halves.to_u32()
@@ -1222,6 +1218,8 @@ fn area_waves(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, at: Pl
 }
 /// Most bytes kept for the next stream.
 const SPARE_MOST: u64 = 4 << 20
+/// And for the next picture of the page that is about as big: the system would hold on to the memory of each.
+const BIG_SPARE: u64 = 1 << 28
 /// Big images that go the ordinary way, turned ones above all, in blocks for about `dw` x `dh` pixels and straight from the
 /// file. None for the rest, and for those with masks.
 fn area_blocks(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, dw: f64, dh: f64, ink: [f32; 3], stencil: bool) -> Option<Raster> needs { std.tasks.Tasks } {
@@ -1278,11 +1276,13 @@ fn same_place_of(a: geo.Mat, b: geo.Mat) -> bool {
 /// drawn again, which are better off with texels that serve every place.
 fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: Option<cos.Decoded>, m: geo.Mat, box: geo.IRect, ink: [f32; 3], id: u64) -> u32 needs { std.tasks.Tasks } {
     let cells = box.w().to_u64() * box.h().to_u64()
-    if cells > AREA_CELLS || c.exact_bytes > EXACT_MAX { return NONE }
+    if cells > AREA_CELLS { return NONE }
     let dw = (m.a * m.a + m.b * m.b).sqrt()
     let dh = (m.c * m.c + m.d * m.d).sqrt()
     let w = std.num.clamp(image_int(mut d, o, "Width", "W", 0), 1, AREA_SPAN.to_i64()).to_f64()
     let h = std.num.clamp(image_int(mut d, o, "Height", "H", 0), 1, AREA_SPAN.to_i64()).to_f64()
+    // With a lot of them on the page, only those whose texels would take even more.
+    if c.exact_bytes > EXACT_MAX && w * h < (cells * 4).to_f64() { return NONE }
     let tint = if is_stencil(mut d, o) { ink } else { [0.0f32, 0.0, 0.0] }
     let used: u32 = 0
     let same = false
@@ -1374,8 +1374,7 @@ fn negative_of(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, at: Place, dw: f64, dh:
 fn palette_of(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, at: Place, w: u64, h: u64) -> Option<Negative> needs { std.tasks.Tasks } {
     let cs = image_key(mut d, o, "ColorSpace", "CS")
     if cs is .Null || !(load_space(mut d, res, cs, 0) is .Some(.Indexed { .. })) { return .None }
-    let dv = image_key(mut d, o, "Decode", "D")
-    let decode = d.nums(dv)
+    let decode = decode_of(mut d, o)
     if grid_of(at, w, h, w.to_f64(), h.to_f64(), 0.0) is .None { return .None }
     let q = image_data(mut d, o)
     let .Some(s) = samples(mut d, res, o, move q, false, 1) else { return .None }
