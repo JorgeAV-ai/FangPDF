@@ -40,6 +40,8 @@ pub fn stroke_ink_by(mut kit: Kit, p: geo.Path, s: Stroke, m: geo.Mat, tol: f64,
     if view.is_empty() { return k }
     let dash = Dash.new(s, pen, m)
     let t = Stroker { sink: kit.sink(view), pen }
+    // The pieces of a line lie over one another: no use asking whether they are tiles. Dashes may be.
+    t.sink.convex = dash.on
     t.nodes = std.mem.take(mut kit.nodes)
     t.pts = std.mem.take(mut kit.pts)
     t.soft = std.mem.take(mut kit.soft)
@@ -348,6 +350,8 @@ fn Stroker.thin_out(mut t: Stroker) {
     t.soft.truncate(to)
 }
 
+/// Ends closer than this many pixels are in the same place.
+const SAME: f64 = 0.001
 /// Strokes the subpath read so far.
 priv fn Stroker.subpath(mut t: Stroker, closed: bool, m: geo.Mat, dash: Dash) {
     if !dash.on && t.soft.len() > 3 { t.thin_out() }
@@ -382,8 +386,16 @@ priv fn Stroker.subpath(mut t: Stroker, closed: bool, m: geo.Mat, dash: Dash) {
         px = x
         py = y
     }
-    if closed && t.nodes.len() > 1 && std.f64.abs(px - t.pts[0]) + std.f64.abs(py - t.pts[1]) <= 1.0e-7 {
+    let gap = std.f64.abs(px - t.pts[0]) + std.f64.abs(py - t.pts[1])
+    let closed = closed
+    if closed && t.nodes.len() > 1 && gap <= 1.0e-7 {
         t.nodes.truncate(t.nodes.len() - 1)
+    } else if !closed && !dash.on && t.pen.cap == .Round && t.nodes.len() > 3 && gap <= SAME {
+        // One that comes back to where it began. Its two caps there are the same disc, which is what a round join paints too, and
+        // closed it does not go over itself.
+        t.nodes.truncate(t.nodes.len() - 1)
+        t.nodes[0].smooth = true
+        closed = true
     }
     t.pts.clear()
     t.soft.clear()

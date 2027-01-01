@@ -19,8 +19,9 @@ struct Sink {
     // Pixel boxes of the first contours, while each is a single key and they are disjoint.
     boxes: Vec<geo.IRect> = []
     apart: bool = true
-    // First edge of each contour, while they are few.
+    // First edge of each contour, while they are few, and whether all are convex.
     starts: Vec<u32> = []
+    convex: bool = true
     // Bounds of everything stored.
     bx0: f32 = 3.0e9, by0: f32 = 3.0e9, bx1: f32 = -3.0e9, by1: f32 = -3.0e9
 }
@@ -263,6 +264,7 @@ fn Sink.store(mut s: Sink) {
         for _ in 0..edges { s.e.keys.push(from) }
         s.key += 1
     } else {
+        s.convex = false
         // Runs of edges that head into one half plane cannot meet themselves.
         let m: u32 = 15
         for k in 0..edges {
@@ -285,7 +287,7 @@ fn Sink.store(mut s: Sink) {
     if ly < s.by0 { s.by0 = ly }
     if hx > s.bx1 { s.bx1 = hx }
     if hy > s.by1 { s.by1 = hy }
-    if first < SIMPLE_MAX * 4 { s.starts.push((first / 4).to_u32()) }
+    if first < LONG_MAX * 4 { s.starts.push((first / 4).to_u32()) }
     if s.apart {
         let b = pixel_box(lx, ly, hx, hy)
         if s.key != from + 1 || s.boxes.len() >= 8 {
@@ -305,7 +307,8 @@ fn Sink.store(mut s: Sink) {
 
 /// Can a shape inside these bounds never be seen? It covers less than half a level of 255 of any pixel, which is nothing.
 @inline fn unseen(x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
-    std.f32.min(x1 - x0, 1.0) * std.f32.min(y1 - y0, 1.0) < 0.0019
+    let (w, h) = (x1 - x0, y1 - y0)
+    (if w < 1.0 { w } else { 1.0f32 }) * (if h < 1.0 { h } else { 1.0f32 }) < 0.0019
 }
 
 /// Finishes the edges: box, shortcuts and, for big paths, the sort into bins. No edges when nobody would see them.
@@ -317,6 +320,7 @@ fn Sink.close(mut s: Sink) -> Edges {
     if unseen(s.bx0, s.by0, s.bx1, s.by1) { e.lines.clear(); e.keys.clear(); return e }
     e.box = pixel_box(s.bx0, s.by0, s.bx1, s.by1)
     e.safe = safe || is_simple(e.lines, e.keys, s.starts)
+    if !e.safe && s.convex && s.starts.len() > 1 { e.safe = are_tiles(e.lines, s.starts) }
     e.rect = e.lines.len() == 16 && is_rect(e.lines)
     if e.lines.len() >= BIN_MIN * 4 && !(e.box.h() <= LOW && e.lines.len() < LOW_MOST * 4) { e.sort_bins() }
     e

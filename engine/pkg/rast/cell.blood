@@ -30,6 +30,9 @@ const EXACT_MAX: u64 = 12
 /// Up to this many are sorted along each line; more go to a grid.
 const SORT_MAX: u64 = 128
 const LINES: u64 = 16
+/// Where the first line is, in sixteenths: nearly half way. Ends of edges often fall on round fractions, and two that should meet
+/// at one may be a hair apart: a line there would miss both and take the rest of the pixel for covered.
+const FIRST: f32 = 0.5017
 
 fn Cell.clear(mut c: Cell) {
     c.pieces.clear()
@@ -233,6 +236,9 @@ priv fn cut_at(mut marks: [u64; 4], mut cuts: [f32], v: f32) {
 @inline
 priv fn mend(got: f32, area: f32, seen: f32, rule: Rule) -> f32 {
     if rule == .EvenOdd { return got }
+    // No line saw anything overlap: the known area is the coverage.
+    let more = std.f32.abs(seen) - got
+    if more < 0.0001 && more > -0.0001 { return fold(area, rule) }
     let fixed = got + (1.0 - got) * (std.f32.abs(area) - std.f32.abs(seen))
     if fixed < 0.0 { 0.0 } else if fixed > 1.0 { 1.0 } else { fixed }
 }
@@ -253,9 +259,12 @@ priv fn Cell.scan_both(mut c: Cell, area: f32, base: i32, rule: Rule) -> f32 {
     // changes at every edge that comes from above; going down past an edge is now going right.
     c.side.clear()
     c.top.clear()
-    for p in c.pieces {
+    let low = [0.0f32; 128]
+    lower_ends(c.pieces, mut low)
+    for i in 0..c.pieces.len() {
+        let p = c.pieces[i]
         if p.v0 <= 0.0 { c.top.push(Jump { v: p.u0, w: p.w }) }
-        let e = p.u0 + (p.v1 - p.v0) * p.slope
+        let e = low[i & 127]
         if e > p.u0 {
             c.side.push(Piece { u0: p.v0, v0: p.u0, v1: e, slope: (p.v1 - p.v0) / (e - p.u0), w: -p.w })
         } else if e < p.u0 {
@@ -277,11 +286,28 @@ priv fn Cell.scan_both(mut c: Cell, area: f32, base: i32, rule: Rule) -> f32 {
     if mixed { (first + second) * 0.5 } else { second }
 }
 
+/// Where each piece is at its lower end. Two that meet there have the very same place: a line between two that should be one would
+/// miss both edges, and take the rest of the pixel for covered.
+@overflow(wrap)
+priv fn lower_ends(ps: [Piece], mut low: [f32; 128]) {
+    for i in 0..ps.len { low[i & 127] = ps[i].u0 + (ps[i].v1 - ps[i].v0) * ps[i].slope }
+    // Those that meet come one after the other, and the last before the first.
+    let j = ps.len - 1
+    for i in 0..ps.len {
+        let (p, q) = (ps[j], ps[i])
+        let (a, b) = (low[j & 127], low[i & 127])
+        if p.v1 == q.v0 { if std.f32.abs(q.u0 - a) < 0.001 { low[j & 127] = q.u0 } }
+        else if q.v1 == p.v0 { if std.f32.abs(p.u0 - b) < 0.001 { low[i & 127] = p.u0 } }
+        else if p.v1 == q.v1 && std.f32.abs(a - b) < 0.001 { low[i & 127] = a }
+        j = i
+    }
+}
+
 /// 16 lines, exact along each.
 @overflow(wrap)
 priv fn Cell.scan(mut c: Cell, area: f32, base: i32, rule: Rule) -> f32 {
     let part = std.simd.f32x8.splat(0.0625)
-    let first = std.simd.f32x8.from_array([0.03125, 0.09375, 0.15625, 0.21875, 0.28125, 0.34375, 0.40625, 0.46875])
+    let first = (std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]) + std.simd.f32x8.splat(FIRST)) * part
     let second = first + std.simd.f32x8.splat(0.5)
     let tall: f32 = 0.0
     for p in c.pieces { tall += p.v1 - p.v0 }
@@ -310,11 +336,11 @@ fn Cell.gather(mut c: Cell) -> (u64, u64) {
     let count = [0u64; 16]
     let ends: [u64; 2] = [0, 0]
     for p in c.pieces {
-        let l = std.f32.ceil(p.v0 * 16.0 - 0.5).to_i32().to_u64()
-        let e = std.f32.ceil(p.v1 * 16.0 - 0.5).to_i32().to_u64()
+        let l = std.f32.ceil(p.v0 * 16.0 - FIRST).to_i32().to_u64()
+        let e = std.f32.ceil(p.v1 * 16.0 - FIRST).to_i32().to_u64()
         if e > LINES { e = LINES }
         let step = p.slope * 0.0625 * UNITS
-        let u = p.u0 * UNITS + ((l.to_f32() + 0.5) - p.v0 * 16.0) * step
+        let u = p.u0 * UNITS + ((l.to_f32() + FIRST) - p.v0 * 16.0) * step
         let way = if p.w > 0 { 1i32 } else { 0i32 }
         while l < e {
             let h = l >> 3
@@ -462,7 +488,7 @@ priv fn Cell.sample(mut c: Cell, area: f32, base: i32, rule: Rule) -> f32 {
     let hits: u64 = 0
     let turns: i64 = 0
     for l in 0..LINES {
-        let v = (l.to_f32() + 0.5) * 0.0625
+        let v = (l.to_f32() + FIRST) * 0.0625
         let w = base
         for j in js {
             if j.v < v { w += j.w }

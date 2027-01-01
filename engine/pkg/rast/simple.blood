@@ -4,6 +4,10 @@ namespace rast
 
 /// Bigger paths are left alone: their pixels are checked one by one anyway.
 const SIMPLE_MAX: u64 = 192
+/// Except those with only a few runs of edges, as a line drawn with a pen: see [[is_simple_long]].
+const LONG_MIN: u64 = 48
+const LONG_MAX: u64 = 2048
+const LONG_KEYS: u64 = 8
 const SIMPLE_KEYS: u64 = 48
 
 /// Edges `from..to` share a key; `x0`... are their bounds.
@@ -15,7 +19,9 @@ const SIMPLE_KEYS: u64 = 48
 @overflow(wrap)
 fn is_simple(l: [f32], keys: [u32], starts: [u32]) -> bool {
     let n = l.len / 4
-    if n > SIMPLE_MAX || keys.len != n || starts.len == 0 { return false }
+    if keys.len != n || starts.len == 0 { return false }
+    if n > LONG_MIN && is_simple_long(l, keys, starts) { return true }
+    if n > SIMPLE_MAX { return false }
     let none = Group { from: 0, to: 0, x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
     let gs: [Group; 48] = [none; 48]
     let count: u64 = 0
@@ -42,6 +48,61 @@ fn is_simple(l: [f32], keys: [u32], starts: [u32]) -> bool {
             if !apart(l, gs[a], gs[b]) { return false }
         }
     }
+    one_winding(l, starts)
+}
+
+/// [[is_simple]] for a shape of many edges in a few runs that go one way each.
+@overflow(wrap)
+priv fn is_simple_long(l: [f32], keys: [u32], starts: [u32]) -> bool {
+    let n = l.len / 4
+    if n > LONG_MAX || starts.len > LONG_KEYS { return false }
+    let runs = [Group { from: 0, to: 0, x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }; 8]
+    let ways: [u32; 8] = [0; 8]
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if count == LONG_KEYS { return false }
+        let from = i
+        let (key, way) = (keys[i], 15u32)
+        let (x0, y0, x1, y1) = (l[i * 4], l[i * 4 + 1], l[i * 4], l[i * 4 + 1])
+        while i < n && keys[i] == key {
+            let (x, y) = (l[i * 4 + 2], l[i * 4 + 3])
+            way &= heading(x - l[i * 4], y - l[i * 4 + 1])
+            if x < x0 { x0 = x }
+            if x > x1 { x1 = x }
+            if y < y0 { y0 = y }
+            if y > y1 { y1 = y }
+            i += 1
+        }
+        ways[count] = way
+        runs[count] = Group { from, to: i, x0, y0, x1, y1 }
+        count += 1
+    }
+    for a in 0..count {
+        for b in a + 1..count {
+            let (u, v) = (runs[a], runs[b])
+            if u.x1 < v.x0 || v.x1 < u.x0 || u.y1 < v.y0 || v.y1 < u.y0 { continue }
+            let (p, q) = (ways[a], ways[b])
+            // Both up or down, or both to a side; a closed contour goes every way.
+            // Of the two, along the longer side: fewer edges are then beside one another.
+            let tall = (p & 12) != 0 && (q & 12) != 0
+            let level = (p & 3) != 0 && (q & 3) != 0 && !(tall && u.y1 - u.y0 > u.x1 - u.x0)
+            if level || tall {
+                let on: u32 = if level { 1 } else { 4 }
+                if !apart_along(l, (u.from, u.to), (v.from, v.to), if level { 0 } else { 1 }, (p & on) != 0, (q & on) != 0) { return false }
+                continue
+            }
+            // The end of a line has few.
+            if std.num.min(u.to - u.from, v.to - v.from) > 12 || !apart(l, u, v) { return false }
+        }
+    }
+    one_winding(l, starts)
+}
+
+/// Of contours that do not cross: whether each separates winding number 0 from +1, or each 0 from -1.
+@overflow(wrap)
+priv fn one_winding(l: [f32], starts: [u32]) -> bool {
+    let n = l.len / 4
     // Nothing crosses, so one point tells what is around each contour.
     let way: i32 = 0
     for c in 0..starts.len {
@@ -91,6 +152,89 @@ priv fn apart(l: [f32], a: Group, b: Group) -> bool {
         }
     }
     true
+}
+
+/// [[apart]] for two runs, each from an edge to another, that never turn back along an axis, 0 for x and 1 for y: `up` and `to_up` tell whether they go to larger
+/// numbers. Going along both at once, an edge is only compared with those beside it.
+@overflow(wrap)
+priv fn apart_along(l: [f32], a: (u64, u64), b: (u64, u64), axis: u64, up: bool, to_up: bool) -> bool {
+    let (na, nb) = (a.1 - a.0, b.1 - b.0)
+    let first: u64 = 0
+    // Those that see many others on their way are not worth it.
+    let left = 16 * (na + nb)
+    for i in 0..na {
+        let p = (if up { a.0 + i } else { a.1 - 1 - i }) * 4
+        let (px, py, qx, qy) = (l[p], l[p + 1], l[p + 2], l[p + 3])
+        let lo = std.f32.min(l[p + axis], l[p + 2 + axis])
+        let hi = std.f32.max(l[p + axis], l[p + 2 + axis])
+        let k = first
+        while k < nb {
+            let q = (if to_up { b.0 + k } else { b.1 - 1 - k }) * 4
+            if std.f32.max(l[q + axis], l[q + 2 + axis]) < lo { k += 1; first = k; continue }
+            if std.f32.min(l[q + axis], l[q + 2 + axis]) > hi { break }
+            k += 1
+            if left == 0 { return false }
+            left -= 1
+            let (rx, ry, sx, sy) = (l[q], l[q + 1], l[q + 2], l[q + 3])
+            if std.f32.max(px, qx) < std.f32.min(rx, sx) || std.f32.max(rx, sx) < std.f32.min(px, qx) { continue }
+            if std.f32.max(py, qy) < std.f32.min(ry, sy) || std.f32.max(ry, sy) < std.f32.min(py, qy) { continue }
+            if !clear_of(px, py, qx, qy, rx, ry, sx, sy) { return false }
+        }
+    }
+    true
+}
+
+/// Most contours that [[are_tiles]] looks at.
+const TILES_MAX: u64 = 64
+/// Whether convex contours, all going round the same way, lie beside one another: they may touch and share sides, but of no two
+/// does one cover part of the other. The winding number is then 0 or the same one all over, so the signed area is the coverage.
+/// `starts` holds the first edge of each.
+@overflow(wrap)
+fn are_tiles(l: [f32], starts: [u32]) -> bool {
+    let n = l.len / 4
+    let m = starts.len
+    if m < 2 || m > TILES_MAX || n > LONG_MAX { return false }
+    let boxes = [std.simd.f32x4.splat(0.0); 64]
+    let way: f32 = 0.0
+    for c in 0..m {
+        let from = starts[c].to_u64()
+        let to = if c + 1 < m { starts[c + 1].to_u64() } else { n }
+        if from >= to || to > n { return false }
+        let (ox, oy) = (l[from * 4], l[from * 4 + 1])
+        let area: f32 = 0.0
+        let (x0, y0, x1, y1) = (ox, oy, ox, oy)
+        for k in from..to {
+            let (x, y) = (l[k * 4], l[k * 4 + 1])
+            area += (x - ox) * (l[k * 4 + 3] - oy) - (l[k * 4 + 2] - ox) * (y - oy)
+            x0 = std.f32.min(x0, x); y0 = std.f32.min(y0, y); x1 = std.f32.max(x1, x); y1 = std.f32.max(y1, y)
+        }
+        if area == 0.0 || area * way < 0.0 { return false }
+        way = if area > 0.0 { 1.0 } else { -1.0 }
+        // The pieces of a stroke lie over the one before: most of those that will not do are known by the second.
+        let a = std.simd.f32x4.from_array([x0, y0, x1, y1])
+        boxes[c & 63] = a
+        for o in 0..c {
+            let b = boxes[o & 63]
+            if a.lane(0) >= b.lane(2) || b.lane(0) >= a.lane(2) || a.lane(1) >= b.lane(3) || b.lane(1) >= a.lane(3) { continue }
+            let (f, t) = (starts[c].to_u64(), if c + 1 < m { starts[c + 1].to_u64() } else { n })
+            let (g, u) = (starts[o].to_u64(), starts[o + 1].to_u64())
+            if !parted(l, f, t, g, u, way) && !parted(l, g, u, f, t, way) { return false }
+        }
+    }
+    true
+}
+/// Has the contour `f..t` a side with all of `g..u` on the other side of it, or so near that nobody would see it?
+@overflow(wrap)
+priv fn parted(l: [f32], f: u64, t: u64, g: u64, u: u64, way: f32) -> bool {
+    for i in f..t {
+        let (px, py) = (l[i * 4], l[i * 4 + 1])
+        let (dx, dy) = ((l[i * 4 + 2] - px) * way, (l[i * 4 + 3] - py) * way)
+        let slack = 1.0e-4 * (std.f32.abs(dx) + std.f32.abs(dy))
+        let out = true
+        for k in g..u { if dx * (l[k * 4 + 1] - py) - dy * (l[k * 4] - px) > slack { out = false; break } }
+        if out { return true }
+    }
+    false
 }
 
 /// Two edges whose boxes meet: neighbours that do not fold back, or edges strictly apart.

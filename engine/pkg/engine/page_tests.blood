@@ -1545,3 +1545,29 @@ test "cells that say the same are one only if what they name is the same" {
         assert at(y, 25, 50) == [255u8, 0, 0] && at(y, 75, 50) == [255u8, 204, 204]
     }
 }
+
+test "a long content unpacked as it is read draws what it draws when it is there whole" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        // Three megabytes of boxes, with strings over the end of a line, comments and pictures among them.
+        let text: Vec<u8> = []
+        let k: u64 = 7
+        for i in 0..110_000u64 {
+            k = (k * 1_103_515_245 + 12_345) % 2_147_483_648
+            let (x, y) = (k / 64 % 97, k / 8192 % 89)
+            text.push_bytes(std.bytes.of_str("0.${k / 4096 % 10} 0.${k / 65536 % 10} 0.${i % 10} rg $x $y 3 5 re f\n"))
+            if i % 50 == 0 { text.push_bytes(b"/A <</B (one\ntwo \\) S\nthree)>> BDC EMC % q 0 g 0 0 99 99 re f\n") }
+            if i % 70 == 0 { text.push_bytes(std.bytes.of_str("q 4 0 0 4 $y $x cm BI /W 2 /H 2 /BPC 8 /CS /G ID \n0\n~ EI Q\n")) }
+        }
+        let shots: Vec<Vec<u8>> = []
+        for (filter, data) in [("", text.clone()), ("/Filter/FlateDecode", std.compress.deflate.deflate_zlib(text))] {
+            let s = std.bytes.of_str("%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R>>endobj\n4 0 obj<<$filter/Length ${data.len()}>>stream\n")
+            s.push_bytes(data)
+            s.push_bytes(b"\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF")
+            let d = cos.Doc.open(s)?
+            let m = render(mut d, 1, 100)?
+            shots.push(m.rgb.clone())
+        }
+        assert text.len() > 3 * PIECE
+        assert shots[0] == shots[1]
+    }
+}

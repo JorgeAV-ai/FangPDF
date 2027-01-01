@@ -282,5 +282,21 @@ pub fn flate_size(input: [u8], most: u64) -> Option<u64> {
     let end = (bit_pos(z.bits) + 7) / 8
     .Some(std.num.min(input.len(), if skip > 0 { end + 4 } else { end }))
 }
+/// A stream that is unpacked a stretch at a time, for who has no need of all of it at once.
+pub struct Pour { priv z: Flate, priv buf: Vec<u8>, priv pos: u64 }
+pub fn Pour.new(input: [u8]) -> Pour {
+    let z = flate_new(MAIN_BITS)
+    flate_start(mut z, input, zlib_skip(input) * 8)
+    Pour { z: move z, buf: [], pos: 0 }
+}
+/// About `most` bytes more at the end of `out`. False when there is nothing after them.
+@overflow(wrap)
+pub fn Pour.next(mut p: Pour, input: [u8], most: u64, mut out: Vec<u8>) -> bool {
+    let from = p.pos
+    run_bytes(input, mut p.z, mut p.buf, mut p.pos, 0, 0, from + most, NOWHERE)
+    out.push_bytes(p.buf.view_of()[from..p.pos])
+    if p.pos > KEPT { p.buf.copy_within(0, p.pos - KEPT, KEPT); p.pos = KEPT }
+    p.z.mode is .Header | .Stored | .Codes
+}
 /// How far back a match reaches.
 priv const KEPT: u64 = 32_768

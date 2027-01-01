@@ -51,5 +51,10 @@ Changes made here:
 - `pkg/engine/weight.blood`, `app/main.blood`: light pages are drawn with four threads.
 - `pkg/engine/area.blood`, `pkg/cos/filter.blood`, `pkg/codec/flate_par.blood`: big images that are encrypted or written as text
   are averaged row by row too, and less is unpacked only to see whether to share the work out.
+- `pkg/rast/simple.blood`, `sink.blood`, `stroke.blood`: long outlines that do not cross themselves skip the search for overlaps,
+  and a round-capped line that comes back to where it began is stroked as a closed one.
+- `pkg/rast/cell.blood`: pieces that meet inside a pixel share their end, so that no stray pixel comes out darker.
+- `pkg/codec/flate.blood`, `pkg/engine/engine.blood`, `image.blood`: long contents are unpacked as they are read, and bare photos
+  are decoded in parts.
 
 The list is not complete: `git log -- engine` has every change since the copy.

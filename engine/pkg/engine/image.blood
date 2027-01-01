@@ -766,7 +766,7 @@ fn thinned_bits(src: [u8], w: u64, h: u64, fx: u64, fy: u64, zero: u8, one: u8) 
     out
 }
 /// Texels from which only the part of an image that is seen is put together.
-const PART_MIN: u64 = 1 << 24
+const PART_MIN: u64 = 1 << 20
 /// The texels of `tw` x `th` in `seen`, a part of the unit square with its top at 0, and some around them. All, unless it saves half.
 fn part_seen(seen: geo.Rect, tw: u64, th: u64) -> [u64; 4] {
     let x0 = texel_at(seen.x0, tw).saturating_sub(4)
@@ -904,14 +904,15 @@ impl dct.Rows for Crop {
         s.data.push_bytes(next.data)
     }
 }
-/// A big photograph under a mask of one bit of which only a part is seen, as [[load_raster]] would have it: its other rows and
+/// A big photograph, under a mask of one bit or none, of which only a part is seen, as [[load_raster]] would have it: its other rows and
 /// columns are let go of as they are decoded. None for everything else.
 fn part_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, dw: f64, dh: f64, seen: geo.Rect) -> Option<Raster> needs { std.tasks.Tasks } {
     let .Dct { transform } = src.codec else { return .None }
     let mask = mask_of(mut d, o)
-    if !(mask is .Stream(_)) || !(d.get(o, "SMask") is .Null) || !(image_key(mut d, o, "Decode", "D") is .Null) { return .None }
+    let bare = mask is .Null
+    if !(bare || mask is .Stream(_)) || !(d.get(o, "SMask") is .Null) || !(image_key(mut d, o, "Decode", "D") is .Null) { return .None }
     let im = d.get(mask, "ImageMask")
-    if !(im is .Bool(true)) { return .None }
+    if !bare && !(im is .Bool(true)) { return .None }
     let w = std.num.max(0, image_int(mut d, o, "Width", "W", 0)).to_u64()
     let h = std.num.max(0, image_int(mut d, o, "Height", "H", 0)).to_u64()
     if w == 0 || h == 0 || w > MAX_PIXELS / h || w * h < PART_MIN { return .None }
@@ -926,6 +927,15 @@ fn part_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, dw: f
     let shrunk: u64 = if spare < 2 { 1 } else if spare < 4 { 2 } else if spare < 8 { 4 } else { 8 }
     let .Some(f) = dct.Flow.open(src.bytes(d.data), MAX_PIXELS, shrunk) else { return .None }
     if blocks(f.w, f.h, dw, dh) != (1, 1) { return .None }
+    let iv = image_key(mut d, o, "Interpolate", "I")
+    if bare {
+        let part = part_seen(seen, f.w, f.h)
+        if part == [0, 0, f.w, f.h] { return .None }
+        let got = f.run(transform, Crop { x0: part[0], x1: part[2], y0: part[1], y1: part[3], n: info.comps })
+        got.data.resize_u8((part[2] - part[0]) * (part[3] - part[1]) * info.comps, 0)
+        let ratio = std.f64.max(f.w.to_f64() / std.f64.max(1.0, dw), f.h.to_f64() / std.f64.max(1.0, dh))
+        return .Some(Raster { w: f.w, h: f.h, px: [], raw: std.mem.take(mut got.data), tone: plain_tones(), smooth: iv is .Bool(true), ratio: ratio, real: [real_size(w, shrunk, f.w), real_size(h, shrunk, f.h)], part: part })
+    }
     let mw = std.num.max(0, int_of(mut d, mask, "Width", 0)).to_u64()
     let mh = std.num.max(0, int_of(mut d, mask, "Height", 0)).to_u64()
     if mw == 0 || mh == 0 || mw > MAX_PIXELS / mh { return .None }
@@ -953,10 +963,17 @@ fn part_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, dw: f
     got.data.resize_u8(want, 0)
     let size: (u64, u64) = (0, 0)
     let raw = veiled_part(got.data, info.comps, f.w, f.h, have, veil, aw, ah, a0, seen, mut part, mut size)
-    let iv = image_key(mut d, o, "Interpolate", "I")
     let ratio = std.f64.max(size.0.to_f64() / std.f64.max(1.0, dw), size.1.to_f64() / std.f64.max(1.0, dh))
     let real = [size.0.to_f64() * real_size(w, shrunk, f.w) / f.w.to_f64(), size.1.to_f64() * real_size(h, shrunk, f.h) / f.h.to_f64()]
     .Some(Raster { w: size.0, h: size.1, px: [], raw: move raw, smooth: iv is .Bool(true), ratio: ratio, real: real, part: part })
+}
+
+/// What each byte of an opaque image stands for, as [[reduce]] would have it.
+fn plain_tones() -> Vec<f32> {
+    let t: Vec<f32> = Vec.with_capacity(1024)
+    let q = 1.0f32 / 255.0f32
+    for i in 0..256u64 { let k = (i * 255).to_f32() * q / 255.0f32; t.push(k); t.push(k); t.push(k); t.push(255.0f32 * q) }
+    t
 }
 
 /// Texels of an image, or only those of its `part` (from x and y, to x and y), and where its corner texel sits. The matrix is
@@ -1124,9 +1141,7 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
             size = (std.num.max(1, w / fx), std.num.max(1, h / fy))
             raw = thinned(move v, if p.gray { 2 } else { 4 }, w, h, fx, fy)
         } else if ((fx == 1 && fy == 1) || (w / fx) * (h / fy) >= PACK_MIN) && a.is_empty() && p.alpha.is_empty() && p.rgb.len() >= w * h * (if p.gray { 1 } else { 3 }) {
-            // As [[reduce]] would have them.
-            let q = 1.0f32 / 255.0f32
-            for i in 0..256u64 { let k = (i * 255).to_f32() * q / 255.0f32; tone.push(k); tone.push(k); tone.push(k); tone.push(255.0f32 * q) }
+            tone = plain_tones()
             size = (std.num.max(1, w / fx), std.num.max(1, h / fy))
             raw = thinned(std.mem.take(mut p.rgb), if p.gray { 1 } else { 3 }, w, h, fx, fy)
         } else { size = reduce(p, fx, fy, mut px) }

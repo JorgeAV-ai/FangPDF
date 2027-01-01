@@ -21,3 +21,102 @@ test "a far bigger rotated rectangle around the view covers all of it" {
     }
     assert bad == 0
 }
+
+/// The shape as it is and as if nothing were known of it: the same coverage, and whether it was known to be simple.
+fn both_ways(p: geo.Path, s: Option<Stroke>) -> (bool, i32) {
+    let view = geo.IRect { x1: 200, y1: 200 }
+    let e = if s is .Some(q) { stroke_ink(p, q, geo.Mat.identity(), 0.05, 0.0, view).edges } else { flatten_in(p, geo.Mat.identity(), 0.05, view) }
+    let w = Scratch.new()
+    let (a, b) = (Mask.new(), Mask.new())
+    fill(e, .NonZero, view, true, mut w, mut a)
+    let known = e.safe
+    e.safe = false
+    e.keys = []
+    fill(e, .NonZero, view, true, mut w, mut b)
+    let worst: i32 = 0
+    for i in 0..a.data.len() { let d = a.data[i].to_i32() - b.data[i].to_i32(); worst = std.num.max(worst, std.num.max(d, -d)) }
+    (known, worst)
+}
+fn quad(mut p: geo.Path, x: f64, y: f64, w: f64, h: f64, lean: f64) {
+    p.move_to(x, y); p.line_to(x + w, y); p.line_to(x + w + lean, y + h); p.line_to(x + lean, y + h); p.close()
+}
+
+test "boxes side by side are tiles and boxes one over another are not" {
+    // Twenty leaning ones, each sharing a side with the next, on two floors that share theirs.
+    let p = geo.Path.new()
+    for i in 0..10u64 { for k in 0..2u64 { quad(mut p, 10.3 + i.to_f64() * 7.7 + k.to_f64() * 3.1, 20.4 + k.to_f64() * 9.6, 7.7, 9.6, 3.1) } }
+    assert both_ways(p, .None) == (true, 0)
+    // One more, over two of them.
+    quad(mut p, 21.2, 25.0, 6.0, 7.0, 0.0)
+    let (known, worst) = both_ways(p, .None)
+    assert !known && worst == 0
+}
+
+test "a long curve drawn with a pen is simple unless it crosses itself" {
+    let pen = Stroke { width: 3.0 }
+    let p = geo.Path.new()
+    p.move_to(10.0, 20.0)
+    p.cubic_to(60.0, 22.0, 20.0, 150.0, 180.0, 170.0)
+    let (_, worst) = both_ways(p, .Some(pen))
+    assert worst <= 1
+    // A piece of a spiral, of many edges, that never touches itself, and the same one with a bump on one side past the other.
+    for cross in [false, true] {
+        let s = geo.Path.new()
+        for i in 0..700u64 {
+            let t = i.to_f64() * 0.002
+            let (sn, cs) = std.f64.sin_cos(t)
+            let r = 60.0 + i.to_f64() * 0.02
+            if i == 0 { s.move_to(100.0 + r * cs, 100.0 + r * sn) } else { s.line_to(100.0 + r * cs, 100.0 + r * sn) }
+        }
+        for k in 0..700u64 {
+            let i = 699 - k
+            let (sn, cs) = std.f64.sin_cos(i.to_f64() * 0.002)
+            let r = (if cross && i > 300 && i < 320 { 80.0 } else { 55.0 }) + i.to_f64() * 0.02
+            s.line_to(100.0 + r * cs, 100.0 + r * sn)
+        }
+        s.close()
+        let (known, far) = both_ways(s, .None)
+        assert known == !cross
+        assert far <= 1
+    }
+}
+
+test "a line across a pixel does not fall between two edges that meet" {
+    // A strip a twentieth of a pixel tall that goes down to the right in eight pieces. Those above end a hair before the next
+    // begins, and just where the lines are.
+    let c = Cell {}
+    for (top, w) in [(0.3f32, 1i32), (0.35, -1)] {
+        let from: f32 = 0.0
+        let hair: f32 = if w > 0 { 0.00001 } else { 0.0 }
+        for k in 0..8u64 {
+            let to: f32 = if k == 7 { 1.0 } else { (k.to_f32() * 2.0 + 1.5 + (if k % 2 == 0 { 0.0f32 } else { 0.0017 })) / 16.0 }
+            let v = top + k.to_f32() * 0.02
+            c.pieces.push(Piece { u0: from, v0: v, v1: top + (k + 1).to_f32() * 0.02, slope: (to - hair - from) / 0.02, w: -w })
+            from = to + hair
+        }
+        c.jumps.push(Jump { v: top, w })
+    }
+    let got = c.solve(0.05, .NonZero)
+    assert std.f32.abs(got - 0.05) < 0.003
+}
+
+test "a line with round caps that comes back to where it began is as if it were closed" {
+    // Ends two thousandths of a pixel apart are two caps, one over the other; together, a round join. Both paint the same.
+    for join in [Join.Round, Join.Miter] {
+        let pen = Stroke { width: 4.0, cap: .Round, join }
+        let masks: Vec<Vec<u8>> = []
+        for gap in [0.0f64, 0.002] {
+            let p = geo.Path.new()
+            p.move_to(20.3, 20.2); p.line_to(50.4, 23.1); p.line_to(41.7, 52.6); p.line_to(20.3, 20.2 + gap)
+            let e = stroke_ink(p, pen, geo.Mat.identity(), 0.002, 0.0, geo.IRect { x1: 80, y1: 80 }).edges
+            assert e.safe == (gap == 0.0)
+            let (w, m) = (Scratch.new(), Mask.new())
+            fill(e, .NonZero, geo.IRect { x1: 80, y1: 80 }, true, mut w, mut m)
+            // Placed in the whole view, as the boxes of both may not be the same.
+            let all = Vec.filled(6400, 0u8)
+            for y in m.box.y0..m.box.y1 { for x in m.box.x0..m.box.x1 { all[(y * 80 + x).to_u64()] = m.data[((y - m.box.y0) * m.box.w() + x - m.box.x0).to_u64()] } }
+            masks.push(move all)
+        }
+        for i in 0..6400u64 { let d = masks[0][i].to_i32() - masks[1][i].to_i32(); assert d >= -2 && d <= 2 }
+    }
+}

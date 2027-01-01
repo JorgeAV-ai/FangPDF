@@ -198,6 +198,28 @@ const PIECE: u64 = 1 << 20
 /// With more than this waiting for the end of something, the rest is read all at once.
 const PIECE_MOST: u64 = 8 << 20
 
+/// Streams of content that take at least this much in the file are unpacked as they are read.
+const POUR_MIN: u64 = 1 << 16
+/// Is it packed with Flate alone, and nothing else to undo?
+fn is_bare(mut d: cos.Doc, o: cos.Obj) -> bool {
+    let (_, _, plain) = d.stream_raw(o)
+    plain && d.get(o, "DecodeParms") is .Null && d.get(o, "DP") is .Null
+}
+/// Runs a piece of the content, after which `text` is what is left of it for the next one. `made`: bytes of content so far.
+fn Ctx.run_piece(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut f: Frame, mut text: Vec<u8>, last: bool, deadline: color.Due, made: u64) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    c.deadline = deadline
+    c.most_edges = MOST_EDGES + made * 24
+    c.more = !last
+    f.loose = false
+    c.fetch(mut d, res, text)
+    c.read_on(mut d, res, text, mut f, 0)
+    d.unfetch()
+    c.more = false
+    // A name read from another text means nothing in this one.
+    f.name = (0, 0)
+    text = if f.loose && f.left < text.len() { text.slice(f.left, text.len()) } else { [] }
+}
+
 /// Runs the content of the page. Its streams are one text cut anywhere between two tokens (ISO 32000-1, 7.8.2), but there is no
 /// need to have all of it at once: what the end of a piece leaves without an operator goes with the next.
 fn Ctx.run_page(mut c: Ctx, mut d: cos.Doc, page: cos.Obj, res: cos.Obj, s0: State, due: color.Due) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
@@ -218,7 +240,29 @@ fn Ctx.run_page(mut c: Ctx, mut d: cos.Doc, page: cos.Obj, res: cos.Obj, s0: Sta
             room += len * 64
             packed += len
             let most = std.num.min(room, most_contents(packed, d.data.len()))
-            if made < most {
+            if len >= POUR_MIN && is_bare(mut d, e) {
+                // Only what waits for its end is in memory, and that is what is trusted with no more than `most`.
+                let (from, _, _) = d.stream_raw(e)
+                let p = codec.Pour.new(d.data[from..from + len])
+                if !text.is_empty() { text.push(10) }
+                let goes = true
+                while goes && !c.stopped && text.len() < most && made < MAX_STREAM {
+                    let had = text.len()
+                    goes = p.next(d.data[from..from + len], PIECE, mut text)
+                    made += text.len() - had
+                    if !goes || text.len() > PIECE_MOST && f.loose { continue }
+                    // No token but a string goes over the end of a line, and one without its end waits for the next piece.
+                    // What came before this stretch has been looked at already.
+                    let cut = text.len()
+                    while cut > had && text[cut - 1] != 10 && text[cut - 1] != 13 { cut -= 1 }
+                    if cut == had { continue }
+                    let rest = text.slice(cut, text.len())
+                    text.truncate(cut)
+                    c.run_piece(mut d, res, mut f, mut text, false, due.with(time_for(made)), made)
+                    text.push_bytes(rest)
+                }
+                if c.stopped { break }
+            } else if made < most {
                 let s = read(mut d, e, most - made)
                 made += s.data.len() + 1
                 // Tokens never span streams.
@@ -227,18 +271,8 @@ fn Ctx.run_page(mut c: Ctx, mut d: cos.Doc, page: cos.Obj, res: cos.Obj, s0: Sta
         }
         let last = i + 1 == n
         if !last && (text.len() < PIECE || text.len() > PIECE_MOST && f.loose) { continue }
-        c.deadline = due.with(time_for(made))
-        c.most_edges = MOST_EDGES + made * 24
-        c.more = !last
-        f.loose = false
-        c.fetch(mut d, res, text)
-        c.read_on(mut d, res, text, mut f, 0)
-        d.unfetch()
-        c.more = false
-        // A name read from another text means nothing in this one.
-        f.name = (0, 0)
+        c.run_piece(mut d, res, mut f, mut text, last, due.with(time_for(made)), made)
         if c.stopped { break }
-        text = if f.loose && f.left < text.len() { text.slice(f.left, text.len()) } else { [] }
     }
     c.device = device0
     c.hidden = hidden0

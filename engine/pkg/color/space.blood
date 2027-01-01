@@ -146,13 +146,14 @@ priv fn palette_color(base: Space, table: [u8], i: u64) -> Vec<f64> {
     Level { cell, part: (v - from) / (if cell == 7 { 31.0f32 } else { 32.0f32 }) }
 }
 @inline priv fn swop_at(v: f64) -> Level { swop_level((unit(v) * 255.0).to_f32()) }
-/// `SWOP` as it is used: four numbers an entry, the last one 0.
-const SWOP_WIDE: [f32; 26244] = {
-    let v: [f32; 26244] = [0.0; 26244]
-    for i in 0..6561u64 { for k in 0..3u64 { v[i * 4 + k] = SWOP[i * 3 + k].to_f32() } }
+/// `SWOP` as it is used: four numbers an entry, the last one 0. As vectors, because then they begin where vectors do: as plain
+/// numbers it was up to each build, and reading them from anywhere else takes almost twice as long.
+const SWOP_WIDE: [simd<f32, 4>; 6561] = {
+    let v: [simd<f32, 4>; 6561] = [std.simd.f32x4.splat(0.0); 6561]
+    for i in 0..6561u64 { v[i] = std.simd.f32x4.from_array([SWOP[i * 3].to_f32(), SWOP[i * 3 + 1].to_f32(), SWOP[i * 3 + 2].to_f32(), 0.0]) }
     v
 }
-@inline @overflow(wrap) priv fn swop_entry(i: u64) -> simd<f32, 4> { std.simd.f32x4.load_slice(SWOP_WIDE, i) }
+@inline @overflow(wrap) priv fn swop_entry(i: u64) -> simd<f32, 4> { SWOP_WIDE[i / 4] }
 @inline priv fn mix(a: simd<f32, 4>, b: simd<f32, 4>, t: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.fma(b - a, t, a) }
 
 @inline @overflow(wrap) priv fn swop_edge(i: u64, k: simd<f32, 4>) -> simd<f32, 4> { mix(swop_entry(i), swop_entry(i + 4), k) }
@@ -176,8 +177,8 @@ const SWOP_WIDE: [f32; 26244] = {
     let cell = std.simd.f32x4.min((v * std.simd.f32x4.splat(0.03125)).to_u32().to_f32(), last)
     let part = ((v - cell * wide) / std.simd.f32x4.select(cell == last, std.simd.f32x4.splat(31.0), wide)).to_array()
     let c = cell.to_u32().to_array()
-    let base = (((c[0] * 9 + c[1]) * 9 + c[2]) * 9 + c[3]).to_u64() * 4
-    let t: [f32] = SWOP_WIDE[base..base + 3284]
+    let base = (((c[0] * 9 + c[1]) * 9 + c[2]) * 9 + c[3]).to_u64()
+    let t: [simd<f32, 4>] = SWOP_WIDE[base..base + 821]
     let (kk, yy, mm) = (std.simd.f32x4.splat(part[3]), std.simd.f32x4.splat(part[2]), std.simd.f32x4.splat(part[1]))
     let c0 = mix(mix(ink8(t, 0, kk), ink8(t, 36, kk), yy), mix(ink8(t, 324, kk), ink8(t, 360, kk), yy), mm)
     if part[0] == 0.0 { return c0 }
@@ -317,8 +318,8 @@ priv fn inks(key: u32, cell: [u32], part: [f32], light: bool) -> u32 {
     let m = ((key >> 8) & 255).to_u64()
     let y = ((key >> 16) & 255).to_u64()
     let k = (key >> 24).to_u64()
-    let base = (((cell[c & 255] * 9 + cell[m & 255]) * 9 + cell[y & 255]) * 9 + cell[k & 255]).to_u64() * 4
-    let t: [f32] = SWOP_WIDE[base..base + 3284]
+    let base = (((cell[c & 255] * 9 + cell[m & 255]) * 9 + cell[y & 255]) * 9 + cell[k & 255]).to_u64()
+    let t: [simd<f32, 4>] = SWOP_WIDE[base..base + 821]
     let v = if light {
         let yy = std.simd.f32x4.splat(part[y & 255])
         let mm = std.simd.f32x4.splat(part[m & 255])
@@ -336,8 +337,8 @@ priv fn inks(key: u32, cell: [u32], part: [f32], light: bool) -> u32 {
     let q = (v + std.simd.f32x4.splat(0.5)).to_i32().to_array()
     q[0].to_u32() | (q[1].to_u32() << 8) | (q[2].to_u32() << 16)
 }
-@inline(always) @overflow(wrap) priv fn ink4(t: [f32], i: u64) -> simd<f32, 4> { std.simd.f32x4.load_slice(t, i) }
-@inline(always) @overflow(wrap) priv fn ink8(t: [f32], i: u64, k: simd<f32, 4>) -> simd<f32, 4> { mix(ink4(t, i), ink4(t, i + 4), k) }
+@inline(always) @overflow(wrap) priv fn ink4(t: [simd<f32, 4>], i: u64) -> simd<f32, 4> { t[i / 4] }
+@inline(always) @overflow(wrap) priv fn ink8(t: [simd<f32, 4>], i: u64, k: simd<f32, 4>) -> simd<f32, 4> { mix(ink4(t, i), ink4(t, i + 4), k) }
 
 /// Pixels converted at a time by the general path.
 const SPAN: u64 = 1024

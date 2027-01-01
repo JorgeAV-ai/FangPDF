@@ -305,7 +305,7 @@ test "crossings gathered line by line measure the same as eight lines at once" (
         }
         c.jumps.push(Jump { v: 0.3, w: 1 })
         let part = std.simd.f32x8.splat(0.0625)
-        let v = std.simd.f32x8.from_array([0.03125, 0.09375, 0.15625, 0.21875, 0.28125, 0.34375, 0.40625, 0.46875])
+        let v = (std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]) + std.simd.f32x8.splat(FIRST)) * part
         for rule in [Rule.NonZero, Rule.EvenOdd] {
             let (a, b) = c.across(v, part, 0, rule)
             let (n, _) = c.gather()

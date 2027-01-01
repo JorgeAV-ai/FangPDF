@@ -71,7 +71,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std
 const FIRST_THREADS: u64 = 4
 const FIRST_NS: u64 = 5_000_000
 /// [[engine.page_weight]] of a page that will take longer than that: it has them all from the beginning.
-const HEAVY: u64 = 1 << 20
+const HEAVY: u64 = 2 << 20
 /// The tasks there are, with few threads until a while after `since`.
 layer FewFirst(since: u64): std.tasks.Tasks needs { std.tasks.Tasks } {
     fn width() -> u64 { first_few(std.tasks.Tasks.width(), since) }
