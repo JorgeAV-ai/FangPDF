@@ -18,7 +18,7 @@ const NEAR_MOST: u64 = 8
 /// `n` x `n` samples per pixel, each from the texel it falls in; past the edges, the texel at the edge. `clear`: there is
 /// nothing at the edges, so pixels that only see those are empty.
 @overflow(wrap)
-fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut out: Vec<f32>) { near_seen(t, m, n_, clear, box, [], mut out) }
+fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut out: Vec<f32>) { let kern = Kernels {}; near_seen(t, m, n_, clear, box, [], mut kern, mut out) }
 /// What the texels of `d`, three bytes each, are worth by `tone`.
 @overflow(wrap)
 fn lit_texels(d: [u8], tone: [f32], mut out: [f32]) {
@@ -44,7 +44,7 @@ fn add_row(row: [f32], k: f32, first: bool, mut out: [f32]) {
 }
 /// [[sample_near]] where `seen`, a byte a pixel of `box`, says that nothing shows of some: those may be left empty.
 @overflow(wrap)
-fn near_seen(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, seen: [u8], mut out: Vec<f32>) {
+fn near_seen(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, seen: [u8], mut kern: Kernels, mut out: Vec<f32>) {
     let n = std.num.clamp(n_, 1, NEAR_MOST)
     let w = box.w().to_u64()
     let tw = t.w.to_u64()
@@ -79,7 +79,7 @@ fn near_seen(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, seen:
     // With its sides along those of the page, the samples of a column fall in the same column of the texture all the way down.
     let square = m.b == 0.0 && m.c == 0.0
     if !square && !clear && total >= KERNEL_MIN && tw >= 16 && (bytes == 0 || bytes == 2 || bytes == 4 || is_even(tone)) {
-        let kern = Kernels.new(m, bytes, bytes == 3 || (bytes == 1 && tone[3] == tone[1023]))
+        kern.turn(m, bytes, bytes == 3 || (bytes == 1 && tone[3] == tone[1023]))
         if kern.cols > 0 { by_kernels(t, m, mut kern, box, mut dst); return }
     }
     // Reductions of what is held in bytes add up whole numbers.
@@ -350,10 +350,19 @@ struct Kernels {
     f: Vec<f32> = [],
     /// Where the channels of four texels go for that, and what a channel that is not there adds.
     order: [u8; 16] = [0; 16], base: u32 = 0,
+    /// The kind of texture they are for.
+    bytes: u64 = 0, solid: bool = false,
 }
 const PHASES: u64 = 16
 /// Least floats of a picture that are worth the kernels.
 const KERNEL_MIN: u64 = 8192
+/// Makes them those of `m`, unless they are already: where the picture begins does not matter.
+fn Kernels.turn(mut k: Kernels, m: geo.Mat, bytes: u64, solid: bool) {
+    if k.cols > 0 && k.bytes == bytes && k.solid == solid && k.m.a == m.a && k.m.b == m.b && k.m.c == m.c && k.m.d == m.d { return }
+    k = Kernels.new(m, bytes, solid)
+    k.bytes = bytes
+    k.solid = solid
+}
 @overflow(wrap)
 fn Kernels.new(m: geo.Mat, bytes: u64, solid: bool) -> Kernels {
     let wide = std.f64.abs(m.a) + std.f64.abs(m.c)
@@ -409,7 +418,7 @@ fn Kernels.make(mut k: Kernels, q: u64) {
         let ys = shares_of(y, dv, k.parts[1])
         k.x[q] = std.f64.floor(x).to_i32()
         k.y[q] = std.f64.floor(y).to_i32()
-        for b in 0..k.rows { for a in 0..k.cols { k.put(q, a, b, xs[a & 7] * ys[b & 7]) } }
+        for b in 0..k.rows { for a in 0..k.cols / 4 { k.put(q, a, b, [xs[(a * 4) & 7] * ys[b & 7], xs[(a * 4 + 1) & 7] * ys[b & 7], xs[(a * 4 + 2) & 7] * ys[b & 7], xs[(a * 4 + 3) & 7] * ys[b & 7]]) } }
         return
     }
     let x = std.f64.floor(u + std.f64.min(0.0, m.a) + std.f64.min(0.0, m.c))
@@ -421,13 +430,15 @@ fn Kernels.make(mut k: Kernels, q: u64) {
     } }
     k.x[q] = x.to_i32()
     k.y[q] = y.to_i32()
-    for b in 0..k.rows { for a in 0..k.cols { k.put(q, a, b, n[(b * 8 + a) & 63]) } }
+    for b in 0..k.rows { for a in 0..k.cols / 4 { k.put(q, a, b, [n[(b * 8 + a * 4) & 63], n[(b * 8 + a * 4 + 1) & 63], n[(b * 8 + a * 4 + 2) & 63], n[(b * 8 + a * 4 + 3) & 63]]) } }
 }
+/// The weights of the `a`th four texels of row `b`.
 @inline @overflow(wrap)
-fn Kernels.put(mut k: Kernels, q: u64, a: u64, b: u64, n: u32) {
-    let at = (q * k.rows + b) * k.cols
-    if !k.f.is_empty() { k.f[at + a] = n.to_f32() }
-    for c in 0..4u64 { k.w[at * 4 + a / 4 * 16 + c * 4 + a % 4] = n.to_u8() }
+fn Kernels.put(mut k: Kernels, q: u64, a: u64, b: u64, n: [u32; 4]) {
+    let at = (q * k.rows + b) * k.cols + a * 4
+    if !k.f.is_empty() { for i in 0..4u64 { k.f[at + i] = n[i].to_f32() } }
+    let four = (n[0] | (n[1] << 8) | (n[2] << 16) | (n[3] << 24)).to_u64()
+    for c in 0..2u64 { std.bytes.store_u64_le_slice(mut k.w, at * 4 + c * 8, four | (four << 32)) }
 }
 /// [[sample_near]] with them. Rounding must not take anything past 1: what blends counts on it.
 @inline(never) @overflow(wrap)

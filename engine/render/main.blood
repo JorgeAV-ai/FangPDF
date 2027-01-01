@@ -133,8 +133,7 @@ fn page(mut d: cos.Doc, mut keep: engine.Keep, job: Job, n: u32, door: std.sync.
     let number = "$n"
     while number.len() < 4 { number = "0$number" }
     if job.jpeg {
-        let bytes = try jpeg(b)
-        let .Ok(out) = move bytes else { return false }
+        let .Some(out) = jpeg(b) else { return false }
         put(door, "${job.prefix}-$number.jpg", out)
     } else {
         put(door, "${job.prefix}-$number.png", png.file(b.w, b.h, b.strips))
@@ -145,10 +144,57 @@ fn put(door: std.sync.Mutex<u64>, name: str, data: [u8]) -> bool needs { std.sys
     door.with { mut n => { n += 1; (try std.sys.Fs.write_atomic(name, data)) is .Ok(_) } }
 }
 
-fn jpeg(b: engine.Bitmap) -> Vec<u8> fails { image.Error } {
-    let rgba = Vec.zeroed_u8(b.w.to_u64() * b.h.to_u64() * 4)
-    widen(b.rgb, mut rgba)
-    image.jpeg_encode_420(image.Image { w: b.w, h: b.h, pixels: move rgba }, 90)?
+/// Rows that are encoded together, a multiple of the 16 that the blocks of a JPEG are high.
+const JPEG_ROWS: u64 = 64
+/// The page in bands, each encoded as an image of its own, and joined with restart markers: only the bands in the works are in
+/// RGBA, and there may be several. All of them have the same tables.
+@overflow(wrap)
+fn jpeg(b: engine.Bitmap) -> Option<Vec<u8>> needs { std.tasks.Tasks } {
+    let (w, h) = (b.w.to_u64(), b.h.to_u64())
+    if w == 0 || h == 0 || w > 65535 || h > 65535 { return .None }
+    let rgb = b.rgb.view_of()
+    let starts: Vec<u64> = [k * JPEG_ROWS for k in 0..(h + JPEG_ROWS - 1) / JPEG_ROWS]
+    let bands: Vec<Vec<u8>> = std.tasks.par_map(starts, |y| {
+        let rows = std.num.min(h - y, JPEG_ROWS)
+        let rgba = Vec.zeroed_u8(w * rows * 4)
+        widen(rgb[y * w * 3..(y + rows) * w * 3], mut rgba)
+        let none: Vec<u8> = []
+        image.jpeg_encode_420(image.Image { w: w.to_u32(), h: rows.to_u32(), pixels: move rgba }, 90) catch { _ => none }
+    })
+    let (tall, scan) = jpeg_parts(bands[0])
+    if scan == 0 { return .None }
+    let size: u64 = 0
+    for v in bands { size += v.len() }
+    let out: Vec<u8> = Vec.with_capacity(size + 16)
+    out.push_bytes(bands[0].view_of()[0..scan])
+    out[tall] = (h >> 8).to_u8()
+    out[tall + 1] = h.to_u8()
+    // How many blocks there are between two markers.
+    let blocks = (w + 15) / 16 * (JPEG_ROWS / 16)
+    if bands.len() > 1 { out.push_bytes([0xff, 0xdd, 0, 4, (blocks >> 8).to_u8(), blocks.to_u8()]) }
+    for k in 0..bands.len() {
+        let (_, at) = jpeg_parts(bands[k])
+        if at == 0 { return .None }
+        if k > 0 { out.push_bytes([0xff, 0xd0 + (k - 1).to_u8() % 8]) }
+        let from = if k == 0 { at } else { at + 2 + be16(bands[k], at + 2) }
+        out.push_bytes(bands[k].view_of()[from..bands[k].len() - 2])
+    }
+    out.push_bytes([0xff, 0xd9])
+    .Some(out)
+}
+@overflow(wrap)
+fn be16(v: [u8], i: u64) -> u64 { (v[i].to_u64() << 8) | v[i + 1].to_u64() }
+/// Where a JPEG says its height, and where the header of its only scan begins. 0 and 0 if it is not one.
+@overflow(wrap)
+fn jpeg_parts(v: [u8]) -> (u64, u64) {
+    let tall: u64 = 0
+    let i: u64 = 2
+    while i + 9 < v.len() && v[i] == 0xff {
+        if v[i + 1] == 0xda { return (tall, i) }
+        if v[i + 1] == 0xc0 { tall = i + 5 }
+        i += 2 + be16(v, i + 2)
+    }
+    (0, 0)
 }
 
 /// RGB to RGBA, opaque: four pixels at a time while there are sixteen bytes to read.

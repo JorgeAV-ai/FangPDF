@@ -220,3 +220,22 @@ test "comments longer than a chunk looks ahead leave no chunk of their own" {
         assert all.len() == v.len()
     }
 }
+
+test "long strings end where a walk byte by byte says" {
+    let r: u64 = 12345
+    for size in 0..400u64 {
+        let s: Vec<u8> = ['(']
+        for _ in 0..size {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let k = r >> 58
+            s.push(if k == 0 { '(' } else if k == 1 { ')' } else if k == 2 { 92u8 } else { 'a' })
+        }
+        let depth: u64 = 1
+        let k: u64 = 1
+        while k < s.len() && depth > 0 {
+            if s[k] == 92 { k += 1 } else if s[k] == '(' { depth += 1 } else if s[k] == ')' { depth -= 1 }
+            k += 1
+        }
+        assert skip_group(s, 0) == std.num.min(k, s.len())
+    }
+}

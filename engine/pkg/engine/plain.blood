@@ -72,12 +72,12 @@ fn photo_bytes(book: Book, it: Item, m: rast.Mask, w: u32, mut rows: [u8], mut w
         .Texture(q) => {
             let t = q.view()
             if whole && near_bytes(t, t.inv, t.taps, t.bilinear, b, line, mut rows[first..]) { wk.rows = move px; return }
-            sample(t, t.inv, t.taps, t.bilinear, b, mut px)
+            sample_with(t, t.inv, t.taps, t.bilinear, b, mut wk.kern, mut px)
         },
         .Tile(u) => if book.sources[u.texture.to_u64()] is .Texture(q) {
             let t = q.view()
             if whole && near_bytes(t, u.inv, u.taps, u.bilinear, b, line, mut rows[first..]) { wk.rows = move px; return }
-            sample(t, u.inv, u.taps, u.bilinear, b, mut px)
+            sample_with(t, u.inv, u.taps, u.bilinear, b, mut wk.kern, mut px)
         },
         _ => {},
     }

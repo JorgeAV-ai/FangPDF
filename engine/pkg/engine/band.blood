@@ -62,6 +62,8 @@ pub struct Worker {
     slabs: Vec<Vec<f32>> = [],
     /// The last shape that had its lines elsewhere.
     spare: rast.Edges = rast.Edges { lines: [], box: geo.IRect {} },
+    /// The weights of the last picture: it goes on in the bands that follow.
+    kern: Kernels = Kernels {},
 }
 /// The last pixels of a shading that is painted again.
 struct Kept { source: u32 = NONE, box: geo.IRect = geo.IRect {}, px: Vec<f32> = [] }
@@ -155,9 +157,11 @@ fn clip_mask(book: Book, scene: u32, c: u32, now: i64, box: geo.IRect, mut stack
 
 /// Straight sampling of a texture for the pixels of `box`.
 @overflow(wrap)
-fn sample(t: Texture, inv_: geo.Mat, taps: u32, bilinear: bool, box: geo.IRect, mut out: Vec<f32>) {
-    if !t.bits.is_empty() { let (one, m) = t.window(inv_, box); sample(one, m, taps, bilinear, box, mut out); return }
-    if taps > 1 && !bilinear && !t.wrap { sample_near(t, inv_, std.num.clamp(taps, 1, 8).to_u64(), false, box, mut out); return }
+fn sample(t: Texture, inv_: geo.Mat, taps: u32, bilinear: bool, box: geo.IRect, mut out: Vec<f32>) { let kern = Kernels {}; sample_with(t, inv_, taps, bilinear, box, mut kern, mut out) }
+@overflow(wrap)
+fn sample_with(t: Texture, inv_: geo.Mat, taps: u32, bilinear: bool, box: geo.IRect, mut kern: Kernels, mut out: Vec<f32>) {
+    if !t.bits.is_empty() { let (one, m) = t.window(inv_, box); sample_with(one, m, taps, bilinear, box, mut kern, mut out); return }
+    if taps > 1 && !bilinear && !t.wrap { near_seen(t, inv_, std.num.clamp(taps, 1, 8).to_u64(), false, box, [], mut kern, mut out); return }
     let n = std.num.clamp(taps, 1, 8).to_u64()
     if bilinear && !t.wrap && inv_.b == 0.0 && inv_.c == 0.0 { sample_smooth(t, inv_, n, box, mut out); return }
     out.clear()
@@ -291,8 +295,8 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
     let lent = false
     if it.op is .Chain { chain_rows(book.chains[it.shape.to_u64()], b, mut rows) } else if it.op is .Strips { strips_rows(book.strips[it.shape.to_u64()], b, mut rows) } else if it.source != NONE {
         match book.sources[it.source.to_u64()] {
-            .Texture(t) => sample(t.view(), t.view().inv, t.view().taps, t.view().bilinear, b, mut rows),
-            .Tile(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); if u.taps > 1 && !u.bilinear && !t.wrap && t.bits.is_empty() && !slow && m.data.len() >= area4(b) / 4 { near_seen(t, u.inv, std.num.clamp(u.taps, 1, 8).to_u64(), false, b, m.data, mut rows) } else { sample(t, u.inv, u.taps, u.bilinear, b, mut rows) }; if u.tint[0] * u.tint[1] * u.tint[2] != 1.0 { dye(mut rows, u.tint) } } else { rows.clear() },
+            .Texture(t) => sample_with(t.view(), t.view().inv, t.view().taps, t.view().bilinear, b, mut wk.kern, mut rows),
+            .Tile(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); if u.taps > 1 && !u.bilinear && !t.wrap && t.bits.is_empty() && !slow && m.data.len() >= area4(b) / 4 { near_seen(t, u.inv, std.num.clamp(u.taps, 1, 8).to_u64(), false, b, m.data, mut wk.kern, mut rows) } else { sample_with(t, u.inv, u.taps, u.bilinear, b, mut wk.kern, mut rows) }; if u.tint[0] * u.tint[1] * u.tint[2] != 1.0 { dye(mut rows, u.tint) } } else { rows.clear() },
             .Cell(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); sample_cell(t, u.inv, u.tint, m, mut rows) } else { rows.clear() },
             .Still(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); sample_still(t, u.inv, m, mut rows) } else { rows.clear() },
             .Quad(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); sample_quad(t, u.inv, m, mut rows) } else { rows.clear() },

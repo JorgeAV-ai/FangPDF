@@ -84,5 +84,8 @@ Changes made here:
 - `render/main.blood`, `app/main.blood`: light pages begin with one thread, and wake the others only if they go on.
 - `pkg/color/press.blood`: the table of a CMYK profile is read two entries at a time, in integers, and is never unpacked.
 - `pkg/engine/area.blood`, `image.blood`: samples that two columns share are weighed once, and blocks of samples are added up by rows.
+- `render/main.blood`: JPEG files are encoded in bands, several at once, and joined with restart markers.
+- `pkg/engine/tape.blood`: long strings are walked from one of the bytes that matter to the next.
+- `pkg/engine/taps.blood`, `band.blood`: each worker keeps the weights of the last leaning picture for the bands that follow.
 
 The list is not complete: `git log -- engine` has every change since the copy.
