@@ -335,6 +335,30 @@ priv fn Shading.seen(s: Shading, inv: geo.Mat, box: geo.IRect, y: i32, cover: [u
 priv fn Shading.ramp_color(s: Shading, ramp: Option<Ramp>, t: f64) -> [f32; 3] {
     match ramp { .Some(r) => r.color(s.func, s.space, t), .None => s.space.rgb([t]) }
 }
+/// Pixels of a row where the table does not stand for the function: their colors are worked out together.
+struct Late { ts: Vec<f64> = [], at: Vec<(u32, u32)> = [], ws: Vec<Work> = [], c: Vec<f32> = [] }
+/// Leaves the pixel at `i` for later if it is one of those. `again`: with the parameter of the pixel before.
+@inline
+fn Late.takes(mut l: Late, ramp: Option<Ramp>, t: f64, again: bool, i: u64) -> bool {
+    match ramp {
+        .Some(r) => {
+            if !r.any || !r.is_rough(t) { return false }
+            if !again || l.ts.is_empty() { l.ts.push(t) }
+            l.at.push((i.to_u32(), (l.ts.len() - 1).to_u32()))
+            true
+        }
+        .None => false
+    }
+}
+fn Late.paint(mut l: Late, s: Shading, mut out: [f32]) {
+    if l.ts.is_empty() { return }
+    if l.ws.is_empty() { l.ws.push(Work.new()) }
+    let n = l.ts.len()
+    provide { Jit.Off } { shade_many(s.func, s.space, l.ts, n, mut l.ws[0], mut l.c) }
+    for (i, q) in l.at { store(mut out, i.to_u64(), [l.c[q.to_u64()], l.c[n + q.to_u64()], l.c[2 * n + q.to_u64()]]) }
+    l.ts.clear()
+    l.at.clear()
+}
 priv fn Shading.axial(s: Shading, inv: geo.Mat, box: geo.IRect, p: [f64; 4], t0: f64, t1: f64, extend0: bool, extend1: bool, ramp: Option<Ramp>, cover: [u8], mut out: [f32]) {
     let dx = p[2] - p[0]
     let dy = p[3] - p[1]
@@ -346,6 +370,7 @@ priv fn Shading.axial(s: Shading, inv: geo.Mat, box: geo.IRect, p: [f64; 4], t0:
     // The row before, which is the same one when the colors go straight across, and the pixel before, when they go down.
     let above = (std.f64.NAN, 0i32, 0i32)
     let (seen, ink) = (std.f64.NAN, [0.0f32; 3])
+    let late = Late {}
     for y in box.y0..box.y1 {
         let (u, v) = inv.apply(box.x0.to_f64() + 0.5, y.to_f64() + 0.5)
         let first = ((u - p[0]) * dx + (v - p[1]) * dy) / len
@@ -360,11 +385,15 @@ priv fn Shading.axial(s: Shading, inv: geo.Mat, box: geo.IRect, p: [f64; 4], t0:
             let q = first + kx * x.to_f64()
             let r = if q < 0.0 { if !extend0 { i += 4; continue }; 0.0 } else if q > 1.0 { if !extend1 { i += 4; continue }; 1.0 } else { q }
             if r == r {
-                if r != seen { ink = s.ramp_color(ramp, t0 + (t1 - t0) * r); seen = r }
-                store(mut out, i, ink)
+                let t = t0 + (t1 - t0) * r
+                if late.takes(ramp, t, r == seen, i) { seen = r } else {
+                    if r != seen { ink = s.ramp_color(ramp, t); seen = r }
+                    store(mut out, i, ink)
+                }
             }
             i += 4
         }
+        late.paint(s, mut out)
     }
 }
 
@@ -407,13 +436,15 @@ priv fn Shading.radial(s: Shading, inv: geo.Mat, box: geo.IRect, p: [f64; 6], t0
     // only comes from the rounding, and its color would take over everything.
     if std.f64.abs(a) <= 2.0e-6 * (dx * dx + dy * dy + dr * dr) { a = 0.0 }
     let i: u64 = 0
+    let late = Late {}
     for y in box.y0..box.y1 {
         let (lo, hi) = s.seen(inv, box, y, cover)
         i = 4 * ((y - box.y0).to_u64() * box.w().to_u64() + lo.to_u64())
         for x in box.x0 + lo..box.x0 + hi {
             let (u, v) = inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
-            if circle_at(u - p[0], v - p[1], dx, dy, r0, dr, a, extend0, extend1) is .Some(q) { store(mut out, i, s.ramp_color(ramp, t0 + (t1 - t0) * unit(q))) }
+            if circle_at(u - p[0], v - p[1], dx, dy, r0, dr, a, extend0, extend1) is .Some(q) { let t = t0 + (t1 - t0) * unit(q); if !late.takes(ramp, t, false, i) { store(mut out, i, s.ramp_color(ramp, t)) } }
             i += 4
         }
+        late.paint(s, mut out)
     }
 }

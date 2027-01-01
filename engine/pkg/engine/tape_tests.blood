@@ -239,3 +239,16 @@ test "long strings end where a walk byte by byte says" {
         assert skip_group(s, 0) == std.num.min(k, s.len())
     }
 }
+
+test "long words end where a walk byte by byte says" {
+    for size in 1..300u64 {
+        for other in [0u64, 20, 40, 130] {
+            let s: Vec<u8> = Vec.filled(size, 'a')
+            if other < size { s[other] = 'b' }
+            s.push(' ')
+            s.push('a')
+            assert word_end(s, 0, s.len()) == size
+            assert word_end(s, 0, size) == size
+        }
+    }
+}

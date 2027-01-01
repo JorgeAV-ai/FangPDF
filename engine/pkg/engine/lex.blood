@@ -233,6 +233,7 @@ pub fn next(mut d: cos.Doc, s: [u8], mut at: u64, mut text: Vec<u8>) -> Tok {
             if m < 4 { w = w | (s[i].to_u32() << (8 * m.to_u32())) }
             m += 1
             i += 1
+            if (m & 31) == 0 { let e = same_end(s, i, n, s[i - 1]); m += e - i; i = e }
         }
         at = i
         return .Verb(if m <= 3 { verb(w) } else { .Unknown })

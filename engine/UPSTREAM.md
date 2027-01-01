@@ -87,5 +87,8 @@ Changes made here:
 - `render/main.blood`: JPEG files are encoded in bands, several at once, and joined with restart markers.
 - `pkg/engine/tape.blood`: long strings are walked from one of the bytes that matter to the next.
 - `pkg/engine/taps.blood`, `band.blood`: each worker keeps the weights of the last leaning picture for the bands that follow.
+- `pkg/color/shade.blood`: the pixels of a gradient whose colors are not in its table are worked out together, a row at a time.
+- `pkg/engine/band.blood`: where pages are drawn big and then averaged, only what was drawn is averaged, eight samples at a time.
+- `pkg/engine/tape.blood`, `lex.blood`: endless words of one repeated byte are skipped 64 bytes at a time.
 
 The list is not complete: `git log -- engine` has every change since the copy.

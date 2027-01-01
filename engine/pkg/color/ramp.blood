@@ -170,7 +170,7 @@ pub fn Ramp.color_all(r: Ramp, func: Func, space: Space, mut out: [f32]) {
     provide { Jit.Off } { shade_many(func, space, ts, n, mut ws, mut c) }
     for q in 0..n { for k in 0..3u64 { out[4 * at[q].to_u64() + k] = c[k * n + q] } }
 }
-priv fn Ramp.is_rough(r: Ramp, t: f64) -> bool {
+fn Ramp.is_rough(r: Ramp, t: f64) -> bool {
     let p = (t - r.t0) * r.scale
     let q = if p > 0.0 { if p < RAMP.to_f64() { p } else { RAMP.to_f64() } } else { 0.0 }
     r.rough[std.num.min(q.to_u64(), RAMP - 1)]

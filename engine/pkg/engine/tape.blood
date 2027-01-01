@@ -214,6 +214,18 @@ fn same_end(s: [u8], i: u64, n: u64, c: u8) -> u64 {
     k
 }
 
+/// Where the word that goes on at `i` ends. Long ones are mostly the same byte again and again.
+@inline @overflow(wrap)
+fn word_end(s: [u8], i: u64, n: u64) -> u64 {
+    let k = i
+    let calm = i + 32
+    while k < n && (CLASS[s[k].to_u64()] & 3) == 0 {
+        k += 1
+        if k == calm { k = same_end(s, k, n, s[k - 1]); calm = k + 32 }
+    }
+    k
+}
+
 /// How far past its end a chunk looks for an operator. Where there is none for this long (all blanks or comments, or one endless
 /// string) no chunk starts, and the one before goes on.
 const LOOK: u64 = 524_288
@@ -256,7 +268,7 @@ fn Tape.fill(mut t: Tape, all: [u8], stop: u64, look: u64) {
             continue
         }
         let a = i
-        while i < n && (CLASS[s[i].to_u64()] & 3) == 0 { i += 1 }
+        i = word_end(s, i, n)
         // Cut short by the limit: this may not be all of it.
         if i == n && n < full { break }
         let code = T_SLOW
@@ -336,13 +348,13 @@ fn after_operator(s: [u8], from: u64, mut solid: (u64, u64)) -> (u64, bool) {
     let i = from
     // The boundary may cut a token in two.
     if solid.0 <= i && i <= solid.1 { i = std.num.min(n, solid.1) } else { solid = (i, i) }
-    while i < n && (CLASS[s[i].to_u64()] & 3) == 0 { i += 1 }
+    i = word_end(s, i, n)
     solid.1 = std.num.max(solid.1, i)
     while i < n {
         let c = s[i]
         let k = CLASS[c.to_u64()]
-        if k == 0 { while i < n && (CLASS[s[i].to_u64()] & 3) == 0 { i += 1 }; return (i, true) }
-        if k == 4 { while i < n && (CLASS[s[i].to_u64()] & 3) == 0 { i += 1 }; continue }
+        if k == 0 { i = word_end(s, i, n); return (i, true) }
+        if k == 4 { i = word_end(s, i, n); continue }
         if k == 1 { i = blank_end(s, i, n); continue }
         if c == '%' { i = std.bytes.find_byte2(s, i, n, 10, 13); continue }
         if c == '/' { i += 1; while i < n && (CLASS[s[i].to_u64()] & 3) == 0 { i += 1 }; continue }

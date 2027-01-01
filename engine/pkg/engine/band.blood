@@ -773,32 +773,40 @@ fn some_rows(book: Book, scene: u32, bins: [Vec<u32>], k: u64, w: u32, h: u32, f
         big.resize_u8(w.to_u64() * 3 * BAND, 255)
         one_band(book, scene, bins, at, w, box, mut big.view_of_mut(), mut wk)
         let end = std.num.min(rows.len(), (j + 1) * part)
-        shrink(big, (w / fine).to_u64(), n, mut rows[j * part..end])
+        // What nothing touches is white already.
+        let top = at * BAND
+        shrink_part(big, (w / fine).to_u64(), n, box.x0.to_u64() / n, (box.x1.to_u64() + n - 1) / n, (box.y0.to_u64() - top) / n, (box.y1.to_u64() - top + n - 1) / n, mut rows[j * part..end])
     }
     any
 }
 /// Averages blocks of `k` x `k` pixels into rows of `n`.
 @overflow(wrap)
-fn shrink(src: [u8], n: u64, k: u64, mut out: [u8]) {
+fn shrink(src: [u8], n: u64, k: u64, mut out: [u8]) { shrink_part(src, n, k, 0, n, 0, out.len() / (n * 3), mut out) }
+/// The same for columns `x0`..`x1` and rows `y0`..`y1` of what comes out.
+@overflow(wrap)
+fn shrink_part(src: [u8], n: u64, k: u64, x0: u64, x1: u64, y0: u64, y1: u64, mut out: [u8]) {
     let all = (k * k).to_u32()
-    // Up to four pixels of a row are in one load: their channels go together, and are added at once.
+    // Up to four pixels of a row are in one load, or eight in two: their channels go together, and are added at once.
+    let quick = k <= 4 || k == 8
     let order: [u8; 16] = [255; 16]
-    if k <= 4 { for c in 0..3u64 { for i in 0..k { order[c * 4 + i] = (i * 3 + c).to_u8() } } }
+    if quick { for c in 0..3u64 { for i in 0..std.num.min(k, 4) { order[c * 4 + i] = (i * 3 + c).to_u8() } } }
     let near = std.simd.u8x16.from_array(order)
     let ones = std.simd.u8x16.splat(1)
     let over = std.simd.f32x4.splat(1.0f32 / all.to_f32())
     let half = std.simd.f32x4.splat(0.5f32 + 0.001f32)
     let line = n * k * 3
-    for y in 0..out.len() / (n * 3) {
-        for x in 0..n {
+    for y in y0..std.num.min(y1, out.len() / (n * 3)) {
+        for x in x0..std.num.min(x1, n) {
             let from = y * k * line + x * k * 3
             let to = (y * n + x) * 3
-            if k <= 4 && from + (k - 1) * line + 16 <= src.len() && to + 4 <= out.len() {
+            if quick && from + (k - 1) * line + (if k == 8 { 28u64 } else { 16u64 }) <= src.len() && to + 4 <= out.len() {
                 let acc = std.simd.u32x4.splat(0)
                 for j in 0..k { acc = std.simd.u8x16.udot(acc, std.simd.u8x16.swizzle(std.simd.u8x16.load_slice(src, from + j * line), near), ones) }
+                if k == 8 { for j in 0..k { acc = std.simd.u8x16.udot(acc, std.simd.u8x16.swizzle(std.simd.u8x16.load_slice(src, from + 12 + j * line), near), ones) } }
                 let t = std.simd.u32x4.to_array(acc)
                 let v = std.simd.i32x4.to_array(std.simd.f32x4.to_i32(std.simd.f32x4.from_array([t[0].to_f32(), t[1].to_f32(), t[2].to_f32(), 0.0]) * over + half))
-                std.bytes.store_u32_le_slice(mut out, to, v[0].to_u32() | (v[1].to_u32() << 8) | (v[2].to_u32() << 16))
+                // The fourth byte is of the next pixel, which may be past the last one.
+                std.bytes.store_u32_le_slice(mut out, to, v[0].to_u32() | (v[1].to_u32() << 8) | (v[2].to_u32() << 16) | (out[to + 3].to_u32() << 24))
                 continue
             }
             for c in 0..3u64 {
