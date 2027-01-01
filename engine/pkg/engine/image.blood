@@ -543,13 +543,9 @@ fn reduce_plane(v: [u8], w: u64, h: u64, fx: u64, fy: u64, mut out: Vec<f32>) ->
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw) { ty, mut row =>
         let y0 = ty * h / th
         let y1 = (ty + 1) * h / th
-        for tx in 0..tw {
-            let x0 = tx * w / tw
-            let x1 = (tx + 1) * w / tw
-            let a: u64 = 0
-            for y in y0..y1 { for x in x0..x1 { a += v[y * w + x].to_u64() } }
-            row[tx] = a.to_f32() / ((y1 - y0) * (x1 - x0) * 255).to_f32()
-        }
+        let sums: Vec<u64> = Vec.filled(tw, 0u64)
+        add_blocks(v, 1, w, y0, y1, mut sums.view_of_mut())
+        for tx in 0..tw { row[tx] = sums[tx].to_f32() / ((y1 - y0) * ((tx + 1) * w / tw - tx * w / tw) * 255).to_f32() }
     }
     (tw, th)
 }
@@ -627,6 +623,37 @@ fn thinned(move v: Vec<u8>, n: u64, w: u64, h: u64, fx: u64, fy: u64) -> Vec<u8>
     if fx == 1 && fy == 1 { return v }
     thinned_of(v, n, w, h, fx, fy)
 }
+/// Adds to `sums` rows `from`..`to` of `w` samples of `n` bytes, in as many blocks as it has room for. The rows are first added
+/// up one to another, many bytes at once, and only the total is shared out.
+@overflow(wrap)
+fn add_blocks(src: [u8], n: u64, w: u64, from: u64, to: u64, mut sums: [u64]) {
+    let tw = sums.len() / n
+    let line: Vec<u16> = Vec.filled(w * n, 0u16)
+    let y = from
+    while y < to {
+        // No more than fit in sixteen bits.
+        let end = std.num.min(to, y + 256)
+        if y > from { std.slice.fill(mut line.view_of_mut(), 0u16) }
+        while y < end { add_plain(mut line.view_of_mut(), src[y * w * n..(y + 1) * w * n]); y += 1 }
+        let d: [u16] = line
+        for tx in 0..tw {
+            let (a, b) = (tx * w / tw * n, (tx + 1) * w / tw * n)
+            if n == 1 {
+                let all: u64 = 0
+                for v in d[a..b] { all += v.to_u64() }
+                sums[tx] += all
+                continue
+            }
+            for c in 0..n {
+                let all: u64 = 0
+                let k = a + c
+                while k < b { all += d[k].to_u64(); k += n }
+                sums[tx * n + c] += all
+            }
+        }
+    }
+}
+@overflow(wrap)
 fn thinned_of(src: [u8], n: u64, w: u64, h: u64, fx: u64, fy: u64) -> Vec<u8> needs { std.tasks.Tasks } {
     let tw = std.num.max(1, w / fx)
     let th = std.num.max(1, h / fy)
@@ -634,15 +661,11 @@ fn thinned_of(src: [u8], n: u64, w: u64, h: u64, fx: u64, fy: u64) -> Vec<u8> ne
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw * n) { ty, mut row =>
         let y0 = ty * h / th
         let y1 = (ty + 1) * h / th
+        let sums: Vec<u64> = Vec.filled(tw * n, 0u64)
+        add_blocks(src, n, w, y0, y1, mut sums.view_of_mut())
         for tx in 0..tw {
-            let x0 = tx * w / tw
-            let x1 = (tx + 1) * w / tw
-            let k = (y1 - y0) * (x1 - x0)
-            for c in 0..n {
-                let a: u64 = 0
-                for y in y0..y1 { for x in x0..x1 { a += src[(y * w + x) * n + c].to_u64() } }
-                row[tx * n + c] = ((a + k / 2) / k).to_u8()
-            }
+            let k = (y1 - y0) * ((tx + 1) * w / tw - tx * w / tw)
+            for c in 0..n { row[tx * n + c] = ((sums[tx * n + c] + k / 2) / k).to_u8() }
         }
     }
     out

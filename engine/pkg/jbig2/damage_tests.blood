@@ -6,6 +6,8 @@ priv fn survives(data: [u8], globals: [u8]) -> bool {
     got.len() == 20000
 }
 
+// One of them alone takes 17 s without optimizing, and the limit is 30.
+@timeout(secs: 180)
 test "damaged fixtures neither trap nor fail to give a page" (seed: u64) {
     provide { std.sys.Host } {
         let r = std.rand.seeded(seed * 7919 + 3)

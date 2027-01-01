@@ -176,19 +176,20 @@ test "ICC: profiles of four inks go through their table, and their black is blac
     // L* 60, less the black.
     let half = s.rgb([0.0, 0.0, 0.5, 0.0])
     assert near(half, 137.0, 137.0, 137.0, 4.0)
-    // One by one, and in bulk with the table as it is and unpacked.
+    // One by one, and in bulk, as bytes and as numbers.
     let r = std.rand.seeded(4)
     let src: Vec<u8> = []
-    for _ in 0..PRESS_MANY * 4 { src.push(r.below(256).to_u8()) }
+    for _ in 0..4000u64 { src.push(r.below(256).to_u8()) }
     let few: Vec<u8> = []
-    let many: Vec<u8> = []
-    s.rgb8(src.view_of()[0..4000], 1000, mut few)
-    s.rgb8(src, PRESS_MANY, mut many)
+    let many: Vec<f32> = []
+    s.rgb8(src, 1000, mut few)
+    let planes: Vec<f32> = [src[4 * (i % 1000) + i / 1000].to_f32() / 255.0 for i in 0..4000u64]
+    s.rgb_many(planes, 1000, mut many)
     let far: i32 = 0
     for i in 0..1000u64 {
         let c = s.rgb([src[4 * i].to_f64() / 255.0, src[4 * i + 1].to_f64() / 255.0, src[4 * i + 2].to_f64() / 255.0, src[4 * i + 3].to_f64() / 255.0])
         for k in 0..3u64 {
-            far = std.num.max(far, (many[3 * i + k].to_i32() - level(c[k]).to_i32()).abs())
+            far = std.num.max(far, (level(many[1000 * k + i]).to_i32() - level(c[k]).to_i32()).abs())
             far = std.num.max(far, (few[3 * i + k].to_i32() - level(c[k]).to_i32()).abs())
         }
     }

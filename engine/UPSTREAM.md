@@ -81,5 +81,8 @@ Changes made here:
 - `pkg/engine/area.blood`, `image.blood`, `pkg/cos/filter.blood`: big pictures, one after another, use the same memory, and inline ones
   are unpacked only as far as their size says.
 - `pkg/engine/res.blood`: stitched functions of up to 65,536 pieces, and very long blanks in the content become one.
+- `render/main.blood`, `app/main.blood`: light pages begin with one thread, and wake the others only if they go on.
+- `pkg/color/press.blood`: the table of a CMYK profile is read two entries at a time, in integers, and is never unpacked.
+- `pkg/engine/area.blood`, `image.blood`: samples that two columns share are weighed once, and blocks of samples are added up by rows.
 
 The list is not complete: `git log -- engine` has every change since the copy.

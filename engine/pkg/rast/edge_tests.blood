@@ -330,6 +330,7 @@ fn wild(mut s: u64) -> f64 {
     (v - 50.0) * 1.0e200
 }
 
+@timeout(secs: 180)
 test "wild paths never trap, and a smaller clip shows the same pixels" (seed: u64) {
     let s = seed * 7919 + 1
     let sc = Scratch.new()

@@ -415,33 +415,40 @@ fn Area.settle(mut s: Area) {
     let xs: [u64] = s.xs
     let d: [u32] = s.pile
     let sums = if row == s.top { s.first.slice_mut(0, cols * n) } else { s.now.slice_mut(0, cols * n) }
-    for i in 0..cols {
-        let a = xs[i]
-        let b = xs[i + 1]
-        let p = ((a >> s.bits) - from) * n
-        let q = ((b >> s.bits) - from) * n
-        if p == q { for c in 0..n { sums[i * n + c] += d[p + c].to_u64() * (b - a) }; continue }
-        let u = one - (a & (one - 1))
-        let v = b & (one - 1)
-        if s.small && n == 3 {
+    // A column has all the samples from the one it begins in to the one it ends in, without the part of the first that is before it
+    // and with the part of the last that is not past it. Where one ends the next begins: that part is worked out once.
+    let p: u64 = 0
+    let part = xs[0] & (one - 1)
+    if n == 3 && s.small {
+        let (r, g, b) = (d[0].to_u64() * part, d[1].to_u64() * part, d[2].to_u64() * part)
+        for i in 0..cols {
+            let end = xs[i + 1]
+            let q = ((end >> s.bits) - from) * 3
             let all = std.simd.u32x4.splat(0)
-            let k = p + 3
-            while k < q { all = all + std.simd.u32x4.load_slice(d, k); k += 3 }
+            while p < q { all = all + std.simd.u32x4.load_slice(d, p); p += 3 }
             let mid = std.simd.u32x4.to_array(all)
-            for c in 0..3u64 { sums[i * 3 + c] += d[p + c].to_u64() * u + mid[c].to_u64() * one + d[q + c].to_u64() * v }
-            continue
+            part = end & (one - 1)
+            let last = d[q..q + 3]
+            let (r1, g1, b1) = (last[0].to_u64() * part, last[1].to_u64() * part, last[2].to_u64() * part)
+            sums[i * 3 + 0] += mid[0].to_u64() * one + r1 - r
+            sums[i * 3 + 1] += mid[1].to_u64() * one + g1 - g
+            sums[i * 3 + 2] += mid[2].to_u64() * one + b1 - b
+            r = r1; g = g1; b = b1
         }
-        if s.small && n == 1 {
-            let mid: u32 = 0
-            for x in d[p + 1..q] { mid += x }
-            sums[i] += d[p].to_u64() * u + mid.to_u64() * one + d[q].to_u64() * v
-            continue
-        }
-        for c in 0..n {
-            let mid: u64 = 0
-            let k = p + n + c
-            while k < q { mid += d[k].to_u64(); k += n }
-            sums[i * n + c] += d[p + c].to_u64() * u + mid * one + d[q + c].to_u64() * v
+    } else {
+        let before: Vec<u64> = [d[c].to_u64() * part for c in 0..n]
+        for i in 0..cols {
+            let end = xs[i + 1]
+            let q = ((end >> s.bits) - from) * n
+            part = end & (one - 1)
+            for c in 0..n {
+                let mid: u64 = 0
+                if n == 1 { for x in d[p..q] { mid += x.to_u64() } } else { let k = p + c; while k < q { mid += d[k].to_u64(); k += n } }
+                let now = d[q + c].to_u64() * part
+                sums[i * n + c] += mid * one + now - before[c]
+                before[c] = now
+            }
+            p = q
         }
     }
     std.slice.fill(mut s.pile.view_of_mut(), 0u32)

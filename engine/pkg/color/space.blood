@@ -700,7 +700,7 @@ pub fn Space.rgb_many_with(s: Space, xs: [f32], n: u64, mut ws: Work, mut out: V
             ws.tint = move mid
         }
         .Gray => for _ in 0..3 { for i in 0..n { out.push(clamp01(xs[i])) } }
-        .Icc { n: 4, model: .Press(t), .. } if t.len() >= PRESS_BYTES => {
+        .Icc { n: 4, model: .Press(t), .. } if t.len() >= PRESS_ROOM => {
             for _ in 0..3 * n { out.push(0.0) }
             press_many(t, xs, n, mut out)
         }

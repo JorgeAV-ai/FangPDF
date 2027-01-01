@@ -19,10 +19,14 @@ struct Job { dpi: f64, jpeg: bool, prefix: str }
 const MAX_THREADS: u64 = 4
 /// Threads for all the pages that are being drawn at once: with more, some end up in the slow cores and all fight for memory.
 const ALL_THREADS: u64 = 8
-/// The tasks there are, with fewer threads: a share for each of the `busy` pages, which grows as the others end.
-layer Few(move busy: std.sync.Shared<std.sync.Atomic<u64>>): std.tasks.Tasks needs { std.tasks.Tasks } {
-    fn width() -> u64 { std.num.min(std.tasks.Tasks.width(), share_of(busy)) }
-    fn carrier_limit() -> u64 { std.num.min(std.tasks.Tasks.carrier_limit(), share_of(busy)) }
+/// Less than this [[engine.page_weight]] and a page may well end in `ALONE_NS`: until then it has one thread. Half of the documents
+/// end no later that way, and waking the others takes a fifth of their cycles and a third of their memory.
+const LIGHT: u64 = 300_000
+const ALONE_NS: u64 = 500_000
+/// The tasks there are, with fewer threads: a share for each of the `busy` pages, which grows as the others end, and one `until` then.
+layer Few(move busy: std.sync.Shared<std.sync.Atomic<u64>>, until: u64): std.tasks.Tasks needs { std.tasks.Tasks } {
+    fn width() -> u64 { if std.perf.now_ns() < until { 1 } else { std.num.min(std.tasks.Tasks.width(), share_of(busy)) } }
+    fn carrier_limit() -> u64 { if std.perf.now_ns() < until { 1 } else { std.num.min(std.tasks.Tasks.carrier_limit(), share_of(busy)) } }
     ..
 }
 fn share_of(busy: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 { std.num.clamp(ALL_THREADS / std.num.max(1, busy.with { q => q.load(.Relaxed) }), 1, MAX_THREADS) }
@@ -111,7 +115,7 @@ fn work(mut d: cos.Doc, job: Job, pages: [u32], next: std.sync.Atomic<u64>, fail
         let n = pages[i]
         // While others wait for a worker, splitting the page only makes them trip over each other.
         let alone = pages.len() - i > MAX_WORKERS
-        let good = if alone { provide { std.tasks.Tasks.Deterministic } { page(mut d, mut keep, job, n, door) } } else { provide { Few(std.sync.Shared.share(busy)) } { page(mut d, mut keep, job, n, door) } }
+        let good = if alone { provide { std.tasks.Tasks.Deterministic } { page(mut d, mut keep, job, n, door) } } else { provide { Few(std.sync.Shared.share(busy), if engine.page_weight(mut d, n) < LIGHT { std.perf.now_ns() + ALONE_NS } else { 0 }) } { page(mut d, mut keep, job, n, door) } }
         if !good { failed.with { mut v => v.push(n) } }
     }
 }

@@ -143,8 +143,8 @@ pub fn cube_space(move alt: Box<Space>, table: [u8]) -> Space {
     let i = ((x.cell * CUBE + y.cell) * CUBE + z.cell) * 4
     let v = std.simd.f32x4.splat(y.part)
     let w = std.simd.f32x4.splat(z.part)
-    let a = mix(press_edge(t, i, w), press_edge(t, i + 132, w), v)
-    let b = mix(press_edge(t, i + 4356, w), press_edge(t, i + 4488, w), v)
+    let a = mix(cube_edge(t, i, w), cube_edge(t, i + 132, w), v)
+    let b = mix(cube_edge(t, i + 4356, w), cube_edge(t, i + 4488, w), v)
     mix(a, b, std.simd.f32x4.splat(x.part))
 }
 @inline priv fn cube_level(v: f64) -> Level {
@@ -175,3 +175,4 @@ priv fn cube_rgb(t: [f32], c: [f64]) -> [f32; 3] {
         dst[3 * i + 2] = out[2]
     }
 }
+@inline @overflow(wrap) priv fn cube_edge(t: [f32], i: u64, k: simd<f32, 4>) -> simd<f32, 4> { mix(std.simd.f32x4.load_slice(t, i), std.simd.f32x4.load_slice(t, i + 4), k) }

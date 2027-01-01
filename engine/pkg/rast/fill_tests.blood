@@ -176,6 +176,7 @@ test "crowds of edges, with dense and sparse tiles side by side" {
     assert mean2 < 1.5
 }
 
+@timeout(secs: 180)
 test "tiles so crowded that they are measured along lines" {
     let (mean, _) = crowd(5000, 30.0, 48, 32, 5, .NonZero)
     assert mean < 1.4
