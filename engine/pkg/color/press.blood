@@ -215,8 +215,10 @@ priv fn press_many(t: [u8], xs: [f32], n: u64, mut out: [f32]) {
 @inline @overflow(wrap) priv fn near_edge(t: [u8], i: u64, k: simd<f32, 4>) -> simd<f32, 4> {
     // The last ones have no eight bytes of their own.
     let w = if i + 8 <= t.len() { std.bytes.load_u64_le(t, i) } else { std.bytes.load_u64_le(t, t.len() - 8) >> ((i + 8 - t.len()) * 8) }
-    let two = std.simd.i32x8.from_array([(w & 255).to_i32(), ((w >> 8) & 255).to_i32(), ((w >> 16) & 255).to_i32(), 0, ((w >> 24) & 255).to_i32(), ((w >> 32) & 255).to_i32(), ((w >> 40) & 255).to_i32(), 0]).to_f32().to_array()
-    mix(std.simd.f32x4.from_array([two[0], two[1], two[2], 0.0]), std.simd.f32x4.from_array([two[4], two[5], two[6], 0.0]), k)
+    // Number by number: eight at once go through a function of the library that is not always put in place, and this is the
+    // inside of the loop of a picture.
+    mix(std.simd.f32x4.from_array([(w & 255).to_u32().to_f32(), ((w >> 8) & 255).to_u32().to_f32(), ((w >> 16) & 255).to_u32().to_f32(), 0.0]),
+        std.simd.f32x4.from_array([((w >> 24) & 255).to_u32().to_f32(), ((w >> 32) & 255).to_u32().to_f32(), ((w >> 40) & 255).to_u32().to_f32(), 0.0]), k)
 }
 /// The same from the unpacked table: four numbers an entry.
 @overflow(wrap) priv fn press_wide(t: [f32], v: [Level; 4]) -> simd<f32, 4> {

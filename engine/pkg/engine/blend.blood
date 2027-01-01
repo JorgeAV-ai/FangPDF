@@ -129,12 +129,10 @@ pub fn row_solid(mut dst: [f32], cov: [u8], rgb: [f32; 3], alpha: f32, m: Blend)
                 }
                 continue
             }
-            let c = cov[i]
-            if c != 0 {
-                let a = std.simd.f32x4.splat(c.to_f32() * k)
-                let d = std.simd.f32x4.load_slice(dst, i * 4)
-                std.simd.f32x4.store_slice(d + (src - d) * a, mut dst, i * 4)
-            }
+            // None covered leaves what there was: asking each pixel costs more than mixing it, as the answer cannot be guessed.
+            let a = std.simd.f32x4.splat(cov[i].to_f32() * k)
+            let d = std.simd.f32x4.load_slice(dst, i * 4)
+            std.simd.f32x4.store_slice(d + (src - d) * a, mut dst, i * 4)
             i += 1
         }
         return
@@ -276,7 +274,12 @@ pub fn row_source(mut dst: [f32], src: [f32], cov: [u8], alpha: f32, m: Blend) {
     while i < n {
         let c = if full { alpha } else { cov[i].to_f32() * k }
         let sa = src[i * 4 + 3] * c
-        if sa <= 0.0 { i += 1; continue }
+        if sa <= 0.0 {
+            i += 1
+            // Most of what is clear comes together.
+            while i + 4 <= n && src[i * 4 + 3] == 0.0 && src[i * 4 + 7] == 0.0 && src[i * 4 + 11] == 0.0 && src[i * 4 + 15] == 0.0 { i += 4 }
+            continue
+        }
         if m is .Normal {
             let s = std.simd.f32x4.load_slice(src, i * 4) * std.simd.f32x4.splat(c)
             let d = std.simd.f32x4.load_slice(dst, i * 4)

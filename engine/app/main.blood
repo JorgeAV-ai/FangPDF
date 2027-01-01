@@ -2,7 +2,7 @@
 /// Opens the file once, draws every page asked for to PREFIX_pN.ppm and prints one JSON line per step.
 namespace app
 
-const VERSION: str = "0.1.2"
+const VERSION: str = "0.1.3"
 
 fn secs(a: u64, b: u64) -> f64 { (b - a).to_f64() / 1.0e9 }
 /// Fixed notation with `digits` decimals: JSON readers want plain numbers.
@@ -35,7 +35,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std
     let bad: u8 = 0
     let cores = provide { jit.Chip } { jit.fast_cores() }
     provide { std.tasks.PoolTasks, jit.AtMost(cores), jit.Native, jit.Metal, jit.Arm } {
-        let doc = try cos.Doc.open(std.ReadMap.view_of(map))
+        let doc = provide { FewFirst(t0) } { try cos.Doc.open(std.ReadMap.view_of(map)) }
         match move doc {
             .Err(e) => {
                 std.sys.Stdio.write_out("{\"paso\":\"abrir\",\"error\":\"${why(e)}\"}\n")?
@@ -48,7 +48,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std
                 for i in 3..args.len() {
                     let n = (std.num.parse_u64(args[i]) ?? 0).to_u32()
                     let t1 = std.perf.now_ns()
-                    let r = if plain { try engine.render_as(mut d, n, side, true) } else { try engine.render_with(mut d, mut keep, n, side) }
+                    let r = provide { FewFirst(if engine.page_weight(mut d, n) < HEAVY { t1 } else { 0 }) } { if plain { try engine.render_as(mut d, n, side, true) } else { try engine.render_with(mut d, mut keep, n, side) } }
                     let t2 = std.perf.now_ns()
                     match move r {
                         .Err(_) => { bad = 1; std.sys.Stdio.write_out("{\"paso\":\"pagina\",\"n\":$n,\"error\":\"cannot draw the page\"}\n")? },
@@ -65,6 +65,20 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std
     }
     bad
 }
+
+/// Threads for what has just begun, and how long that is. Most pages end before, no later than with all of them: waking each
+/// one costs cycles and memory. What goes on has enough for everybody.
+const FIRST_THREADS: u64 = 4
+const FIRST_NS: u64 = 5_000_000
+/// [[engine.page_weight]] of a page that will take longer than that: it has them all from the beginning.
+const HEAVY: u64 = 1 << 20
+/// The tasks there are, with few threads until a while after `since`.
+layer FewFirst(since: u64): std.tasks.Tasks needs { std.tasks.Tasks } {
+    fn width() -> u64 { first_few(std.tasks.Tasks.width(), since) }
+    fn carrier_limit() -> u64 { first_few(std.tasks.Tasks.carrier_limit(), since) }
+    ..
+}
+fn first_few(all: u64, since: u64) -> u64 { if std.perf.now_ns().saturating_sub(since) < FIRST_NS { std.num.min(all, FIRST_THREADS) } else { all } }
 
 /// One after the other, so that a page is not in memory twice.
 fn save(path: str, head: [u8], rgb: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {

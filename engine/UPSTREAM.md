@@ -47,5 +47,9 @@ Changes made here:
   laid over the same place are painted once, and so are paths painted again.
 - `pkg/engine/interp.blood`: a soft mask chosen again in the same place is read once.
 - `pkg/engine/text.blood`: a huge font program is unpacked only as far as its tables go.
+- `pkg/engine/tape.blood`, `interp.blood`: a long content is read some parts at a time, and not all of it before drawing.
+- `pkg/engine/weight.blood`, `app/main.blood`: light pages are drawn with four threads.
+- `pkg/engine/area.blood`, `pkg/cos/filter.blood`, `pkg/codec/flate_par.blood`: big images that are encrypted or written as text
+  are averaged row by row too, and less is unpacked only to see whether to share the work out.
 
 The list is not complete: `git log -- engine` has every change since the copy.

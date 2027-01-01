@@ -328,7 +328,9 @@ const ROUNDER: f32 = 12582912.0
 @inline(always)
 @overflow(wrap)
 priv fn round8(v: simd<f32, 8>) -> simd<i32, 8> {
-    std.simd.f32x8.to_i32((std.simd.f32x8.clamp(v, -4000000.0, 4000000.0) + std.simd.f32x8.splat(ROUNDER)) - std.simd.f32x8.splat(ROUNDER))
+    let r = ((std.simd.f32x8.clamp(v, -4000000.0, 4000000.0) + std.simd.f32x8.splat(ROUNDER)) - std.simd.f32x8.splat(ROUNDER)).to_array()
+    // Written out: the function of the library is not always put in place, and this is the inside of the loop.
+    std.simd.i32x8.from_array([r[0].to_i32(), r[1].to_i32(), r[2].to_i32(), r[3].to_i32(), r[4].to_i32(), r[5].to_i32(), r[6].to_i32(), r[7].to_i32()])
 }
 
 /// How samples become bytes: add `bias`, clamp to `0..=max`, then scale.

@@ -369,7 +369,8 @@ fn in_place(space: color.Space, comps: u64, n: u64, mut v: Vec<u8>) needs { std.
         let done = std.tasks.par_map_dynamic(from, 1) { a =>
             let k = std.num.min(end - a, COLOR_STEP)
             let part: Vec<u8> = []
-            space.rgb8_with(tables, src[a * comps..(a + k) * comps], k, mut part)
+            let ws = color.Work.new()
+            space.rgb8_with(tables, src[a * comps..(a + k) * comps], k, mut ws, mut part)
             part
         }
         // What is written over has been read in this round or before.
@@ -397,8 +398,9 @@ fn to_pixels(mut d: cos.Doc, o: cos.Obj, move s: Samples) -> Pixels needs { std.
     if mk is .Arr(_) {
         let range = d.nums(mk)
         if range.len() >= s.comps * 2 {
+            // Samples of a byte are there already.
             let raw: Vec<u8> = []
-            unpack(s.data, s.w, s.h, s.comps, s.bpc, [], true, mut raw)
+            if s.bpc == 8 && s.data.len() >= n * s.comps { raw = std.mem.take(mut s.data) } else { unpack(s.data, s.w, s.h, s.comps, s.bpc, [], true, mut raw) }
             let shift = if s.bpc == 16 { 256.0 } else { 1.0 }
             p.alpha = Vec.filled(n, 255u8)
             for i in 0..n {
@@ -567,9 +569,10 @@ fn reduce_bits(src: [u8], w: u64, h: u64, fx: u64, fy: u64, zero: u8, one: u8, i
         let sums: Vec<u32> = Vec.filled(tw, 0u32)
         let ones: Vec<u32> = Vec.filled(tw, 0u32)
         let ranks: Vec<u32> = []
-        for y in y0..y1 {
-            if y * row >= src.len() { break }
-            line_bits(src[y * row..std.num.min(src.len(), (y + 1) * row)], xs, 0, mut ones.view_of_mut(), mut ranks)
+        let whole = src.len() / row
+        count_ones(src, row, y0, std.num.min(y1, whole), xs, mut sums.view_of_mut(), mut ones.view_of_mut(), mut ranks)
+        if whole >= y0 && whole < y1 && whole * row < src.len() {
+            line_bits(src[whole * row..src.len()], xs, 0, mut ones.view_of_mut(), mut ranks)
             for tx in 0..tw { sums[tx] += ones[tx] }
         }
         for tx in 0..tw {
@@ -618,6 +621,74 @@ fn thinned(move v: Vec<u8>, n: u64, w: u64, h: u64, fx: u64, fy: u64) -> Vec<u8>
     out
 }
 fn byte_of(v: f64) -> u8 { std.f64.clamp(v * 255.0 + 0.5, 0.0, 255.0).to_u8() }
+/// Adds to `sums` the ones that rows `from`..`to` have in each column. Up to seven rows are first added bit by bit, each place
+/// of the result in a row of its own: three rows to go along then, and not seven.
+@overflow(wrap)
+fn count_ones(src: [u8], row: u64, from: u64, to: u64, xs: [u64], mut sums: [u32], mut ones: [u32], mut ranks: Vec<u32>) {
+    if from >= to { return }
+    // A column of so many bits is always within the eight bytes that begin where it does.
+    let n = sums.len()
+    let narrow = (xs[n] - xs[0]) / n < 56
+    // Some bytes more, for what is read past the end.
+    let wide = row + 8
+    let places: Vec<u8> = Vec.filled(wide * 3, 0u8)
+    let y = from
+    while y < to {
+        let k = std.num.min(to - y, 7)
+        let rows = src[y * row..(y + k) * row]
+        let i: u64 = 0
+        while i + 16 <= row {
+            let a = std.simd.u8x16.load_slice(rows, i)
+            let (b, c) = (std.simd.u8x16.splat(0), std.simd.u8x16.splat(0))
+            for j in 1..k {
+                let d = std.simd.u8x16.load_slice(rows, j * row + i)
+                let e = a & d
+                a = a ^ d
+                c = c | (b & e)
+                b = b ^ e
+            }
+            std.simd.u8x16.store_slice(a, mut places, i)
+            std.simd.u8x16.store_slice(b, mut places, wide + i)
+            std.simd.u8x16.store_slice(c, mut places, wide * 2 + i)
+            i += 16
+        }
+        while i < row {
+            let (a, b, c) = (rows[i], 0u8, 0u8)
+            for j in 1..k {
+                let d = rows[j * row + i]
+                let e = a & d
+                a = a ^ d
+                c = c | (b & e)
+                b = b ^ e
+            }
+            places[i] = a
+            places[wide + i] = b
+            places[wide * 2 + i] = c
+            i += 1
+        }
+        let used: u64 = if k == 1 { 1 } else if k <= 3 { 2 } else { 3 }
+        for p in 0..used {
+            let up = p.to_u32()
+            let d = places.view_of()[p * wide..(p + 1) * wide]
+            if narrow { add_columns(d, xs, up, mut sums) } else {
+                line_bits(d[0..row], xs, 0, mut ones, mut ranks)
+                for x in 0..n { sums[x] += ones[x] << up }
+            }
+        }
+        y += k
+    }
+}
+/// The ones of each column of `d`, at most 57 bits wide, times 2^`up`. There are eight bytes past the last one of any.
+@overflow(wrap)
+fn add_columns(d: [u8], xs: [u64], up: u32, mut sums: [u32]) {
+    let a = xs[0]
+    for x in 0..std.num.min(sums.len(), xs.len() - 1) {
+        let b = xs[x + 1]
+        let bits = (std.bytes.load_u64_be(d, a >> 3) << (a & 7).to_u32()) >> (64 - (b - a)).to_u32()
+        sums[x] += bits.popcount().to_u32() << up
+        a = b
+    }
+}
 /// [[thinned]] of samples of one bit, `row` bytes a line, without making a byte of each: `one` and `zero` are what they are worth.
 /// Lines that are missing are zeros.
 @overflow(wrap)
@@ -659,22 +730,37 @@ fn thinned_bits(src: [u8], w: u64, h: u64, fx: u64, fy: u64, zero: u8, one: u8) 
         return out
     }
     let xs: Vec<u64> = [tx * w / tw for tx in 0..tw + 1]
-    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw) { ty, mut dst =>
-        let y0 = ty * h / th
-        let y1 = (ty + 1) * h / th
+    // All columns are of two widths, one more than the other. Where the worth of the sums of each begins, if it is told apart.
+    let thin = w / tw
+    let most = (h / th + 1) * (thin + 1) + 1
+    let wider: Vec<u32> = [if xs[tx + 1] - xs[tx] == thin { 0u32 } else { most.to_u32() } for tx in 0..tw]
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw * 16) { part, mut dst =>
         let sums: Vec<u32> = Vec.filled(tw, 0u32)
         let ones: Vec<u32> = Vec.filled(tw, 0u32)
         let ranks: Vec<u32> = []
-        for y in y0..y1 {
-            if (y + 1) * row > src.len() { break }
-            let line = src[y * row..(y + 1) * row]
-            line_bits(line, xs, 0, mut ones.view_of_mut(), mut ranks)
-            for tx in 0..tw { sums[tx] += ones[tx] }
-        }
-        for tx in 0..tw {
-            let k = (y1 - y0) * (xs[tx + 1] - xs[tx])
-            let a = sums[tx].to_u64()
-            dst[tx] = ((a * one.to_u64() + (k - a) * zero.to_u64() + k / 2) / k).to_u8()
+        let worth: Vec<u8> = []
+        let tall: u64 = 0
+        for r in 0..dst.len() / tw {
+            let ty = part * 16 + r
+            let y0 = ty * h / th
+            let y1 = (ty + 1) * h / th
+            if r > 0 { std.slice.fill(mut sums.view_of_mut(), 0u32) }
+            count_ones(src, row, y0, std.num.min(y1, src.len() / row), xs, mut sums.view_of_mut(), mut ones.view_of_mut(), mut ranks)
+            let at = r * tw
+            if most < tw / 4 {
+                if tall != y1 - y0 {
+                    tall = y1 - y0
+                    worth.clear()
+                    for k in [tall * thin, tall * (thin + 1)] { for a in 0..most { worth.push(if a > k { 0 } else { ((a * one.to_u64() + (k - a) * zero.to_u64() + k / 2) / k).to_u8() }) } }
+                }
+                for tx in 0..tw { dst[at + tx] = worth[(sums[tx] + wider[tx]).to_u64()] }
+                continue
+            }
+            for tx in 0..tw {
+                let k = (y1 - y0) * (xs[tx + 1] - xs[tx])
+                let a = sums[tx].to_u64()
+                dst[at + tx] = ((a * one.to_u64() + (k - a) * zero.to_u64() + k / 2) / k).to_u8()
+            }
         }
     }
     out
@@ -726,6 +812,35 @@ fn veiled_part(v: [u8], n: u64, w: u64, h: u64, have: [u64; 3], a: [u8], aw: u64
     out
 }
 
+/// [[veiled]] of three bytes a color with an opacity for each, all of them, in the place of the colors: from the last ones, so
+/// that what is written never reaches what is still to be read.
+@overflow(wrap)
+fn veiled_there(move v: Vec<u8>, a: [u8]) -> Vec<u8> needs { std.tasks.Tasks } {
+    let i = a.len()
+    v.resize_u8(i * 4, 0)
+    let some: Vec<u8> = []
+    while i > 0 {
+        let from = i.saturating_sub(UNMATTE_STEP)
+        some.clear()
+        some.push_bytes(v[from * 3..i * 3])
+        // A word is read for the last three bytes.
+        some.push(0)
+        std.tasks.par_for_chunks_mut(mut v.slice_mut(from * 4, i * 4), 65536) { part, mut dst =>
+            let first = part * 16384
+            for j in 0..dst.len() / 4 {
+                let k = a[from + first + j].to_u32()
+                if k == 0 { std.bytes.store_u32_le_slice(mut dst, j * 4, 0); continue }
+                let q = (first + j) * 3
+                if k == 255 { std.bytes.store_u32_le_slice(mut dst, j * 4, std.bytes.load_u32_le(some, q) | 0xff000000); continue }
+                for c in 0..3u64 { dst[j * 4 + c] = ((some[q + c].to_u32() * k * 2 + 255) / 510).to_u8() }
+                dst[j * 4 + 3] = k.to_u8()
+            }
+        }
+        i = from
+    }
+    v
+}
+
 /// Texels that [[unmatted]] copies at a time.
 const UNMATTE_STEP: u64 = 1 << 19
 /// [[unmatte]] in bytes: colors of `n` bytes, `w` to a row, with as many opacities.
@@ -733,7 +848,7 @@ const UNMATTE_STEP: u64 = 1 << 19
 fn unmatted(move v: Vec<u8>, n: u64, w: u64, a: [u8], matte: [f64]) -> Vec<u8> needs { std.tasks.Tasks } {
     // What the matte added at each opacity.
     let less: Vec<i32> = []
-    for c in 0..3u64 { for k in 0..256u64 { less.push((std.f64.clamp(matte[if matte.len() < 3 { 0 } else { c }], 0.0, 1.0) * (255 - k).to_f64() + 0.5).to_i32()) } }
+    for c in 0..3u64 { for k in 0..256u64 { less.push((std.f64.min(std.f64.max(matte[if matte.len() < 3 { 0 } else { c }], 0.0), 1.0) * (255 - k).to_f64() + 0.5).to_i32()) } }
     let g: u64 = if n == 3 { 1 } else { 0 }
     if n == 3 {
         // From the last ones, in the same place: what is written never reaches what is still to be read.
@@ -754,7 +869,7 @@ fn unmatted(move v: Vec<u8>, n: u64, w: u64, a: [u8], matte: [f64]) -> Vec<u8> n
                     if k == 0 { std.bytes.store_u32_le_slice(mut dst, j * 4, 0); continue }
                     let q = (first + j) * 3
                     if k == 255 { std.bytes.store_u32_le_slice(mut dst, j * 4, std.bytes.load_u32_le(some, q) | 0xff000000); continue }
-                    for c in 0..3u64 { dst[j * 4 + c] = std.num.clamp(some[q + c].to_i32() - less[c * 256 + k], 0, k.to_i32()).to_u8() }
+                    for c in 0..3u64 { dst[j * 4 + c] = std.num.max(std.num.min(some[q + c].to_i32() - less[c * 256 + k], k.to_i32()), 0).to_u8() }
                     dst[j * 4 + 3] = k.to_u8()
                 }
             }
@@ -769,7 +884,7 @@ fn unmatted(move v: Vec<u8>, n: u64, w: u64, a: [u8], matte: [f64]) -> Vec<u8> n
             let k = a[from + j].to_u64()
             if k == 0 { continue }
             let i = (from + j) * n
-            for c in 0..3u64 { dst[j * 4 + c] = std.num.clamp(v[i + g * c].to_i32() - less[c * 256 + k], 0, k.to_i32()).to_u8() }
+            for c in 0..3u64 { dst[j * 4 + c] = std.num.max(std.num.min(v[i + g * c].to_i32() - less[c * 256 + k], k.to_i32()), 0).to_u8() }
             dst[j * 4 + 3] = k.to_u8()
         }
     }
@@ -877,7 +992,13 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
     if bits && !stencil {
         let sm = d.get(o, "SMask")
         let mk = mask_of(mut d, o)
-        if !(s.space is .Some(.Gray)) || sm is .Stream(_) || mk is .Stream(_) || mk is .Arr(_) { bits = false }
+        // A range of colors with neither of the two hides nothing.
+        let hides = mk is .Stream(_)
+        if mk is .Arr(_) {
+            let range = d.nums(mk)
+            if range.len() >= 2 { for v in [0.0f64, 1.0] { if v >= range[0] && v <= range[1] { hides = true } } }
+        }
+        if !(s.space is .Some(.Gray)) || sm is .Stream(_) || hides { bits = false }
     }
     // One byte a sample, whatever it stands for: a table says it, even if some are holes (ISO 32000-1, 8.9.6.4).
     let table = !stencil && fx * fy == 1 && s.bpc == 8 && s.comps == 1 && s.alpha.is_empty() && s.space is .Some(_)
@@ -992,7 +1113,16 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
             let n: u64 = if p.gray { 1 } else { 3 }
             let v = thinned(std.mem.take(mut p.rgb), n, w, h, fx, fy)
             size = (std.num.max(1, w / fx), std.num.max(1, h / fy))
-            raw = if mixed.is_empty() { veiled(v, n, size.0, size.1, veil, grid.0, grid.1, seen, mut some, mut size) } else { unmatted(move v, n, size.0, veil, mixed) }
+            let (w0, h0) = size
+            raw = if mixed.is_empty() && n == 3 && grid == size && veil.len() == w0 * h0 && v.len() == w0 * h0 * 3 && part_seen(seen, w0, h0) == [0, 0, w0, h0] { some = [0, 0, w0, h0]; veiled_there(move v, veil) }
+                else if mixed.is_empty() { veiled(v, n, size.0, size.1, veil, grid.0, grid.1, seen, mut some, mut size) } else { unmatted(move v, n, size.0, veil, mixed) }
+        } else if (w / fx) * (h / fy) >= PACK_MIN && a.is_empty() && p.alpha.len() == w * h && p.rgb.len() >= w * h * (if p.gray { 1 } else { 3 }) {
+            // Colors that hide some samples: four bytes for each, not four numbers.
+            let all: [u64; 4] = [0, 0, 0, 0]
+            p.rgb.truncate(w * h * (if p.gray { 1 } else { 3 }))
+            let v = if p.gray { veiled(p.rgb, 1, w, h, p.alpha, w, h, geo.Rect { x1: 1.0, y1: 1.0 }, mut all, mut size) } else { veiled_there(std.mem.take(mut p.rgb), p.alpha) }
+            size = (std.num.max(1, w / fx), std.num.max(1, h / fy))
+            raw = thinned(move v, if p.gray { 2 } else { 4 }, w, h, fx, fy)
         } else if ((fx == 1 && fy == 1) || (w / fx) * (h / fy) >= PACK_MIN) && a.is_empty() && p.alpha.is_empty() && p.rgb.len() >= w * h * (if p.gray { 1 } else { 3 }) {
             // As [[reduce]] would have them.
             let q = 1.0f32 / 255.0f32

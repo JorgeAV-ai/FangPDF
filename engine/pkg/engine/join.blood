@@ -19,7 +19,7 @@ const NEAR: u64 = 64
 
 /// Two pictures one on another, by more than a pixel each way: the edges they have in common must not be added up.
 fn stacked(a: geo.Rect, b: geo.Rect) -> bool {
-    std.f64.min(a.x1, b.x1) - std.f64.max(a.x0, b.x0) > 1.0 && std.f64.min(a.y1, b.y1) - std.f64.max(a.y0, b.y0) > 1.0
+    a.x1 - b.x0 > 1.0 && b.x1 - a.x0 > 1.0 && a.y1 - b.y0 > 1.0 && b.y1 - a.y0 > 1.0 && a.x1 - a.x0 > 1.0 && b.x1 - b.x0 > 1.0 && a.y1 - a.y0 > 1.0 && b.y1 - b.y0 > 1.0
 }
 
 /// Notes down picture `it`, just pushed, which takes up `r`. `solid`: nothing shows through it.
@@ -28,12 +28,11 @@ fn Ctx.join_image(mut c: Ctx, it: Item, r: geo.Rect, solid: bool) {
     if n == 0 || c.items[n - 1].shape != it.shape { return }
     let at = n - 1
     let j = std.mem.replace(mut c.joining, Joining {})
-    let fresh = Joining { from: at, next: n, shape: it.shape, box: it.box, near: [r] }
     let fits = solid && it.blend is .Normal && it.alpha >= 1.0
     let follows = fits && j.next == at && at > 0 && c.items[at - 1].op is .Image && c.items[at - 1].shape == j.shape && c.items[at - 1].clip == it.clip && c.items[at - 1].smask == it.smask
     if !fits { return }
     if follows { for q in j.near { if stacked(q, r) { follows = false; break } } }
-    if !follows { c.joining = move fresh; return }
+    if !follows { c.joining = Joining { from: at, next: n, shape: it.shape, box: it.box, near: [r] }; return }
     let run = j.run
     if run == 0 && !j.box.meet(it.box).is_empty() {
         c.book.runs.push(j.box)
@@ -66,6 +65,29 @@ fn row_join(mut dst: [f32], src: [f32], cov: [u8]) {
         let keep = if had > left { left / had } else { 1.0f32 }
         let s = std.simd.f32x4.load_slice(src, i * 4) * std.simd.f32x4.splat(k)
         std.simd.f32x4.store_slice(s + std.simd.f32x4.load_slice(dst, i * 4) * std.simd.f32x4.splat(keep), mut dst, i * 4)
+    }
+}
+
+/// The pictures of a run that a band has: what they take up, and whether they are few and none shares a pixel with another. Small
+/// ones all over a page make long runs, and putting all the width of it on top each time takes longer than they do.
+struct Near { mate: u32 = 0, boxes: Vec<geo.IRect> = [], box: geo.IRect = geo.IRect {}, apart: bool = false }
+/// Most of them that are looked at one by one.
+const NEAR_FEW: u64 = 48
+/// Those from the one numbered `at` on, within `band`.
+fn Near.look(mut n: Near, book: Book, scene: u32, order: [u32], at: u64, band: geo.IRect) {
+    let items = book.scenes[scene.to_u64()].items.view_of()
+    let all = if order.is_empty() { items.len() } else { order.len() }
+    n.boxes.clear()
+    n.box = geo.IRect {}
+    n.apart = true
+    for k in at..all {
+        let it: view Item = items[if order.is_empty() { k } else { order[k].to_u64() }]
+        if k == at { n.mate = it.mate }
+        if !(it.op is .Image) || it.mate != n.mate { break }
+        let b = it.box.meet(band)
+        if b.is_empty() { continue }
+        n.box = if n.box.is_empty() { b } else { join_box(n.box, b) }
+        if n.apart && n.boxes.len() < NEAR_FEW { for q in n.boxes { if !q.meet(b).is_empty() { n.apart = false; break } }; n.boxes.push(b) } else { n.apart = false }
     }
 }
 

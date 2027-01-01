@@ -81,11 +81,13 @@ priv fn apart(l: [f32], a: Group, b: Group) -> bool {
         let (x0, x1) = if px < qx { (px, qx) } else { (qx, px) }
         let (y0, y1) = if py < qy { (py, qy) } else { (qy, py) }
         if x1 < b.x0 || x0 > b.x1 || y1 < b.y0 || y0 > b.y1 { continue }
+        let (lo, hi) = (std.simd.f32x4.from_array([x0, y0, x0, y0]), std.simd.f32x4.from_array([x1, y1, x1, y1]))
         for k in b.from..b.to {
             let u = std.simd.f32x4.load_slice(l, k * 4)
-            let (rx, ry, sx, sy) = (u.lane(0), u.lane(1), u.lane(2), u.lane(3))
-            if (rx < x0 && sx < x0) || (rx > x1 && sx > x1) || (ry < y0 && sy < y0) || (ry > y1 && sy > y1) { continue }
-            if !clear_of(px, py, qx, qy, rx, ry, sx, sy) { return false }
+            // Most are far: whether both its ends are past the same side of the other, all four sides at once.
+            let back = std.simd.f32x4.from_array([u.lane(2), u.lane(3), u.lane(0), u.lane(1)])
+            if ((std.simd.f32x4.max(u, back) < lo) | (std.simd.f32x4.min(u, back) > hi)).any() { continue }
+            if !clear_of(px, py, qx, qy, u.lane(0), u.lane(1), u.lane(2), u.lane(3)) { return false }
         }
     }
     true

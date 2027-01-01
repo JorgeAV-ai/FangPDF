@@ -372,3 +372,17 @@ test "wild paths never trap, and a smaller clip shows the same pixels" (seed: u6
     }
     for c in sc.cells { assert c == 0.0 }
 }
+
+test "the square of a picture is the one its path gives" {
+    let r = std.rand.seeded(31)
+    let view = geo.IRect { x0: -40, y0: -40, x1: 200, y1: 260 }
+    for i in 0..4000u64 {
+        let (w, h) = ((r.below(4000).to_f64() - 2000.0) / [7.0f64, 64.0, 3.0e6][i % 3], (r.below(4000).to_f64() - 2000.0) / [9.0f64, 4.0, 1.0e6][i / 3 % 3])
+        let (e, f) = (r.below(30000).to_f64() / 97.0 - 50.0, r.below(30000).to_f64() / 89.0 - 50.0)
+        let m = if i % 5 == 0 { geo.Mat { a: 0.0, b: h, c: w, d: 0.0, e: e, f: f } } else if i % 5 == 1 { geo.Mat { a: w, b: h, c: 1.5, d: 0.5, e: e, f: f } } else { geo.Mat { a: w, b: 0.0, c: 0.0, d: h, e: e, f: f } }
+        let p = geo.Path.new()
+        p.rect(0.0, 0.0, 1.0, 1.0)
+        let (a, b) = (square_in(m, view), flatten_in(p, m, 0.02, view))
+        assert a.lines == b.lines && a.keys == b.keys && a.box == b.box && a.safe == b.safe && a.rect == b.rect
+    }
+}

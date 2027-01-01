@@ -23,6 +23,8 @@ const STRIPS_MOST: u64 = 4 << 20
 const STRIPS_ROUND: u64 = 16 << 20
 /// Coefficients one serial round decodes before it hands them to the IDCT.
 const ROUND_COEFFS: u64 = 262144
+/// The same for one that works alone: what stays at hand.
+const SERIAL_COEFFS: u64 = 16000
 
 @derive(Copy)
 struct BlockPlan { slot: u64, comp: u64, dc: u64, ac: u64, bx: u64, by: u64 }
@@ -571,7 +573,7 @@ priv fn sort_dc(whole: Plan, mut parts: Vec<Part>, mut pieces: Vec<Piece>, mut s
 /// One worker, following restart markers wherever they turn up.
 priv fn serially<T: Rows + std.Clone + std.Portable + std.Shareable>(ecs: Entropy, dec: Decoder, plan: Plan, mut to: Window<T>) needs { std.tasks.Tasks } {
     let blocks = plan.count
-    let round = plan.mcus_x * std.num.max(1, ROUND_COEFFS / (plan.mcus_x * blocks * 64))
+    let round = plan.mcus_x * std.num.max(1, SERIAL_COEFFS / (plan.mcus_x * blocks * 64))
     let parts: Vec<Part> = [Part.new()]
     let pieces: Vec<Piece> = []
     let cursor = Cursor.new()

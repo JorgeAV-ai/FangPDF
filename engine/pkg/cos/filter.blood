@@ -58,8 +58,17 @@ pub fn Doc.ends_in_runs(mut d: Doc, s: Obj) -> bool {
     for f in fs { if f.kind is .Rle { n += 1 } else if !(f.kind is .Flate | .Lzw | .Brotli | .A85 | .Hex) { return false } }
     n == 1 && fs[fs.len() - 1].kind is .Rle
 }
-/// [[Doc.stream]] without the run lengths that come last, for `codec.run_rows`.
-pub fn Doc.runs_of(mut d: Doc, s: Obj, max_out: u64) -> Vec<u8> {
+/// How many filters there are, if Flate comes last and bytes are made of bytes before it; 0 otherwise.
+pub fn Doc.ends_in_flate(mut d: Doc, s: Obj) -> u64 {
+    let o = d.resolve(s)
+    let .Stream(id) = o else { return 0 }
+    let fs = filters_of(mut d, d.ar.streams[id.to_u64()].dict, false)
+    if fs.is_empty() || !(fs[fs.len() - 1].kind is .Flate) { return 0 }
+    for i in 0..fs.len() - 1 { if !(fs[i].kind is .A85 | .Hex) { return 0 } }
+    fs.len()
+}
+/// [[Doc.stream]] without the filter that comes last, for `codec.run_rows` and `codec.inflate_rows`.
+pub fn Doc.all_but_last(mut d: Doc, s: Obj, max_out: u64) -> Vec<u8> {
     let o = d.resolve(s)
     let .Stream(id) = o else { return [] }
     let (from, len) = stream_range(mut d, id)

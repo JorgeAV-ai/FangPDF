@@ -151,7 +151,7 @@ fn Ctx.peel_run(mut c: Ctx, mut f: Frame, t: Tape, r: PeelRun, tape: u32) -> boo
     c.book.clips[node].chain = at
     c.book.clips[node].box = f.s.clip_box
     c.items.push(Item { op: .Chain, clip: s.clip, shape: at, source: 0, box: box, mate: node.to_u32() })
-    f.s.fill = device_ink(c, last.space.to_u32(), last.color[0..[1u64, 3, 4][last.space.to_u64()]])
+    f.s.fill = device_ink(mut c, last.space.to_u32(), last.color[0..[1u64, 3, 4][last.space.to_u64()]])
     true
 }
 
@@ -161,7 +161,7 @@ fn Ctx.peel_once(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, mut f: Frame, p: geo.
     for v in p.pts { f.path.pts.push(v) }
     c.exec(mut d, res, [], mut f, if q.even_odd { .EoClip } else { .Clip }, 0, depth)
     c.exec(mut d, res, [], mut f, .EndPath, 0, depth)
-    if !c.locked { f.s.fill = device_ink(c, q.space.to_u32(), q.color[0..[1u64, 3, 4][q.space.to_u64()]]) }
+    if !c.locked { f.s.fill = device_ink(mut c, q.space.to_u32(), q.color[0..[1u64, 3, 4][q.space.to_u64()]]) }
     f.path.move_to(q.rect[0], q.rect[1])
     f.path.line_to(q.rect[2], q.rect[1])
     f.path.line_to(q.rect[2], q.rect[3])

@@ -81,7 +81,7 @@ fn Doc.fetched_at(mut d: Doc, from: u64) -> Option<Decoded> {
     .None
 }
 /// Most bytes that all of them may unpack to: they are held until they are asked for.
-const FETCH_ROOM: u64 = 64 << 20
+const FETCH_ROOM: u64 = 8 << 20
 /// Decodes several streams at once, which wait for [[Doc.stream]]. Each comes with the bytes it may unpack to: one that goes
 /// further is left for when it is asked for.
 pub fn Doc.fetch(mut d: Doc, list: [(Obj, u64)]) needs { std.tasks.Tasks } {

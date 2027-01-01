@@ -7,9 +7,11 @@ const MAX_LERP: u64 = 12
 const FEW_LERP: u64 = 4
 
 /// Evaluates one point; `out` receives the outputs (cleared first).
-pub fn Func.eval(f: Func, input: [f64], mut out: Vec<f64>) {
+pub fn Func.eval(f: Func, input: [f64], mut out: Vec<f64>) { let ws = Work.new(); f.eval_with(input, mut ws, mut out) }
+/// [[Func.eval]] with memory to reuse.
+pub fn Func.eval_with(f: Func, input: [f64], mut ws: Work, mut out: Vec<f64>) {
     out.clear()
-    func_append(f, input, mut out)
+    func_append(f, input, mut ws, mut out)
 }
 
 /// `x` inside [domain[2i], domain[2i + 1]]; NaN goes to the lower limit and a missing or inverted pair leaves it alone.
@@ -20,16 +22,28 @@ pub fn Func.eval(f: Func, input: [f64], mut out: Vec<f64>) {
     if !(lo <= hi) { return if x == x { x } else { 0.0 } }
     if x > lo { if x < hi { x } else { hi } } else { lo }
 }
+/// The limits of [[bound]] for pair `i`, once for many: with none, the first is above the second.
+@inline priv fn limits_of(limits: [f64], i: u64) -> [f64; 2] {
+    if 2 * i + 1 >= limits.len() { return [1.0, 0.0] }
+    if limits[2 * i] <= limits[2 * i + 1] { [limits[2 * i], limits[2 * i + 1]] } else { [1.0, 0.0] }
+}
+@inline(always) priv fn within(x: f64, k: [f64; 2]) -> f64 {
+    if k[0] <= k[1] { if x > k[0] { if x < k[1] { x } else { k[1] } } else { k[0] } } else if x == x { x } else { 0.0 }
+}
+priv fn bound_all(xs: [f64], limits: [f64], i: u64, mut out: [f64]) {
+    let k = limits_of(limits, i)
+    for q in 0..std.num.min(xs.len(), out.len()) { out[q] = within(xs[q], k) }
+}
 @inline priv fn remap(x: f64, a0: f64, a1: f64, b0: f64, b1: f64) -> f64 { if a0 == a1 { b0 } else { b0 + (x - a0) * (b1 - b0) / (a1 - a0) } }
 
-priv fn func_append(f: Func, input: [f64], mut out: Vec<f64>) {
+priv fn func_append(f: Func, input: [f64], mut ws: Work, mut out: Vec<f64>) {
     let from = out.len()
     match f {
         .Identity => for x in input { out.push(x) }
         .Many(funcs) => {
             for g in funcs {
                 let at = out.len()
-                func_append(g, input, mut out)
+                func_append(g, input, mut ws, mut out)
                 if out.len() == at { out.push(0.0) }
                 out.truncate(at + 1)
             }
@@ -54,14 +68,14 @@ priv fn func_append(f: Func, input: [f64], mut out: Vec<f64>) {
             let lo = if i == 0 { at_or(domain, 0, 0.0) } else { at_or(bounds, i - 1, 0.0) }
             let hi = if i == last { at_or(domain, 1, 1.0) } else { at_or(bounds, i, 1.0) }
             let y: [f64; 1] = [remap(x, lo, hi, at_or(encode, 2 * i, 0.0), at_or(encode, 2 * i + 1, 1.0))]
-            func_append(funcs[which[i].to_u64()], y, mut out)
+            func_append(funcs[which[i].to_u64()], y, mut ws, mut out)
             if !range.is_empty() { for k in from..out.len() { out[k] = bound(out[k], range, k - from) } }
         }
         .Sampled { domain, range, size, bps, encode, decode, data } => sampled(domain, range, size, bps, encode, decode, data, input, mut out)
         .Calc { domain, range, prog } => {
             let xs: Vec<f64> = []
             for i in 0..prog.inputs.to_u64() { xs.push(bound(at_or(input, i, 0.0), domain, i)) }
-            prog.eval(xs, mut out)
+            prog.eval_with(xs, mut ws, mut out)
             while out.len() - from > prog.outputs.to_u64() { out.truncate(from + prog.outputs.to_u64()) }
             for k in from..out.len() { out[k] = bound(out[k], range, k - from) }
         }
@@ -172,23 +186,32 @@ pub fn Func.outputs(f: Func, inputs: u32) -> u32 {
 }
 
 /// Evaluates `n` points. `xs` holds input 0 of every point, then input 1 of every point, ...; `out` is laid out the same way.
-pub fn Func.eval_many(f: Func, xs: [f32], n: u64, mut out: Vec<f32>) {
-    let ys: Vec<f64> = Vec.with_capacity(xs.len())
-    for x in xs { ys.push(x.to_f64()) }
-    let ws = Work.new()
+pub fn Func.eval_many(f: Func, xs: [f32], n: u64, mut out: Vec<f32>) { let ws = Work.new(); f.eval_many_with(xs, n, mut ws, mut out) }
+/// [[Func.eval_many]] with memory to reuse.
+pub fn Func.eval_many_with(f: Func, xs: [f32], n: u64, mut ws: Work, mut out: Vec<f32>) {
+    let ys = std.mem.take(mut ws.xs)
+    ys.truncate(xs.len())
+    ys.reserve(xs.len() - ys.len())
+    while ys.len() < xs.len() { ys.push(0.0) }
+    let to = ys.slice_mut(0, xs.len())
+    for i in 0..xs.len() { to[i] = xs[i].to_f64() }
     provide { Jit.Off } { f.eval_points(ys, n, mut ws, mut out) }
+    ws.xs = move ys
 }
 /// [[Func.eval_many]] from doubles, with memory to reuse, and with the native code of calculator functions if it was installed.
 pub fn Func.eval_points(f: Func, xs: [f64], n: u64, mut ws: Work, mut out: Vec<f32>) needs { Jit } {
-    out.clear()
-    if n == 0 { return }
+    if n == 0 { out.clear(); return }
     let inputs = xs.len() / n
     if f is .Identity {
+        out.clear()
         for i in 0..inputs * n { out.push(xs[i].to_f32()) }
         return
     }
     let m = f.outputs(inputs.to_u32()).to_u64()
-    for _ in 0..m * n { out.push(0.0) }
+    out.truncate(m * n)
+    std.slice.fill(mut out, 0.0f32)
+    out.reserve(m * n - out.len())
+    while out.len() < m * n { out.push(0.0) }
     match f {
         .Calc { domain, range, prog } => calc_points(domain, range, prog, xs, n, 0, mut ws, mut out)
         .Many(funcs) => {
@@ -211,17 +234,27 @@ priv fn point_by_point(f: Func, xs: [f64], n: u64, m: u64, row: u64, mut out: [f
 }
 priv fn calc_points(domain: [f64], range: [f64], prog: Program, xs: [f64], n: u64, row: u64, mut ws: Work, mut out: [f32]) needs { Jit } {
     let inputs = xs.len() / n
-    let ins: Vec<f64> = []
-    let res: Vec<f64> = []
+    let ins = std.mem.take(mut ws.ins)
+    let res = std.mem.take(mut ws.res)
     let at: u64 = 0
     while at < n {
         let k = std.num.min(n - at, BATCH)
-        ins.clear()
-        for j in 0..prog.inputs.to_u64() { for i in at..at + k { ins.push(bound(if j < inputs { xs[j * n + i] } else { 0.0 }, domain, j)) } }
+        room64(mut ins, prog.inputs.to_u64() * k)
+        for j in 0..prog.inputs.to_u64() {
+            let to = ins.slice_mut(j * k, (j + 1) * k)
+            if j < inputs { bound_all(xs[j * n + at..j * n + at + k], domain, j, mut to) } else { std.slice.fill(mut to, bound(0.0, domain, j)) }
+        }
         prog.run(ins, k, mut ws, mut res)
-        for j in 0..prog.outputs.to_u64() { for i in 0..k { out[(row + j) * n + at + i] = bound(res[j * k + i], range, j).to_f32() } }
+        for j in 0..prog.outputs.to_u64() {
+            let from = res.view_of()[j * k..(j + 1) * k]
+            let lim = limits_of(range, j)
+            let to = (row + j) * n + at
+            for i in 0..k { out[to + i] = within(from[i], lim).to_f32() }
+        }
         at += k
     }
+    ws.ins = move ins
+    ws.res = move res
 }
 /// Compiles a long calculator that was left for later, to be run on some `points`; see [[Program.later]]. False if it is damaged.
 pub fn Func.wake(mut f: Func, points: u64) -> bool needs { std.tasks.Tasks, Jit } {

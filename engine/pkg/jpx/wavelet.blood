@@ -448,30 +448,30 @@ pub fn group97(l: Level, low: Plane, st: Vec<Strip>, first: u64, mut out: [f32])
         row97(l, low, st, l.y0.to_i64(), mut even, mut odd, mut out)
         return
     }
-    // A window of rows, four more than wanted on each side; row `i` of it is position `top + i`.
+    // Four rows more than wanted on each side; row `i` of them is position `top + i`. Only the last ones are kept, at `i % 8`.
     let top = (l.y0 + first).to_i64() - 4
     let win: Vec<Vec<f32>> = []
-    for i in 0..count + 8 {
-        let r = Vec.filled<f32>(w, 0.0)
-        row97(l, low, st, top + i.to_i64(), mut even, mut odd, mut r)
-        win.push(r)
-    }
+    for _ in 0..8u64 { win.push(Vec.filled<f32>(w, 0.0)) }
+    row97(l, low, st, top, mut even, mut odd, mut win[0])
+    row97(l, low, st, top + 1, mut even, mut odd, mut win[1])
     let par = (top & 1).to_u64()
     // The four steps run as one sweep, each two rows behind the one before.
-    for i in 1..count + 11 {
+    for i in 1..count + 8 {
+        if i + 1 < count + 8 { row97(l, low, st, top + i.to_i64() + 1, mut even, mut odd, mut win[(i + 1) & 7]) }
         step97(mut win, i, par, DELTA, 1, count + 7, 0)
         if i >= 2 { step97(mut win, i - 1, par, GAMMA, 2, count + 6, 1) }
         if i >= 3 { step97(mut win, i - 2, par, BETA, 3, count + 5, 0) }
         if i >= 4 { step97(mut win, i - 3, par, ALPHA, 4, count + 4, 1) }
+        // Nothing looks at the row before those any longer.
+        if i >= 8 { let y = i - 8; copy_f(mut out[y * w..(y + 1) * w], win[(i - 4) & 7]) }
     }
-    for y in 0..count { copy_f(mut out[y * w..(y + 1) * w], win[y + 4]) }
 }
 
 /// Lifts row `i` of the window from its neighbours if it is in `lo..hi` and of the right parity.
 @inline
 priv fn step97(mut win: Vec<Vec<f32>>, i: u64, par: u64, k: f32, lo: u64, hi: u64, odd: u64) {
     if i < lo || i >= hi || ((i + par) & 1) != odd { return }
-    let c = std.mem.take(mut win[i])
-    lift97(win[i - 1], win[i + 1], mut c, k)
-    win[i] = c
+    let c = std.mem.take(mut win[i & 7])
+    lift97(win[(i - 1) & 7], win[(i + 1) & 7], mut c, k)
+    win[i & 7] = c
 }

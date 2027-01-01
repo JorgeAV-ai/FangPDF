@@ -270,8 +270,15 @@ test "a big picture drawn again and again looks the same every time" {
             }
         }
         let c = "q 40 0 0 40 0 60 cm /I Do Q q 40 0 0 40 60 60 cm /I Do Q q 40 0 0 40 0 0 cm /I Do Q q 0 40 -40 0 100 0 cm /I Do Q"
-        for (filter, data) in [("RunLengthDecode", runs), ("FlateDecode", std.compress.deflate.deflate_zlib(plain))] {
-            let s = std.bytes.of_str("%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<</XObject<</I 5 0 R>>>>>>endobj\n4 0 obj<</Length ${c.len()}>>stream\n$c\nendstream endobj\n5 0 obj<</Type/XObject/Subtype/Image/Width 2000/Height 2001/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/$filter/Length ${data.len()}>>stream\n")
+        // And written as text, with each sample as what it adds to the one before: the predictor goes with the second filter.
+        let steps = plain.clone()
+        for i in 0..plain.len() { if i % 2000 != 0 { steps[i] = plain[i].wrapping_sub(plain[i - 1]) } }
+        let text: Vec<u8> = []
+        for b in std.compress.deflate.deflate_zlib(steps) { text.push_hex(b.to_u64(), 2, .Lower) }
+        text.push(62)
+        let both = "[/ASCIIHexDecode/FlateDecode]/DecodeParms[null<</Predictor 2/Columns 2000>>]"
+        for (filter, data) in [("/RunLengthDecode", runs), ("/FlateDecode", std.compress.deflate.deflate_zlib(plain)), (both, text)] {
+            let s = std.bytes.of_str("%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<</XObject<</I 5 0 R>>>>>>endobj\n4 0 obj<</Length ${c.len()}>>stream\n$c\nendstream endobj\n5 0 obj<</Type/XObject/Subtype/Image/Width 2000/Height 2001/BitsPerComponent 8/ColorSpace/DeviceGray/Filter$filter/Length ${data.len()}>>stream\n")
             s.push_bytes(data)
             s.push_bytes(b"\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF")
             let d = cos.Doc.open(s)?
@@ -738,6 +745,23 @@ test "samples of one bit are averaged as if they were bytes" {
     }
 }
 
+test "many rows of bits added together are as many averages of bytes" {
+    provide { std.tasks.PoolTasks } {
+        for (w, h, fx, fy) in [(2477u64, 131u64, 3u64, 3u64), (1999, 97, 5, 4), (1500, 120, 4, 7), (1501, 133, 3, 9), (900, 160, 7, 16), (901, 90, 90, 5), (640, 75, 56, 8), (700, 64, 1, 7)] {
+            let row = (w + 7) / 8
+            let src: Vec<u8> = [if i % 11 < 2 { 255u8 } else { ((i * 7919) >> 5).to_u8() } for i in 0..row * h]
+            let v: Vec<u8> = []
+            unpack(src, w, h, 1, 1, [0.0, 1.0], false, mut v)
+            assert thinned(move v, 1, w, h, fx, fy) == thinned_bits(src, w, h, fx, fy, 0, 255)
+            // Lines that are missing are zeros, and a line cut short is missing.
+            let cut = src.slice(0, row * (h / 2) + 3)
+            let whole = src.slice(0, row * (h / 2))
+            while whole.len() < row * h { whole.push(0) }
+            assert thinned_bits(cut, w, h, fx, fy, 0, 255) == thinned_bits(whole, w, h, fx, fy, 0, 255)
+        }
+    }
+}
+
 test "bits taken two by two are the sums of each square" {
     provide { std.tasks.PoolTasks } {
         for (w, h, fy) in [(64u64, 40u64, 2u64), (70, 48, 1), (1030, 66, 3), (2, 2, 2)] {
@@ -1045,7 +1069,9 @@ test "a gray texel with its opacity is one of four bytes" {
         let q: Vec<f32> = []
         sample_near(a, m, 3, false, geo.IRect { x1: 5, y1: 5 }, mut p)
         sample_near(b, m, 3, false, geo.IRect { x1: 5, y1: 5 }, mut q)
-        assert p.len() == 100 && p == q
+        assert p.len() == 100 && q.len() == 100
+        // Turned ones of four bytes are added up as whole numbers.
+        for i in 0..100u64 { assert p[i] == q[i] || (m.b != 0.0 && std.f32.abs(p[i] - q[i]) < 2.0e-6) }
     }
 }
 
@@ -1464,4 +1490,58 @@ test "after the EI of an image a comment may have any byte" {
     let s = b"xx\nEI Q\n% \xe1\xe9\xed\n0 g"
     assert next_ei(s, 0, false) == (3u64, 5u64)
     assert next_ei(b"x EI \x01\x02 EI Q", 0, false).0 == 8
+}
+
+test "a range of colors hides the samples in it, and nothing when none is" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let back = "0 0 1 rg 0 0 100 100 re f 100 0 0 100 0 0 cm /X Do"
+        let see = "/XObject<</X 10 0 R>>"
+        let none = shot("", see, back, keyed_bits("255 255"))
+        assert at(none, 20, 50) == [0u8, 0, 0] && at(none, 80, 50) == [255u8, 255, 255]
+        let white = shot("", see, back, keyed_bits("1 1"))
+        assert at(white, 20, 50) == [0u8, 0, 0] && at(white, 80, 50) == [0u8, 0, 255]
+        let red = shot("", see, back, keyed_bytes("255 255 0 0 0 0"))
+        assert at(red, 20, 50) == [0u8, 0, 255] && at(red, 80, 50) == [0u8, 255, 0]
+    }
+}
+
+fn keyed_bits(key: str) -> str { "10 0 obj<</Type/XObject/Subtype/Image/Width 8/Height 1/BitsPerComponent 1/ColorSpace/DeviceGray/Filter/ASCIIHexDecode/Mask[$key]/Length 3>>stream\n0F>\nendstream endobj\n" }
+fn keyed_bytes(key: str) -> str { "10 0 obj<</Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/ASCIIHexDecode/Mask[$key]/Length 13>>stream\nFF000000FF00>\nendstream endobj\n" }
+
+test "colors that take their opacities where they are come out like the others" {
+    provide { std.tasks.PoolTasks } {
+        // More than what is copied at a time.
+        let (w, h) = (1100u64, 1000u64)
+        let v: Vec<u8> = []
+        let a: Vec<u8> = []
+        for i in 0..w * h { for c in 0..3u64 { v.push(((i * 7 + c * 91 + i / 251) % 256).to_u8()) }; a.push(((i / 3) % 256).to_u8()) }
+        let part = [0u64, 0, 0, 0]
+        let size = (0u64, 0u64)
+        let want = veiled(v, 3, w, h, a, w, h, geo.Rect { x1: 1.0, y1: 1.0 }, mut part, mut size)
+        assert part == [0u64, 0, w, h] && size == (w, h)
+        assert veiled_there(move v, a) == want
+    }
+}
+
+fn tile(n: u64, res: str, c: str) -> str { "$n 0 obj<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<$res>>/Length ${c.len()}>>stream\n$c\nendstream endobj\n" }
+test "cells that say the same are one only if what they name is the same" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let paint = "/Pattern cs /P scn 0 0 50 100 re f /Q scn 50 0 50 100 re f"
+        let (red, blue) = ("1 0 0 rg 0 0 10 10 re f", "0 0 1 rg 0 0 10 10 re f")
+        let patterns = "/Pattern<</P 10 0 R/Q 11 0 R>>"
+        let forms = "${form(12, "", red)}${form(13, "", blue)}"
+        // The same name for two forms.
+        let v = shot("", patterns, paint, "${tile(10, "/XObject<</A 12 0 R>>", "/A Do")}${tile(11, "/XObject<</A 13 0 R>>", "/A Do")}$forms")
+        assert at(v, 25, 50) == [255u8, 0, 0] && at(v, 75, 50) == [0u8, 0, 255]
+        // Two names for one.
+        let w = shot("", patterns, paint, "${tile(10, "/XObject<</A 12 0 R>>", "/A Do")}${tile(11, "/XObject<</B 12 0 R>>", "/B Do")}$forms")
+        assert at(w, 25, 50) == [255u8, 0, 0] && at(w, 75, 50) == [255u8, 0, 0]
+        // A form like another that finds something else under a name, as it has no resources of its own.
+        let inner = "${form(14, "", "/B Do")}${form(15, "", "/B Do")}"
+        let x = shot("", patterns, paint, "${tile(10, "/XObject<</A 14 0 R/B 12 0 R>>", "/A Do")}${tile(11, "/XObject<</A 15 0 R/B 13 0 R>>", "/A Do")}$inner$forms")
+        assert at(x, 25, 50) == [255u8, 0, 0] && at(x, 75, 50) == [0u8, 0, 255]
+        // States alike but for their opacity.
+        let y = shot("", patterns, paint, "${tile(10, "/ExtGState<</G<</ca 1>>>>", "/G gs $red")}${tile(11, "/ExtGState<</G<</ca .2>>>>", "/G gs $red")}")
+        assert at(y, 25, 50) == [255u8, 0, 0] && at(y, 75, 50) == [255u8, 204, 204]
+    }
 }

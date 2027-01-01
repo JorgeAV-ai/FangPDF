@@ -34,8 +34,7 @@ priv fn new_decoder() -> Decoder {
     Decoder {
         w: 0, h: 0, precision: 8, progressive: false, adobe: false, adobe_transform: 0, restart: 0, comps: [],
         hmax: 1, vmax: 1, mcus_x: 0, mcus_y: 0, strip: 0, quants: [[1; 64]; 4], quant_set: [false; 4],
-        dc: [Huffman.empty(), Huffman.empty(), Huffman.empty(), Huffman.empty()],
-        ac: [Huffman.empty(), Huffman.empty(), Huffman.empty(), Huffman.empty()],
+        dc: [], ac: [],
         dc_planes: [], band_rows: 1, at: 0,
     }
 }
@@ -124,7 +123,7 @@ priv fn parse_dht(seg: [u8], mut dec: Decoder) {
         let have = std.num.min(total, seg.len() - p)
         for i in 0..have { symbols[i] = seg[p + i] }
         p += have
-        if class == 0 { dec.dc[id].set(counts, symbols, false) } else { dec.ac[id].set(counts, symbols, true) }
+        if class == 0 { set_table(mut dec.dc, id, counts, symbols, false) } else { set_table(mut dec.ac, id, counts, symbols, true) }
     }
 }
 

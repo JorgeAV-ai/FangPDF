@@ -62,9 +62,11 @@ pub fn Space.decode(s: Space, bpc: u32) -> Vec<f64> {
 }
 
 /// sRGB in 0..1. Missing components count as 0 and out-of-range ones are clamped.
-pub fn Space.rgb(s: Space, c: [f64]) -> [f32; 3] { rgb_at(s, c, 0) }
+pub fn Space.rgb(s: Space, c: [f64]) -> [f32; 3] { let ws = Work.new(); rgb_at(s, c, mut ws, 0) }
+/// [[Space.rgb]] with memory to reuse.
+pub fn Space.rgb_with(s: Space, c: [f64], mut ws: Work) -> [f32; 3] { rgb_at(s, c, mut ws, 0) }
 
-priv fn rgb_at(s: Space, c: [f64], depth: u32) -> [f32; 3] {
+priv fn rgb_at(s: Space, c: [f64], mut ws: Work, depth: u32) -> [f32; 3] {
     if depth > MAX_NEST { return [0.0, 0.0, 0.0] }
     match s {
         .Gray => gray(at_or(c, 0, 0.0))
@@ -81,22 +83,22 @@ priv fn rgb_at(s: Space, c: [f64], depth: u32) -> [f32; 3] {
             lab_to_srgb(at_or(c, 0, 0.0), std.num.clamp(at_or(c, 1, 0.0), alo, ahi), std.num.clamp(at_or(c, 2, 0.0), blo, bhi), white_of(white))
         }
         .Icc { n, alt, model } => {
-            if n != 1 && n != 3 && n != 4 { return rgb_at(alt.view(), c, depth + 1) }
+            if n != 1 && n != 3 && n != 4 { return rgb_at(alt.view(), c, mut ws, depth + 1) }
             icc_rgb(model, n, c)
         }
         .Indexed { base, hival, table } => {
             let v = at_or(c, 0, 0.0)
             let i = if v > 0.0 { std.num.min((v + 0.5).to_u64(), hival.to_u64()) } else { 0 }
-            rgb_at(base.view(), palette_color(base.view(), table, i), depth + 1)
+            rgb_at(base.view(), palette_color(base.view(), table, i), mut ws, depth + 1)
         }
         .Tint { n, alt, func, .. } => {
             let x: Vec<f64> = []
             for i in 0..std.num.min(n, MAX_COMPS).to_u64() { x.push(unit(at_or(c, i, 0.0))) }
             let y: Vec<f64> = []
-            func.view().eval(x, mut y)
-            rgb_at(alt.view(), y, depth + 1)
+            func.view().eval_with(x, mut ws, mut y)
+            rgb_at(alt.view(), y, mut ws, depth + 1)
         }
-        .Pattern(base) => match base { .Some(b) => rgb_at(b.view(), c, depth + 1), .None => [0.0, 0.0, 0.0] }
+        .Pattern(base) => match base { .Some(b) => rgb_at(b.view(), c, mut ws, depth + 1), .None => [0.0, 0.0, 0.0] }
     }
 }
 priv fn icc_rgb(model: IccModel, n: u32, c: [f64]) -> [f32; 3] {
@@ -167,14 +169,31 @@ const SWOP_WIDE: [f32; 26244] = {
     mix(c0, c1, std.simd.f32x4.splat(c.part))
 }
 
+/// [[swop]] of four levels of 0..255 at once, cyan first.
+@inline(always) @overflow(wrap) priv fn swop_four(v: simd<f32, 4>) -> simd<f32, 4> {
+    let wide = std.simd.f32x4.splat(32.0)
+    let last = std.simd.f32x4.splat(7.0)
+    let cell = std.simd.f32x4.min((v * std.simd.f32x4.splat(0.03125)).to_u32().to_f32(), last)
+    let part = ((v - cell * wide) / std.simd.f32x4.select(cell == last, std.simd.f32x4.splat(31.0), wide)).to_array()
+    let c = cell.to_u32().to_array()
+    let base = (((c[0] * 9 + c[1]) * 9 + c[2]) * 9 + c[3]).to_u64() * 4
+    let t: [f32] = SWOP_WIDE[base..base + 3284]
+    let (kk, yy, mm) = (std.simd.f32x4.splat(part[3]), std.simd.f32x4.splat(part[2]), std.simd.f32x4.splat(part[1]))
+    let c0 = mix(mix(ink8(t, 0, kk), ink8(t, 36, kk), yy), mix(ink8(t, 324, kk), ink8(t, 360, kk), yy), mm)
+    if part[0] == 0.0 { return c0 }
+    let c1 = mix(mix(ink8(t, 2916, kk), ink8(t, 2952, kk), yy), mix(ink8(t, 3240, kk), ink8(t, 3276, kk), yy), mm)
+    mix(c0, c1, std.simd.f32x4.splat(part[0]))
+}
+
 /// Bytes of sRGB for each value of a byte-sized component.
 priv fn level(v: f32) -> u8 { if v > 0.0 { if v < 1.0 { (v * 255.0 + 0.5).to_u8() } else { 255 } } else { 0 } }
 priv fn rgb_lut(s: Space, entries: u64, scale: f64) -> Vec<u8> {
     if tint_lut(s, entries, scale) is .Some(v) { return move v }
     let lut = Vec.with_capacity_u8(entries * 3)
+    let ws = Work.new()
     for i in 0..entries {
         let c: [f64; 1] = [i.to_f64() * scale]
-        let v = s.rgb(c)
+        let v = s.rgb_with(c, mut ws)
         lut.push(level(v[0]))
         lut.push(level(v[1]))
         lut.push(level(v[2]))
@@ -203,7 +222,7 @@ priv fn tint_lut(s: Space, entries: u64, scale: f64) -> Option<Vec<u8>> {
     let lut = Vec.with_capacity_u8(entries * 3)
     for i in 0..entries {
         let y: Vec<f64> = [bound(got[k * entries + i], range, k) for k in 0..outs]
-        for x in rgb_at(alt.view(), y, 1) { lut.push(level(x)) }
+        for x in rgb_at(alt.view(), y, mut ws, 1) { lut.push(level(x)) }
     }
     .Some(move lut)
 }
@@ -337,7 +356,7 @@ pub fn Space.lut8(s: Space) -> Vec<u8> { if s.comps() == 1 { rgb_lut(s, 256, if 
 /// The device space with the same numbers for the same colors, if there is one: a profile that says sRGB says nothing.
 pub fn Space.plain(move s: Space) -> Space { match s { .Icc { n: 1, model: .Device, .. } => .Gray, .Icc { n: 3, model: .Device, .. } => .Rgb, _ => s } }
 /// [[Space.rgb8]] a row at a time, with the tables of [[Space.ready]] made once.
-pub fn Space.rgb8_with(s: Space, k: Toned, src: [u8], n: u64, mut out: Vec<u8>) {
+pub fn Space.rgb8_with(s: Space, k: Toned, src: [u8], n: u64, mut ws: Work, mut out: Vec<u8>) {
     let lut: [u8] = k.lut
     if !k.light.is_empty() && src.len() >= n * 3 && (n >= FEW || s is .Icc { .. }) {
         out.clear()
@@ -345,7 +364,7 @@ pub fn Space.rgb8_with(s: Space, k: Toned, src: [u8], n: u64, mut out: Vec<u8>) 
         light_bytes(k.light[0], src, n, mut out)
         return
     }
-    if lut.is_empty() || src.len() < n { s.rgb8(src, n, mut out); return }
+    if lut.is_empty() || src.len() < n { s.rgb8_in(src, n, mut ws, mut out); return }
     out.clear()
     out.resize_u8(n * 3, 0)
     map_bytes(lut, src[0..n], mut out.slice_mut(0, n * 3))
@@ -354,7 +373,9 @@ pub fn Space.rgb8_with(s: Space, k: Toned, src: [u8], n: u64, mut out: Vec<u8>) 
 /// Converts `n` pixels of 8-bit interleaved samples (after /Decode, scaled to 0..255) to RGB bytes. `out` is cleared first.
 /// A sample covers the default range of its component (so 0..255 is -100..100 for a* of a default Lab); for Indexed it is the index itself.
 /// Missing samples count as 0.
-pub fn Space.rgb8(s: Space, src: [u8], n: u64, mut out: Vec<u8>) {
+pub fn Space.rgb8(s: Space, src: [u8], n: u64, mut out: Vec<u8>) { let ws = Work.new(); s.rgb8_in(src, n, mut ws, mut out) }
+/// [[Space.rgb8]] with memory to reuse.
+pub fn Space.rgb8_in(s: Space, src: [u8], n: u64, mut ws: Work, mut out: Vec<u8>) {
     out.clear()
     let comps = s.comps().to_u64()
     if n == 0 { return }
@@ -386,12 +407,13 @@ pub fn Space.rgb8(s: Space, src: [u8], n: u64, mut out: Vec<u8>) {
                     .Matrix(m) => light_bytes(matrix_light(m), src, n, mut dst)
                     .Press(t) => press_bytes(t, src, n, mut dst)
                     .Cube(t) => cube_bytes(t, src, n, mut dst)
-                    _ => general_bytes(s, src, n, comps, mut dst)
+                    _ => general_bytes(s, src, n, comps, mut ws, mut dst)
                 }
             }
         }
+        .Lab { white, .. } => lab_bytes(s, white_of(white), src, n, mut dst)
         .CalRgb { gamma, matrix, white } if matrix.len() >= 9 && n >= FEW => light_bytes(calibrated_light(gamma, matrix, white_of(white)), src, n, mut dst)
-        _ => general_bytes(s, src, n, comps, mut dst)
+        _ => general_bytes(s, src, n, comps, mut ws, mut dst)
     }
 }
 
@@ -488,8 +510,8 @@ priv fn power_lut(gamma: f64) -> [f32; 256] {
         dst[p + 1] = cg
         dst[p + 2] = cb
         i += 1
-        // Paper and flat colors come in long runs.
-        if i < n && src[p + 3] == src[p] && src[p + 4] == src[p + 1] && src[p + 5] == src[p + 2] {
+        // Paper and flat colors come in long runs. Two more alike, and part of a third, tell them from chance.
+        if i + 3 <= n && std.bytes.load_u64_le(src, p) == std.bytes.load_u64_le(src, p + 3) {
             let end = run_end(src, p, 3 * n, 3)
             if cr == cg && cg == cb { std.slice.fill(mut dst[p + 3..end], cr) } else { while p + 3 < end { p += 3; dst[p] = cr; dst[p + 1] = cg; dst[p + 2] = cb } }
             i = end / 3
@@ -498,8 +520,50 @@ priv fn power_lut(gamma: f64) -> [f32; 256] {
 }
 @inline priv fn linear_index(v: f32) -> u64 { std.num.min((v + 0.5).to_u32(), 4096).to_u64() }
 
+/// Lab: what each value of a component adds before the cubes, and then the matrix and the curve of [[Linear]].
+@overflow(wrap) priv fn lab_bytes(s: Space, white: [f64; 3], src: [u8], n: u64, mut dst: [u8]) {
+    let (l, a, b) = ([0.0f32; 256], [0.0f32; 256], [0.0f32; 256])
+    let (alo, ahi) = comp_range(s, 1)
+    let (blo, bhi) = comp_range(s, 2)
+    for i in 0..256u64 {
+        let v = i.to_f64() / 255.0
+        l[i] = ((v * 100.0 + 16.0) / 116.0).to_f32()
+        a[i] = ((alo + v * (ahi - alo)) / 500.0).to_f32()
+        b[i] = ((blo + v * (bhi - blo)) / -200.0).to_f32()
+    }
+    let m = light_matrix(white)
+    // One column of the matrix for each of X, Y and Z, in steps of the curve.
+    let k: [simd<f32, 4>; 3] = [std.simd.f32x4.splat(0.0); 3]
+    for j in 0..3u64 { let q = white[j] * 4096.0; k[j] = std.simd.f32x4.from_array([(m[j] * q).to_f32(), (m[3 + j] * q).to_f32(), (m[6 + j] * q).to_f32(), 0.0]) }
+    let (knee, slope, foot) = (std.simd.f32x4.splat(6.0f32 / 29.0f32), std.simd.f32x4.splat(108.0f32 / 841.0f32), std.simd.f32x4.splat(4.0f32 / 29.0f32))
+    let (zero, top) = (std.simd.f32x4.splat(0.0), std.simd.f32x4.splat(4096.0))
+    if src.len() < 3 * n || dst.len() < 3 * n { return }
+    let curve: [f32] = ENCODE
+    let i: u64 = 0
+    while i < n {
+        let p = 3 * i
+        let y = l[src[p].to_u64()]
+        let t = std.simd.f32x4.from_array([y + a[src[p + 1].to_u64()], y, y + b[src[p + 2].to_u64()], 0.0])
+        let c = std.simd.f32x4.select(t < knee, slope * (t - foot), t * t * t)
+        let v = std.simd.f32x4.min(std.simd.f32x4.max(k[0] * std.simd.f32x4.splat(c.lane(0)) + k[1] * std.simd.f32x4.splat(c.lane(1)) + k[2] * std.simd.f32x4.splat(c.lane(2)), zero), top).to_array()
+        for j in 0..3u64 {
+            let q = std.num.min(v[j].to_u32(), 4095)
+            let e = curve[q.to_u64()]
+            dst[p + j] = ((e + (curve[q.to_u64() + 1] - e) * (v[j] - q.to_f32())) * 255.0f32 + 0.5f32).to_u8()
+        }
+        i += 1
+        if i < n && src[p + 3] == src[p] && src[p + 4] == src[p + 1] && src[p + 5] == src[p + 2] {
+            let end = run_end(src, p, 3 * n, 3)
+            while p + 3 < end { p += 3; dst[p] = dst[p - 3]; dst[p + 1] = dst[p - 2]; dst[p + 2] = dst[p - 1] }
+            i = end / 3
+        }
+    }
+}
+
+/// Pixels from which [[Func.byte_axes]] is worth it.
+const AXES_MIN: u64 = 512
 /// Any space: whole spans go through [[Space.rgb_many]], after dropping repeated neighbours.
-priv fn general_bytes(s: Space, src: [u8], n: u64, comps: u64, mut dst: [u8]) {
+priv fn general_bytes(s: Space, src: [u8], n: u64, comps: u64, mut ws: Work, mut dst: [u8]) {
     let lo: [f64; 32] = [0.0; 32]
     let step: [f64; 32] = [0.0; 32]
     for k in 0..comps {
@@ -507,6 +571,8 @@ priv fn general_bytes(s: Space, src: [u8], n: u64, comps: u64, mut dst: [u8]) {
         lo[k] = a
         step[k] = (b - a) / 255.0
     }
+    // With enough pixels, what each byte means is worked out only once.
+    let axes: Option<ByteAxes> = if n < AXES_MIN { .None } else if s is .Tint { func, .. } { func.view().byte_axes(comps, lo, step) } else { .None }
     let xs: Vec<f32> = []
     let rgb: Vec<f32> = []
     // Runs of equal pixels: where each one starts and how many they are.
@@ -525,11 +591,29 @@ priv fn general_bytes(s: Space, src: [u8], n: u64, comps: u64, mut dst: [u8]) {
             i = j
         }
         let m = picks.len()
-        xs.clear()
-        for k in 0..comps { for p in picks { xs.push((lo[k] + src[p + k].to_f64() * step[k]).to_f32()) } }
-        s.rgb_many(xs, m, mut rgb)
+        let ready = false
+        if axes is .Some(q) { if s is .Tint { alt, func, .. } {
+            func.view().at_bytes(q, src, picks, comps, lo, step, mut ws, mut xs)
+            pad_zeros(mut xs, alt.view().comps().to_u64() * m)
+            alt.view().rgb_many_with(xs, m, mut ws, mut rgb)
+            ready = true
+        } }
+        if !ready {
+            xs.clear()
+            for k in 0..comps { for p in picks { xs.push((lo[k] + src[p + k].to_f64() * step[k]).to_f32()) } }
+            s.rgb_many_with(xs, m, mut ws, mut rgb)
+        }
         let d = 3 * at
+        let (reds, greens, blues): ([f32], [f32], [f32]) = (rgb[0..m], rgb[m..2 * m], rgb[2 * m..3 * m])
+        let (zero, one) = (std.simd.f32x4.splat(0.0), std.simd.f32x4.splat(1.0))
         for q in 0..m {
+            if runs[q] == 1 && d + 4 <= 3 * n {
+                let v = std.simd.f32x4.from_array([reds[q], greens[q], blues[q], 0.0])
+                let w = (std.simd.f32x4.select(v > zero, std.simd.f32x4.min(v, one), zero) * std.simd.f32x4.splat(255.0) + std.simd.f32x4.splat(0.5)).to_i32().to_array()
+                std.bytes.store_u32_le_slice(mut dst, d, w[0].to_u32() | (w[1].to_u32() << 8) | (w[2].to_u32() << 16))
+                d += 3
+                continue
+            }
             let r = level(rgb[q])
             let g = level(rgb[m + q])
             let b = level(rgb[2 * m + q])
@@ -548,6 +632,8 @@ priv fn general_bytes(s: Space, src: [u8], n: u64, comps: u64, mut dst: [u8]) {
 /// Where the pixels equal to the one at `p` end; each has `comps` bytes. At most 2^30 of them.
 @overflow(wrap)
 priv fn run_end(src: [u8], p: u64, end: u64, comps: u64) -> u64 {
+    // Most often the next one is another already.
+    if comps <= 8 && p + comps + 8 <= end && ((std.bytes.load_u64_le(src, p) ^ std.bytes.load_u64_le(src, p + comps)) << (64 - 8 * comps).to_u32()) != 0 { return p + comps }
     let most = std.num.min(end, p + (comps << 30))
     let q = p + comps
     while q < most {
@@ -564,11 +650,40 @@ priv fn run_end(src: [u8], p: u64, end: u64, comps: u64) -> u64 {
 /// Fewer colors than this are worked out one by one: the tables of [[Linear]] and [[gamma_curve]] take longer.
 priv const FEW: u64 = 512
 
+@overflow(wrap) priv fn clamp_all(xs: [f32], mut out: [f32]) {
+    let n = std.num.min(xs.len(), out.len())
+    let (zero, one) = (std.simd.f32x8.splat(0.0), std.simd.f32x8.splat(1.0))
+    let i: u64 = 0
+    while i + 8 <= n {
+        let v = std.simd.f32x8.load_slice(xs, i)
+        std.simd.f32x8.store_slice(std.simd.f32x8.select(v > zero, std.simd.f32x8.min(v, one), zero), mut out, i)
+        i += 8
+    }
+    while i < n { out[i] = clamp01(xs[i]); i += 1 }
+}
+@overflow(wrap) priv fn swop_rows(xs: [f32], n: u64, mut out: [f32]) {
+    let (c, m, y, k) = (xs[0..n], xs[n..2 * n], xs[2 * n..3 * n], xs[3 * n..4 * n])
+    for i in 0..n {
+        let v = (swop_four(std.simd.f32x4.from_array([clamp01(c[i]), clamp01(m[i]), clamp01(y[i]), clamp01(k[i])]) * std.simd.f32x4.splat(255.0)) / std.simd.f32x4.splat(255.0)).to_array()
+        out[i] = v[0]
+        out[n + i] = v[1]
+        out[2 * n + i] = v[2]
+    }
+}
 /// Converts `n` colors in floating point. `xs` holds component 0 of every color, then component 1, ...; `out` becomes every
 /// red, then every green, then every blue, in 0..1.
-pub fn Space.rgb_many(s: Space, xs: [f32], n: u64, mut out: Vec<f32>) {
-    out.clear()
+pub fn Space.rgb_many(s: Space, xs: [f32], n: u64, mut out: Vec<f32>) { let ws = Work.new(); s.rgb_many_with(xs, n, mut ws, mut out) }
+/// [[Space.rgb_many]] with memory to reuse.
+pub fn Space.rgb_many_with(s: Space, xs: [f32], n: u64, mut ws: Work, mut out: Vec<f32>) {
     let comps = s.comps().to_u64()
+    if s is .Rgb | .Cmyk { if xs.len() >= n * comps {
+        // Everything in it is written over: what was there may stay.
+        out.truncate(3 * n)
+        pad_zeros(mut out, 3 * n)
+        if s is .Rgb { clamp_all(xs[0..3 * n], mut out) } else { swop_rows(xs, n, mut out) }
+        return
+    } }
+    out.clear()
     out.reserve(3 * n)
     if comps == 0 || comps > MAX_COMPS.to_u64() || xs.len() < n * comps {
         for _ in 0..3 * n { out.push(0.0) }
@@ -576,13 +691,13 @@ pub fn Space.rgb_many(s: Space, xs: [f32], n: u64, mut out: Vec<f32>) {
     }
     match s {
         .Tint { alt, func, .. } => {
-            let mid: Vec<f32> = []
-            func.view().eval_many(xs, n, mut mid)
+            let mid = std.mem.take(mut ws.tint)
+            func.view().eval_many_with(xs, n, mut ws, mut mid)
             let want = alt.view().comps().to_u64() * n
             pad_zeros(mut mid, want)
-            alt.view().rgb_many(mid, n, mut out)
+            alt.view().rgb_many_with(mid, n, mut ws, mut out)
+            ws.tint = move mid
         }
-        .Rgb => for i in 0..3 * n { out.push(clamp01(xs[i])) }
         .Gray => for _ in 0..3 { for i in 0..n { out.push(clamp01(xs[i])) } }
         .Icc { n: 4, model: .Press(t), .. } if t.len() >= PRESS_BYTES => {
             for _ in 0..3 * n { out.push(0.0) }
@@ -627,7 +742,7 @@ pub fn Space.rgb_many(s: Space, xs: [f32], n: u64, mut out: Vec<f32>) {
             let c: [f64; 32] = [0.0; 32]
             for i in 0..n {
                 for j in 0..comps { c[j] = xs[j * n + i].to_f64() }
-                put(mut out, n, i, s.rgb(c[0..comps]))
+                put(mut out, n, i, s.rgb_with(c[0..comps], mut ws))
             }
         }
     }

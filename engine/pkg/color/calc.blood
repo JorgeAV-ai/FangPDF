@@ -391,8 +391,8 @@ pub fn Program.follow(p: Program, from: u64, n: u64, mut ws: Work) {
 }
 
 /// Reusable memory for running programs; one per thread.
-pub struct Work { priv fast: bool, priv mem: Vec<f64>, priv lanes: Vec<i16>, priv ids: Vec<u32>, priv stay: Vec<u32>, priv done: Vec<u32>, priv keys: Vec<Cycle>, priv open: Vec<u32>, priv spots: Vec<u32>, priv mid: Vec<f32>, priv rgb: Vec<f32>, priv point: Vec<f64> }
-pub fn Work.new() -> Work { Work { fast: false, mem: [], lanes: [], ids: [], stay: [], done: [], keys: [], open: [], spots: [], mid: [], rgb: [], point: [] } }
+pub struct Work { priv fast: bool, priv mem: Vec<f64>, priv lanes: Vec<i16>, priv ids: Vec<u32>, priv stay: Vec<u32>, priv done: Vec<u32>, priv keys: Vec<Cycle>, priv open: Vec<u32>, priv spots: Vec<u32>, priv mid: Vec<f32>, priv rgb: Vec<f32>, priv point: Vec<f64>, priv xs: Vec<f64>, priv ins: Vec<f64>, priv res: Vec<f64>, priv tint: Vec<f32> }
+pub fn Work.new() -> Work { Work { fast: false, mem: [], lanes: [], ids: [], stay: [], done: [], keys: [], open: [], spots: [], mid: [], rgb: [], point: [], xs: [], ins: [], res: [], tint: [] } }
 
 /// Is this program run by native code, at least in part?
 pub fn Program.is_native(p: Program) -> bool { p.native != 0 }
@@ -406,8 +406,9 @@ pub fn Program.longest_loop(p: Program) -> u64 {
 }
 
 /// Evaluates one point, adding `outputs` values to `out`.
-pub fn Program.eval(p: Program, input: [f64], mut out: Vec<f64>) {
-    let ws = Work.new()
+pub fn Program.eval(p: Program, input: [f64], mut out: Vec<f64>) { let ws = Work.new(); p.eval_with(input, mut ws, mut out) }
+/// [[Program.eval]] with memory to reuse: there is room in it for a batch, and clearing that takes far longer than one point.
+pub fn Program.eval_with(p: Program, input: [f64], mut ws: Work, mut out: Vec<f64>) {
     let xs: Vec<f64> = []
     for i in 0..p.inputs.to_u64() { xs.push(if i < input.len() { input[i] } else { 0.0 }) }
     let res: Vec<f64> = []
@@ -418,9 +419,9 @@ pub fn Program.eval(p: Program, input: [f64], mut out: Vec<f64>) {
 /// Evaluates `n` points, at most [[BATCH]]. `xs` has operand 0 of every point, then operand 1, ...; `out` becomes result 0 of
 /// every point, then result 1, ... before /Range. Operands must lie in the domain the program was compiled for.
 pub fn Program.run(p: Program, xs: [f64], n: u64, mut ws: Work, mut out: Vec<f64>) needs { Jit } {
-    out.clear()
-    if n == 0 || n > BATCH || xs.len() < n * p.inputs.to_u64() { return }
+    if n == 0 || n > BATCH || xs.len() < n * p.inputs.to_u64() { out.clear(); return }
     if p.tokens is .Some(t) {
+        out.clear()
         let m = p.outputs.to_u64()
         for _ in 0..m * n { out.push(0.0) }
         let y: Vec<f64> = []
@@ -439,6 +440,7 @@ pub fn Program.run(p: Program, xs: [f64], n: u64, mut ws: Work, mut out: Vec<f64
     ws.fast = p.native != 0 && Jit.on()
     // Installed code has no links left to follow, and a program may still be waiting for [[Program.wake]].
     if (p.native != 0 && !ws.fast) || !p.waiting.is_empty() {
+        out.clear()
         for _ in 0..n * p.outputs.to_u64() { out.push(0.0) }
         return
     }
@@ -472,11 +474,18 @@ pub fn Program.loop_step(p: Program, s: Step, total: u64, limit: u64, n: u64, mu
     let .Some(l) = l else { return 0 }
     p.spin(l, p.binds[s.b.to_u64()..], total, limit, n, mut ws)
 }
+/// Exactly `n` numbers, whichever they are: they will be written over.
+priv fn room64(mut v: Vec<f64>, n: u64) { v.truncate(n); v.reserve(n - v.len()); while v.len() < n { v.push(0.0) } }
 priv fn Program.collect(p: Program, n: u64, ws: Work, mut out: Vec<f64>) {
+    room64(mut out, p.results.len() * n)
+    let to: u64 = 0
     for r in p.results {
-        if r.v == NONE { for _ in 0..n { out.push(r.k) } } else {
+        let part = out.slice_mut(to, to + n)
+        to += n
+        if r.v == NONE { std.slice.fill(mut part, r.k) } else {
             let at = offset_of(r.v).to_u64()
-            for i in 0..n { out.push(ws.mem[at + i] + 0.0) }
+            let from = ws.mem.view_of()[at..at + n]
+            for i in 0..n { part[i] = from[i] + 0.0 }
         }
     }
 }

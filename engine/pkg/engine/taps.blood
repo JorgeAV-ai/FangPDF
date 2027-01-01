@@ -18,7 +18,33 @@ const NEAR_MOST: u64 = 8
 /// `n` x `n` samples per pixel, each from the texel it falls in; past the edges, the texel at the edge. `clear`: there is
 /// nothing at the edges, so pixels that only see those are empty.
 @overflow(wrap)
-fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut out: Vec<f32>) {
+fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut out: Vec<f32>) { near_seen(t, m, n_, clear, box, [], mut out) }
+/// What the texels of `d`, three bytes each, are worth by `tone`.
+@overflow(wrap)
+fn lit_texels(d: [u8], tone: [f32], mut out: [f32]) {
+    if tone.len() < 1024 { return }
+    for i in 0..std.num.min(d.len() / 3, out.len() / 4) {
+        let p = i * 3
+        std.simd.f32x4.store_slice(std.simd.f32x4.from_array([tone[d[p].to_u64() * 4], tone[d[p + 1].to_u64() * 4], tone[d[p + 2].to_u64() * 4], tone[3]]), mut out, i * 4)
+    }
+}
+/// Each pixel from its two texels.
+@overflow(wrap)
+fn pair_up(pairs: [Pair], lit: [f32], mut out: [f32]) {
+    for i in 0..std.num.min(pairs.len(), out.len() / 4) {
+        let q = pairs[i]
+        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(lit, q.a.to_u64()) * std.simd.f32x4.splat(q.k) + std.simd.f32x4.load_slice(lit, q.b.to_u64()) * std.simd.f32x4.splat(q.q), mut out, i * 4)
+    }
+}
+/// `k` times the row, on top of what there is unless it is the `first`.
+@overflow(wrap)
+fn add_row(row: [f32], k: f32, first: bool, mut out: [f32]) {
+    let n = std.num.min(row.len(), out.len())
+    if first { for i in 0..n { out[i] = row[i] * k } } else { for i in 0..n { out[i] = out[i] + row[i] * k } }
+}
+/// [[sample_near]] where `seen`, a byte a pixel of `box`, says that nothing shows of some: those may be left empty.
+@overflow(wrap)
+fn near_seen(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, seen: [u8], mut out: Vec<f32>) {
     let n = std.num.clamp(n_, 1, NEAR_MOST)
     let w = box.w().to_u64()
     let tw = t.w.to_u64()
@@ -56,6 +82,12 @@ fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut
         let kern = Kernels.new(m, bytes, bytes == 3 || (bytes == 1 && tone[3] == tone[1023]))
         if kern.cols > 0 { by_kernels(t, m, mut kern, box, mut dst); return }
     }
+    // Reductions of what is held in bytes add up whole numbers.
+    if square && !clear && bytes != 0 && std.f64.abs(m.a) > 1.0 && std.f64.abs(m.a) * (n - 1).to_f64() < 6.9 * n.to_f64() && (bytes == 2 || bytes == 4 || is_even(tone)) {
+        by_counts(t, m, n, box, mut dst)
+        return
+    }
+    if !square && !clear && raw.len() >= 4 && (bytes == 4 || (bytes == 3 && is_even(tone))) { by_words(t, m, us, vs, count, box, seen, mut dst); return }
     let cols: Vec<u32> = []
     let rows = [0u64; 8]
     let was = [std.u64.MAX; 8]
@@ -84,6 +116,7 @@ fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut
                 // Unless they are smaller than the space between its first and last samples, a pixel sees one texel or two next to
                 // each other, each some times.
                 if std.f64.abs(m.a) * (n - 1).to_f64() <= n.to_f64() {
+                    pairs.reserve(w)
                     for x in 0..w {
                         let (a, b) = (cols[x * n], cols[(x + 1) * n - 1])
                         let some: u64 = 0
@@ -94,7 +127,8 @@ fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut
                 }
             }
         }
-        for x in 0..w { twin.push(x > 0 && cols.view_of()[x * n..(x + 1) * n] == cols.view_of()[(x - 1) * n..x * n]) }
+        // The pairs do without it.
+        if pairs.is_empty() { twin.reserve(w); for x in 0..w { twin.push(x > 0 && cols.view_of()[x * n..(x + 1) * n] == cols.view_of()[(x - 1) * n..x * n]) } }
     }
     for y in 0..box.h().to_u64() {
         let (u0, v0) = m.apply(box.x0.to_f64(), box.y0.to_f64() + y.to_f64())
@@ -133,12 +167,11 @@ fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut
                         let one = std.simd.f32x4.load_slice(tone, raw[held + first].to_u64() * 4) * std.simd.f32x4.splat(n.to_f32())
                         if !was_flat || std.simd.f32x4.to_array(one) != std.simd.f32x4.to_array(before) { for x in 0..w { std.simd.f32x4.store_slice(one, mut sums, x * 4) } }
                     } else {
-                        for i in 0..lit.len() / 4 { std.simd.f32x4.store_slice(t.tone_at(held + first + i, bytes), mut lit, i * 4) }
+                        let many = lit.len() / 4
+                        if bytes == 3 { lit_texels(raw[(held + first) * 3..(held + first + many) * 3], tone, mut lit) }
+                        else { for i in 0..many { std.simd.f32x4.store_slice(t.tone_at(held + first + i, bytes), mut lit, i * 4) } }
                         if !pairs.is_empty() {
-                            for x in a..b {
-                                let q = pairs[x]
-                                std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(lit, q.a.to_u64()) * std.simd.f32x4.splat(q.k) + std.simd.f32x4.load_slice(lit, q.b.to_u64()) * std.simd.f32x4.splat(q.q), mut sums, x * 4)
-                            }
+                            if a < b { pair_up(pairs[a..b], lit, mut sums[a * 4..b * 4]) }
                         } else { for x in a..b {
                             if x > a && twin[x] { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(sums, (x - 1) * 4), mut sums, x * 4); continue }
                             let acc = std.simd.f32x4.splat(0.0)
@@ -152,8 +185,7 @@ fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut
                     }
                 }
                 let times = std.simd.f32x4.splat((e - j).to_f32()) * k
-                if j == 0 { for x in a..b { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(sums, x * 4) * times, mut dst, line + x * 4) } }
-                else { for x in a..b { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(dst, line + x * 4) + std.simd.f32x4.load_slice(sums, x * 4) * times, mut dst, line + x * 4) } }
+                if a < b { add_row(sums[a * 4..b * 4], times.lane(0), j == 0, mut dst[line + a * 4..line + b * 4]) }
                 j = e
             }
             continue
@@ -183,6 +215,121 @@ fn sample_near(t: Texture, m: geo.Mat, n_: u64, clear: bool, box: geo.IRect, mut
             std.simd.f32x4.store_slice(acc * k, mut dst, (y * w + x) * 4)
         }
     }
+}
+
+/// The texels that the samples of a pixel see in a row, eight at most: where they begin, and how many samples each one has, in the
+/// order of [[Kernels]].
+@derive(Copy) struct Count { at: u64, a: simd<u8, 16>, b: simd<u8, 16>, two: bool }
+/// [[sample_near]] of a texture in bytes whose sides go along those of the page, and that has more texels than pixels.
+@inline(never) @overflow(wrap)
+fn by_counts(t: Texture, m: geo.Mat, n: u64, box: geo.IRect, mut dst: [f32]) {
+    let bytes = t.grain()
+    let raw = t.raw.view_of()
+    let tone = t.tone.view_of()
+    let tw = t.w.to_u64()
+    let w = box.w().to_u64()
+    let solid = bytes == 3 || (bytes == 1 && tone[3] == tone[1023])
+    let order = byte_order(bytes, solid)
+    let step = 1.0 / n.to_f64()
+    let (umax, vmax) = ((t.w - 1).to_f32(), (t.h - 1).to_f32())
+    let u0 = m.apply(box.x0.to_f64(), box.y0.to_f64()).0
+    let cols: Vec<Count> = Vec.with_capacity(w)
+    for x in 0..w {
+        let u = (u0 + m.a * x.to_f64()).to_f32()
+        let c = [0u64; 8]
+        for i in 0..n { c[i & 7] = std.f32.clamp(u + (m.a * (i.to_f64() + 0.5) * step).to_f32(), 0.0, umax).to_u64() }
+        let first = std.num.min(c[0], c[(n - 1) & 7])
+        let some = [0u8; 8]
+        for i in 0..n { some[(c[i & 7] - first) & 7] += 1 }
+        let (a, b) = ([0u8; 16], [0u8; 16])
+        for i in 0..16u64 { a[i] = some[i & 3]; b[i] = some[4 + (i & 3)] }
+        cols.push(Count { at: first * bytes, a: std.simd.u8x16.from_array(a), b: std.simd.u8x16.from_array(b), two: some[4] | some[5] | some[6] | some[7] != 0 })
+    }
+    let each = 1.0f32 / (n * n).to_f32()
+    let full = std.simd.f32x4.splat(each / 255.0f32) * (if bytes == 1 || bytes == 3 { std.simd.f32x4.load_slice(tone, 1020) } else { std.simd.f32x4.splat(1.0) })
+    let one = std.simd.f32x4.splat(1.0)
+    let base = std.simd.u32x4.from_array([0, 0, 0, if solid { (n * n).to_u32() * 255 } else { 0 }])
+    let sums: Vec<simd<u32, 4>> = Vec.filled(w, base)
+    let was = [std.u64.MAX; 8]
+    // Of the last rows, which end where the texture does, a copy with room after it.
+    let end: Vec<u8> = []
+    for y in 0..box.h().to_u64() {
+        let v0 = m.apply(box.x0.to_f64(), box.y0.to_f64() + y.to_f64()).1.to_f32()
+        let rows = [0u64; 8]
+        for j in 0..n { rows[j & 7] = std.f32.clamp(v0 + (m.d * (j.to_f64() + 0.5) * step).to_f32(), 0.0, vmax).to_u64() }
+        if y > 0 && rows == was { dst.copy_within(y * w * 4, (y - 1) * w * 4, w * 4); continue }
+        was = rows
+        std.slice.fill(mut sums.view_of_mut(), base)
+        let j: u64 = 0
+        while j < n {
+            let e = j + 1
+            while e < n && rows[e & 7] == rows[j & 7] { e += 1 }
+            let from = rows[j & 7] * tw * bytes
+            let line: [u8] = raw[from..]
+            if line.len() < tw * bytes + 32 { end.clear(); end.push_bytes(line[0..tw * bytes]); end.resize_u8(tw * bytes + 32, 0); line = end.view_of() }
+            let times = std.simd.u32x4.splat((e - j).to_u32())
+            for x in 0..w {
+                let c = cols[x]
+                let zero = std.simd.u32x4.splat(0)
+                let s = std.simd.u8x16.udot(zero, std.simd.u8x16.swizzle(std.simd.u8x16.load_slice(line, c.at), order), c.a)
+                if c.two { s = std.simd.u8x16.udot(s, std.simd.u8x16.swizzle(std.simd.u8x16.load_slice(line, c.at + 4 * bytes), order), c.b) }
+                sums[x] = sums[x] + s * times
+            }
+            j = e
+        }
+        for x in 0..w { std.simd.f32x4.store_slice(std.simd.f32x4.min(std.simd.u32x4.to_f32(sums[x]) * full, one), mut dst, (y * w + x) * 4) }
+    }
+}
+/// [[sample_near]] of a turned texture of three or four bytes a texel, whose `count` samples are `us` and `vs` away from the corner
+/// of the pixel: four of them at a time, added up as whole numbers. Pixels that `seen` has nothing of are left empty, if it is given.
+@inline(never) @overflow(wrap)
+fn by_words(t: Texture, m: geo.Mat, us: [f32; 64], vs: [f32; 64], count: u64, box: geo.IRect, seen: [u8], mut dst: [f32]) {
+    let bytes = t.grain()
+    let raw = t.raw.view_of()
+    let w = box.w().to_u64()
+    let wide = std.simd.i32x4.splat(t.w.to_i32())
+    let zero = std.simd.f32x4.splat(0.0)
+    let (umax, vmax) = (std.simd.f32x4.splat((t.w - 1).to_f32()), std.simd.f32x4.splat((t.h - 1).to_f32()))
+    let solid = if bytes == 3 { count.to_f32() * 255.0f32 } else { 0.0f32 }
+    // Two channels to a word, sixteen bits each: there are 64 samples at most.
+    let twos: u32 = if bytes == 3 { 0x0000_00ff } else { 0x00ff_00ff }
+    let full = std.simd.f32x4.splat(1.0f32 / count.to_f32() / 255.0f32) * (if bytes == 3 { std.simd.f32x4.load_slice(t.tone, 1020) } else { std.simd.f32x4.splat(1.0) })
+    let one = std.simd.f32x4.splat(1.0)
+    // A word is read for each texel.
+    let last = raw.len() - 4
+    for y in 0..box.h().to_u64() {
+        let (u0, v0) = m.apply(box.x0.to_f64(), box.y0.to_f64() + y.to_f64())
+        for x in 0..w {
+            let to = (y * w + x) * 4
+            if !seen.is_empty() && seen[y * w + x] == 0 { std.simd.f32x4.store_slice(zero, mut dst, to); continue }
+            let u = std.simd.f32x4.splat((u0 + m.a * x.to_f64()).to_f32())
+            let v = std.simd.f32x4.splat((v0 + m.b * x.to_f64()).to_f32())
+            let (even, odd) = (0u32, 0u32)
+            let i: u64 = 0
+            while i < count {
+                let a = std.simd.f32x4.to_i32(std.simd.f32x4.min(std.simd.f32x4.max(u + std.simd.f32x4.load_slice(us, i), zero), umax))
+                let b = std.simd.f32x4.to_i32(std.simd.f32x4.min(std.simd.f32x4.max(v + std.simd.f32x4.load_slice(vs, i), zero), vmax))
+                let at = std.simd.i32x4.to_array(b * wide + a)
+                for c in 0..std.num.min(count - i, 4) {
+                    let q = at[c].to_u64() * bytes
+                    let p = if q <= last { std.bytes.load_u32_le(raw, q) } else { std.bytes.load_u32_le(raw, last) >> 8 }
+                    even += p & 0x00ff_00ff
+                    odd += (p >> 8) & twos
+                }
+                i += 4
+            }
+            std.simd.f32x4.store_slice(std.simd.f32x4.min(std.simd.f32x4.from_array([(even & 0xffff).to_f32(), (odd & 0xffff).to_f32(), (even >> 16).to_f32(), if bytes == 3 { solid } else { (odd >> 16).to_f32() }]) * full, one), mut dst, to)
+        }
+    }
+}
+/// Where the channels of four texels of `bytes` go for [[std.simd.u8x16.udot]]; out of reach, the opacity of what has none.
+@overflow(wrap)
+fn byte_order(bytes: u64, solid: bool) -> simd<u8, 16> {
+    let order: [u8; 16] = [0; 16]
+    for c in 0..4u64 { for i in 0..4u64 {
+        order[c * 4 + i] = if solid && c == 3 { 255u64 } else if bytes == 1 { i } else if bytes == 2 { i * 2 + (if c == 3 { 1u64 } else { 0u64 }) } else { i * bytes + c }.to_u8()
+    } }
+    std.simd.u8x16.from_array(order)
 }
 
 /// How much of a pixel falls in each texel around, for every place its corner may have in one, in steps of 1/`PHASES`: each texel
@@ -240,7 +387,7 @@ fn shares_of(from: f64, size: f64, parts: u32) -> [u32; 8] {
     let first = std.f64.floor(from)
     let last: u32 = 0
     for i in 0..8u64 {
-        let k = std.f64.clamp((first + i.to_f64() + 1.0 - from) / size, 0.0, 1.0)
+        let k = std.f64.min(std.f64.max((first + i.to_f64() + 1.0 - from) / size, 0.0), 1.0)
         let e = (k * parts.to_f64() + 0.5).to_u32()
         v[i] = e - last
         last = e
@@ -317,7 +464,7 @@ fn by_kernels(t: Texture, m: geo.Mat, mut k: Kernels, box: geo.IRect, mut dst: [
                 for j in 0..rows { for i in 0..cols {
                     let f = k.w[e + j * cols * 4 + i / 4 * 16 + i % 4]
                     if f == 0 { continue }
-                    let at = std.num.clamp(b + j.to_i64(), 0, th - 1).to_u64() * t.w.to_u64() + std.num.clamp(a + i.to_i64(), 0, tw - 1).to_u64()
+                    let at = std.num.max(std.num.min(b + j.to_i64(), th - 1), 0).to_u64() * t.w.to_u64() + std.num.max(std.num.min(a + i.to_i64(), tw - 1), 0).to_u64()
                     sum = sum + (if bytes == 0 { std.simd.f32x4.load_slice(px, at * 4) } else { t.tone_at(at, bytes) }) * std.simd.f32x4.splat(f.to_f32())
                 } }
                 std.simd.f32x4.store_slice(std.simd.f32x4.min(sum * std.simd.f32x4.splat(each), std.simd.f32x4.splat(1.0)), mut dst, out)
@@ -355,12 +502,17 @@ fn by_kernels(t: Texture, m: geo.Mat, mut k: Kernels, box: geo.IRect, mut dst: [
 /// Whether each color of a table is its last one in proportion to the byte, and the opacity too unless it is always the same.
 fn is_even(tone: [f32]) -> bool {
     if tone.len() < 1024 { return false }
-    for c in 0..4u64 {
-        let q = if c == 3 && tone[3] == tone[1023] { 0.0f32 } else { tone[1020 + c] / 255.0f32 }
-        let first = if c == 3 { tone[3] } else { 0.0f32 }
-        for i in 0..256u64 { if std.f32.abs(tone[i * 4 + c] - first - i.to_f32() * q) > 1.0e-6f32 { return false } }
+    let flat = tone[3] == tone[1023]
+    let q = std.simd.f32x4.from_array([tone[1020], tone[1021], tone[1022], if flat { 0.0f32 } else { tone[1023] }]) / std.simd.f32x4.splat(255.0)
+    let first = std.simd.f32x4.from_array([0.0, 0.0, 0.0, tone[3]])
+    let (lo, hi) = (std.simd.f32x4.splat(0.0), std.simd.f32x4.splat(0.0))
+    for i in 0..256u64 {
+        let v = std.simd.f32x4.load_slice(tone, i * 4) - first - q * std.simd.f32x4.splat(i.to_f32())
+        lo = std.simd.f32x4.min(lo, v)
+        hi = std.simd.f32x4.max(hi, v)
     }
-    true
+    let most = std.simd.f32x4.max(hi, std.simd.f32x4.splat(0.0) - lo).to_array()
+    most[0] <= 1.0e-6f32 && most[1] <= 1.0e-6f32 && most[2] <= 1.0e-6f32 && most[3] <= 1.0e-6f32
 }
 /// [[sample]] with smooth enlargement and its sides along those of the page: each row of texels is stretched once and serves all
 /// the rows of the page that fall by it.
@@ -446,7 +598,7 @@ fn stretch(t: Texture, cols: [(i64, f32)], n: u64, y: i64, w: i64, h: i64, mut o
     }
 }
 
-fn place_in(v: f64, most: i64) -> i64 { std.f64.clamp(std.f64.floor(v), 0.0, most.to_f64()).to_i64() }
+fn place_in(v: f64, most: i64) -> i64 { std.f64.min(std.f64.max(std.f64.floor(v), 0.0), most.to_f64()).to_i64() }
 /// Texels around those of a box that come with them, so that none is taken for the edge of the image.
 const WINDOW_EDGE: i64 = 12
 /// What the pixels of `box` see of a texture of bits, in bytes, and the matrix for it.

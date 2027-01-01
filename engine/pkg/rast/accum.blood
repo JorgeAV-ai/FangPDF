@@ -156,12 +156,20 @@ priv fn add_row(mut acc: [f32], mut bits: [u64], r: u64, p: f32, q: f32, d: f32,
         let i = a.to_i32()
         let fi = i.to_f32()
         let k = i.to_u64()
-        if b <= fi + 1.0 {
-            // Inside one column.
+        let side = fi + 1.0
+        if b < side + 1.0 {
+            // Inside one column or across two, which of them cannot be guessed: both are worked out, as in [[add_wide]], and one is taken.
+            let one = b <= side
             let t = d * ((a + b) * 0.5 - fi)
-            acc[o + k] += d - t
-            acc[o + k + 1] += t
-            mark(mut bits, sh, r, k, k + 1)
+            let s = d / (b - a)
+            let u = side - a
+            let g = b - side
+            let first = 0.5 * s * u * u
+            let tail = 0.5 * s * g * g
+            acc[o + k] += if one { d - t } else { first }
+            acc[o + k + 1] += if one { t } else { d - tail - first }
+            acc[o + k + 2] += if one { 0.0 } else { tail }
+            mark(mut bits, sh, r, k, k + (if one { 1u64 } else { 2u64 }))
         } else {
             add_wide(mut acc, o, a, b, d)
             mark(mut bits, sh, r, k, b.to_i32().to_u64() + 1)

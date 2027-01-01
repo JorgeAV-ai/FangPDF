@@ -1,0 +1,22 @@
+/// How much there is to draw on a page, before drawing it.
+namespace engine
+
+/// More or less how long a page takes, from the bytes of its content and the samples of its images.
+pub fn page_weight(mut d: cos.Doc, n: u32) -> u64 needs { std.tasks.Tasks } {
+    let r = try d.page(n)
+    let .Ok(p) = move r else { return 0 }
+    let c = d.get(p.obj, "Contents")
+    let sum = entry_size(mut d, c, "Length") * 16
+    for i in 0..std.num.min(d.arr_len(c), 64) { let e = d.at(c, i); sum += entry_size(mut d, e, "Length") * 16 }
+    let all = d.get(p.resources, "XObject")
+    for i in 0..std.num.min(d.dict_len(all), 64) {
+        let (_, o) = d.dict_at(all, i)
+        let x = d.resolve(o)
+        sum += entry_size(mut d, x, "Width") * entry_size(mut d, x, "Height") + entry_size(mut d, x, "Length")
+    }
+    sum
+}
+fn entry_size(mut d: cos.Doc, o: cos.Obj, key: str) -> u64 needs { std.tasks.Tasks } {
+    let v = d.get(o, key)
+    std.num.clamp(d.int(v) ?? 0, 0, 1 << 24).to_u64()
+}

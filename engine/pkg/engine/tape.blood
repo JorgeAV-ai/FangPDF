@@ -365,27 +365,49 @@ fn chunk_start(s: [u8], from: u64, mut solid: (u64, u64)) -> u64 {
 }
 
 pub fn tapes(s: [u8], chunk: u64) -> Vec<Tape> needs { std.tasks.Tasks } {
-    // An inline image near the beginning leaves the rest to the interpreter: the chunks would only read its samples.
-    let head = Tape.at(0)
-    head.fill(s, std.num.min(s.len(), 4096), LOOK)
-    if head.inline { return [move head] }
+    let w = Winder.new(s, chunk)
+    w.next(s, w.parts)
+}
+/// Reads a long content some chunks at a time: all its tapes together take more room than the page.
+struct Winder {
+    parts: u64, size: u64
+    /// Chunks handed out, and where the last tape stopped.
+    k: u64 = 0, at: u64 = 0
+    /// Where the chunks from `k` on that are known start.
+    from: u64 = 0, solid: (u64, u64)
+}
+fn Winder.new(s: [u8], chunk: u64) -> Winder {
     let parts = std.num.max(1, s.len() / chunk)
-    let size = s.len() / parts
-    let idx: Vec<u64> = [i for i in 0..parts]
+    Winder { parts: parts, size: s.len() / parts, solid: (0, 0) }
+}
+fn Winder.done(w: Winder, s: [u8]) -> bool { w.k >= w.parts && w.at >= s.len() }
+/// The tapes of the next `many` chunks.
+fn Winder.next(mut w: Winder, s: [u8], many: u64) -> Vec<Tape> needs { std.tasks.Tasks } {
+    let parts = w.parts
+    let k0 = w.k
+    if k0 == 0 {
+        // An inline image near the beginning leaves the rest to the interpreter: the chunks would only read its samples.
+        let head = Tape.at(0)
+        head.fill(s, std.num.min(s.len(), 4096), LOOK)
+        if head.inline { w.k = parts; w.at = s.len(); return [move head] }
+    }
+    let to = std.num.min(parts, k0 + many)
+    let idx: Vec<u64> = [i for i in k0..to]
     // Each chunk ends where the next one starts guessing: the operator that crosses it is still its own.
-    let solid = (0u64, 0u64)
-    let starts: Vec<u64> = [0]
-    for i in 1..parts { starts.push(chunk_start(s, i * size, mut solid)) }
+    let starts: Vec<u64> = [w.from]
+    for i in k0 + 1..std.num.min(parts, to + 1) { starts.push(chunk_start(s, i * w.size, mut w.solid)) }
+    if to < parts { w.from = starts[to - k0] }
     let v = std.tasks.par_map_dynamic(idx, 1) { i =>
-        let from = starts[i]
+        let from = starts[i - k0]
         let t = Tape.at(from)
-        if i + 1 == parts { t.fill(s, s.len(), 0) } else if from < s.len() { t.fill(s, starts[i + 1], LOOK) }
+        if i + 1 == parts { t.fill(s, s.len(), 0) } else if from < s.len() { t.fill(s, starts[i - k0 + 1], LOOK) }
         t
     }
+    w.k = to
     // Stitch: every chunk must begin where the one before it stopped.
     let out: Vec<Tape> = []
-    let at: u64 = 0
-    let k: u64 = 0
+    let at = w.at
+    let k = k0
     for t in move v {
         k += 1
         if at >= s.len() { break }
@@ -396,6 +418,7 @@ pub fn tapes(s: [u8], chunk: u64) -> Vec<Tape> needs { std.tasks.Tasks } {
         at = r.end
         out.push(move r)
     }
-    if at < s.len() { let r = Tape.at(at); r.fill(s, s.len(), 0); out.push(move r) }
+    if at >= s.len() { w.k = parts } else if to == parts { let r = Tape.at(at); r.fill(s, s.len(), 0); out.push(move r); at = s.len() }
+    w.at = at
     out
 }

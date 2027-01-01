@@ -200,6 +200,8 @@ fn sample_quad(t: Texture, inv_: geo.Mat, m: rast.Mask, mut out: Vec<f32>) {
     let (pa, pb) = (fixed((inv_.a + inv_.c) * 0.25), fixed((inv_.b + inv_.d) * 0.25))
     let (qa, qb) = (fixed((inv_.a - inv_.c) * 0.25), fixed((inv_.b - inv_.d) * 0.25))
     let quarter = std.simd.f32x4.splat(0.25)
+    let straight = inv_.b == 0.0 && inv_.c == 0.0
+    let line: Vec<f32> = []
     for y in box.y0..box.y1 {
         let r = (y - box.y0).to_u64() * n
         let (u, v) = inv_.apply(box.x0.to_f64() + 0.5, y.to_f64() + 0.5)
@@ -213,12 +215,63 @@ fn sample_quad(t: Texture, inv_: geo.Mat, m: rast.Mask, mut out: Vec<f32>) {
         if from >= to { continue }
         let a = fixed(u - 0.5 + inv_.a * from.to_f64())
         let b = fixed(v - 0.5 + inv_.b * from.to_f64())
+        if straight {
+            // The four are two by two: the rows are mixed once for all of the page row.
+            let z = a + du * (to - from - 1).to_i64()
+            let side = if pa < 0 { -pa } else { pa }
+            let first = ((if a < z { a } else { z }) - side) >> FRACTION
+            let last = (((if a < z { z } else { a }) + side) >> FRACTION) + 1
+            four_rows(px, wide, first.to_u64(), last.to_u64() + 1, if pb < 0 { b + pb } else { b - pb }, if pb < 0 { b - pb } else { b + pb }, mut line)
+            let base = first << FRACTION
+            pairs_row(line, a - base - pa, a - base + pa, du, mut out[(r + from) * 4..(r + to) * 4])
+            continue
+        }
         for i in from..to {
             let s = look_up(px, wide, a + pa, b + pb) + look_up(px, wide, a - pa, b - pb) + look_up(px, wide, a + qa, b + qb) + look_up(px, wide, a - qa, b - qb)
             std.simd.f32x4.store_slice(s * quarter, mut out, (r + i) * 4)
             a += du
             b += dv
         }
+    }
+}
+/// The texels `x0`..`x1` at the heights `b0` and `b1`, which is not above it: a quarter of their sum.
+@overflow(wrap)
+fn four_rows(px: [f32], wide: u64, x0: u64, x1: u64, b0: i64, b1: i64, mut line: Vec<f32>) {
+    let n = (x1 - x0) * 4
+    while line.len() < n { line.push(0.0) }
+    let (k, q) = ((b0 >> FRACTION).to_u64(), (b1 >> FRACTION).to_u64())
+    let (f, g) = ((b0 & FRACTION_MASK).to_f32() * FRACTION_STEP, (b1 & FRACTION_MASK).to_f32() * FRACTION_STEP)
+    let w: [f32; 4] = [1.0 - f, f, 1.0 - g, g]
+    // Those that are the same row count once.
+    if q == k { w = [2.0 - f - g, f + g, 0.0, 0.0] } else if q == k + 1 { w = [1.0 - f, f + 1.0 - g, g, 0.0] }
+    let third = if q == k + 1 { k + 2 } else { q }
+    let (r0, r1) = (px[(k * wide + x0) * 4..(k * wide + x0) * 4 + n], px[((k + 1) * wide + x0) * 4..((k + 1) * wide + x0) * 4 + n])
+    let r2 = px[(third * wide + x0) * 4..(third * wide + x0) * 4 + n]
+    let (w0, w1, w2, w3) = (std.simd.f32x4.splat(w[0] * 0.25), std.simd.f32x4.splat(w[1] * 0.25), std.simd.f32x4.splat(w[2] * 0.25), std.simd.f32x4.splat(w[3] * 0.25))
+    let to = line.slice_mut(0, n)
+    let i: u64 = 0
+    while i < n {
+        let s = std.simd.f32x4.fma(std.simd.f32x4.load_slice(r1, i), w1, std.simd.f32x4.load_slice(r0, i) * w0)
+        std.simd.f32x4.store_slice(std.simd.f32x4.fma(std.simd.f32x4.load_slice(r2, i), w2, s), mut to, i)
+        i += 4
+    }
+    if q <= k + 1 { return }
+    let r3 = px[((q + 1) * wide + x0) * 4..((q + 1) * wide + x0) * 4 + n]
+    i = 0
+    while i < n { std.simd.f32x4.store_slice(std.simd.f32x4.fma(std.simd.f32x4.load_slice(r3, i), w3, std.simd.f32x4.load_slice(to, i)), mut to, i); i += 4 }
+}
+/// The sum of the colors of `line` at `a` and at `c`, and so on every `step`.
+@overflow(wrap)
+fn pairs_row(line: [f32], a_: i64, c_: i64, step: i64, mut out: [f32]) {
+    let (a, c) = (a_, c_)
+    for i in 0..out.len() / 4 {
+        let (p, q) = ((a >> FRACTION).to_u64() * 4, (c >> FRACTION).to_u64() * 4)
+        let (x, y) = (std.simd.f32x4.load_slice(line, p), std.simd.f32x4.load_slice(line, q))
+        let s = std.simd.f32x4.fma(std.simd.f32x4.load_slice(line, p + 4) - x, std.simd.f32x4.splat((a & FRACTION_MASK).to_f32() * FRACTION_STEP), x)
+        let z = std.simd.f32x4.fma(std.simd.f32x4.load_slice(line, q + 4) - y, std.simd.f32x4.splat((c & FRACTION_MASK).to_f32() * FRACTION_STEP), y)
+        std.simd.f32x4.store_slice(s + z, mut out, i * 4)
+        a += step
+        c += step
     }
 }
 /// Clear texels around a texture for `sample_quad`: pixels it leaves out only see these.

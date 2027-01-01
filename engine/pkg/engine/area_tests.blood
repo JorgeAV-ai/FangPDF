@@ -110,10 +110,34 @@ test "bytes that become texels as they are read give what the texels would" {
                 sample(small, m, taps, smooth, box, mut a)
                 sample(big, m, taps, smooth, box, mut b)
                 assert a.len() == b.len() && a.len() > 0
-                assert a == b
+                // Turned ones are added up as whole numbers.
+                for i in 0..a.len() { assert a[i] == b[i] || (m.b != 0.0 && std.f32.abs(a[i] - b[i]) < 2.0e-6) }
             } }
         }
     }
+}
+
+test "reductions that count the samples of each texel give the mean of the samples" {
+    let (w, h) = (37u64, 29u64)
+    for n in [1u64, 2, 3, 4] { for see in [false, true] {
+        // Colors with their opacity already in them, or a stencil in a color of its own.
+        let raw: Vec<u8> = []
+        for i in 0..w * h { let a = 255 - i * 53 % 200; for c in 0..n { raw.push(if (n == 2 || n == 4) && c == n - 1 { a } else { ((i * 97 + i / 7 * 31 + c * 40) % 256) * (if n == 2 || n == 4 { a } else { 255 }) / 255 }.to_u8()) } }
+        let tone: Vec<f32> = []
+        if n != 2 { for i in 0..256u64 { let k = i.to_f32() / 255.0f32; if see && n == 1 { tone.push(k * 0.25); tone.push(k); tone.push(0.0); tone.push(k) } else { tone.push(k); tone.push(k); tone.push(k); tone.push(1.0) } } }
+        let t = Texture { w: 37, h: 29, px: [], raw: move raw, tone: move tone, inv: geo.Mat.identity() }
+        let px: Vec<f32> = []
+        for i in 0..w * h { let v = t.tone_at(i, n).to_array(); for c in 0..4u64 { px.push(v[c]) } }
+        let big = Texture { w: 37, h: 29, px: move px, inv: geo.Mat.identity() }
+        let box = geo.IRect { x0: -2, y0: -2, x1: 13, y1: 11 }
+        for m in [geo.Mat { a: 1.3, d: 0.8, e: 0.4, f: 0.1 }, geo.Mat { a: -2.7, d: 3.1, e: 36.0 }, geo.Mat { a: 6.7, d: -6.2, f: 28.5 }, geo.Mat { a: 2.1, b: 1.4, c: -1.4, d: 2.1, e: 14.0, f: -3.0 }] { for taps in [1u64, 3, 4, 6, 8] {
+            let (a, b): (Vec<f32>, Vec<f32>) = ([], [])
+            sample_near(t, m, taps, false, box, mut a)
+            sample_near(big, m, taps, false, box, mut b)
+            assert a.len() == b.len() && a.len() > 0
+            for i in 0..a.len() { assert std.f32.abs(a[i] - b[i]) < 2.0e-6 && a[i] <= 1.0 }
+        } }
+    } }
 }
 
 test "rows turned into RGB add up like the RGB they become" {

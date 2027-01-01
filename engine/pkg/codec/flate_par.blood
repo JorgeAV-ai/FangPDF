@@ -24,6 +24,8 @@ priv const EASY: u64 = 8
 priv const FOLLOWED: u64 = 512u64 << 20
 /// Bytes that are unpacked to know it: enough to get past the plain top of a photograph or of a scan.
 priv const SAMPLE: u64 = 4u64 << 20
+/// And no more than this part of what goes in: it is unpacked again afterwards, and in what hardly grows it would be most of it.
+priv const SAMPLE_PART: u64 = 16
 /// Most bytes in one piece (in cells, twice the memory), so that a small input that expands a lot cannot fill it.
 priv const PIECE_MAX: u64 = 12u64 << 20
 /// Slots only a gap may take, so the frontier can always move.
@@ -458,7 +460,7 @@ priv fn growth(input: [u8], from: u64) -> u64 {
     flate_start(mut z, input, from)
     let out: Vec<u8> = []
     let pos: u64 = 0
-    run_bytes(input, mut z, mut out, mut pos, 0, 0, SAMPLE, NOWHERE)
+    run_bytes(input, mut z, mut out, mut pos, 0, 0, SAMPLE, from + input.len() / SAMPLE_PART * 8)
     pos / (z.bits.at - from / 8 + 1) + 1
 }
 

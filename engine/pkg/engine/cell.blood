@@ -405,7 +405,11 @@ fn stir(v: [f64]) -> u64 { let h: u64 = 14695981039346656037; for x in v { h = (
 fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: f64, dh: f64) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let own_id = ref_key(ink_ref(g.ink))
     // One pattern may fill a million shapes.
-    if own_id == 0 || c.twin[0] != own_id { c.twin = [own_id, twin_key(mut d, g, own_id)] }
+    if own_id == 0 || c.twin[0] != own_id {
+        let k = if own_id == 0 { 0u64 } else { c.twins.get_cloned(own_id) ?? twin_key(mut d, g, own_id) }
+        if own_id != 0 { c.twins.insert(own_id, k) }
+        c.twin = [own_id, k]
+    }
     let id = c.twin[1]
     // An uncolored cell is drawn in white and takes its color as it is used, unless what it does inside depends on the color.
     let tint = if g.colored { [1.0f32, 1.0, 1.0] } else { g.ink.rgb }
@@ -494,18 +498,117 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
     c.last_cell = (c.book.sources.len() - 1).to_u32()
     c.push(Item { source: c.last_cell, ..it })
 }
-/// What tells a cell from others: what it draws, if it is short and names nothing, and else its object. Maps have hundreds of
-/// patterns that only differ in where they start.
+/// What tells a cell from others: what it draws and with what, if that is short, and else its object. Maps have hundreds of
+/// patterns that only differ in where they start, and some programs write one again for each shape.
 @overflow(wrap)
-fn twin_key(mut d: cos.Doc, g: Motif, id: u64) -> u64 {
-    if id == 0 || g.data.len() > 4096 { return id }
-    let h: u64 = 14695981039346656037
-    for b in g.data { if b == 47 { return id }; h = (h ^ b.to_u64()) * 1099511628211 }
-    // The resources may still say what the device colors are.
-    if !(d.get(g.res, "ColorSpace") is .Null) { return id }
-    h = h ^ stir([g.cell.x0, g.cell.y0, g.cell.x1, g.cell.y1, g.xs, g.ys, if g.colored { 1.0 } else { 0.0 }, g.data.len().to_f64()])
+fn twin_key(mut d: cos.Doc, g: Motif, id: u64) -> u64 needs { std.tasks.Tasks } {
+    if id == 0 || g.data.len() > ALIKE_BYTES { return id }
+    let k = Alike { left: ALIKE_MOST }
+    k.content(mut d, g.data, g.res, 0)
+    if k.left == 0 { return id }
+    let h = k.h ^ stir([g.cell.x0, g.cell.y0, g.cell.x1, g.cell.y1, g.xs, g.ys, if g.colored { 1.0 } else { 0.0 }])
     // No object has a key this big.
     (h & ~(1u64 << 59)) | (1u64 << 62)
+}
+/// Longer contents are told by their objects.
+const ALIKE_BYTES: u64 = 4096
+/// Values that are looked at to tell a cell.
+const ALIKE_MOST: u32 = 400
+/// What was read of some objects, in a number. `left` is 0 when there was too much.
+struct Alike { h: u64 = 14695981039346656037, left: u32 }
+@inline @overflow(wrap)
+fn Alike.word(mut k: Alike, v: u64) { k.h = (k.h ^ v) * 1099511628211; k.h = k.h ^ (k.h >> 29) }
+fn Alike.bytes(mut k: Alike, v: [u8]) { k.word(v.len()); for b in v { k.word(b.to_u64()) } }
+/// Takes in the content of a cell or a form and what it uses of `res`. What a resource is called does not matter, only what it is:
+/// some programs never use a name twice.
+fn Alike.content(mut k: Alike, mut d: cos.Doc, v: [u8], res: cos.Obj, depth: u32) needs { std.tasks.Tasks } {
+    let plain: [str; 3] = ["DefaultGray", "DefaultRGB", "DefaultCMYK"]
+    for n in 0..3u64 { let c = plain[n].clone(); let all = d.get(res, "ColorSpace"); let o = d.get_raw(all, c); k.object(mut d, o, false, depth + 1) }
+    // In a string or in the samples of an image a slash is not the start of a name.
+    let sure = true
+    for i in 0..v.len() { if v[i] == '(' || (v[i] == 'B' && i + 1 < v.len() && v[i + 1] == 'I') { sure = false; break } }
+    if !sure { k.bytes(v); k.object(mut d, res, false, depth + 1); return }
+    let kinds: [str; 7] = ["XObject", "ExtGState", "ColorSpace", "Pattern", "Shading", "Font", "Properties"]
+    let i: u64 = 0
+    while i < v.len() {
+        k.word(v[i].to_u64())
+        i += 1
+        if v[i - 1] != '/' { continue }
+        let from = i
+        while i < v.len() && !(v[i] <= 32 || v[i] == '/' || v[i] == '[' || v[i] == ']' || v[i] == '<' || v[i] == '>' || v[i] == ')' || v[i] == '{' || v[i] == '}' || v[i] == '%') { i += 1 }
+        let name = cos.name_text(v[from..i])
+        let found = false
+        for n in 0..7u64 {
+            let kind = kinds[n].clone()
+            let all = d.get(res, kind)
+            let o = d.get_raw(all, name)
+            if o is .Null { continue }
+            found = true
+            k.bytes(std.bytes.of_str(kind))
+            k.object(mut d, o, kind == "Font" || kind == "Properties", depth + 1)
+        }
+        if !found { k.bytes(v[from..i]) }
+        if k.left == 0 { return }
+    }
+    k.word(1 << 32)
+}
+/// Takes in `o` and all it refers to; only the numbers of the objects with `own`.
+fn Alike.object(mut k: Alike, mut d: cos.Doc, o: cos.Obj, own: bool, depth: u32) needs { std.tasks.Tasks } {
+    if k.left == 0 { return }
+    k.left -= 1
+    if depth > 12 { k.left = 0; return }
+    match o {
+        .Null => k.word(1),
+        .Bool(b) => k.word(if b { 2 } else { 3 }),
+        .Int(i) => { k.word(4); k.word(i.to_u64()) },
+        .Real(x) => { k.word(5); k.word(x.to_bits()) },
+        .Name(_) => { k.word(6); { let s = d.name(o); k.bytes(std.bytes.of_str(s)) } },
+        .Str(_) => { k.word(7); { let s = d.string(o); k.bytes(s) } },
+        .Arr(_) => {
+            k.word(8)
+            let n = d.arr_len(o)
+            k.word(n)
+            for i in 0..n { if k.left == 0 { return }; let x = d.at_raw(o, i); k.object(mut d, x, own, depth + 1) }
+        },
+        .Dict(_) => {
+            k.word(9)
+            let n = d.dict_len(o)
+            k.word(n)
+            for i in 0..n {
+                if k.left == 0 { return }
+                let (key, v) = d.dict_at(o, i)
+                k.bytes(std.bytes.of_str(key))
+                // Layers alike may be shown or not, and fonts are long.
+                k.object(mut d, v, own || key == "Properties" || key == "OC" || key == "Font", depth + 1)
+            }
+        },
+        .Stream(i) => { k.word(10); k.word(i.to_u64()) },
+        .Ref { num, .. } => {
+            let v = if own { o } else { d.resolve(o) }
+            if v is .Stream(_) {
+                let all: Option<cos.Decoded> = if d.stream_raw(v).1 <= ALIKE_BYTES { .Some(d.stream(v, ALIKE_BYTES * 4)) } else { .None }
+                if all is .Some(s) && s.bytes(d.data).len() < ALIKE_BYTES * 4 {
+                    k.word(11)
+                    let own_res = d.get(v, "Resources")
+                    // What a form does not have it takes from who uses it.
+                    let form = own_res is .Dict(_)
+                    if form { let all = s.bytes(d.data).to_vec(); k.content(mut d, all, own_res, depth + 1) }
+                    else if !(d.get(v, "BBox") is .Null) { k.left = 0; return } else { k.bytes(s.bytes(d.data)) }
+                    let n = d.dict_len(v)
+                    k.word(n)
+                    for i in 0..n {
+                        if k.left == 0 { return }
+                        let (key, x) = d.dict_at(v, i)
+                        k.bytes(std.bytes.of_str(key))
+                        if key != "Length" && !(form && key == "Resources") { k.object(mut d, x, key == "OC" || key == "Font", depth + 1) }
+                    }
+                    return
+                }
+            } else if !own { k.object(mut d, v, false, depth + 1); return }
+            k.word(12)
+            k.word(num.to_u64())
+        },
+    }
 }
 /// Pixels of cells as they were drawn that are kept.
 const DRAWN_POOL: u64 = 1_000_000

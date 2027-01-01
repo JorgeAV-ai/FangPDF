@@ -292,7 +292,7 @@ test "progressive samples made row by row are those of whole planes" {
 priv struct Heap { from: u64, next: u64, data: Vec<u8>, whole: bool }
 impl Rows for Heap {
     fn fresh(proto: Self) -> Self { Heap { from: 0, next: 0, data: [], whole: true } }
-    fn rows(mut s: Self, y: u64, line: u64, data: [u8]) { s.from = y; s.next = y + data.len() / line; s.data.push_bytes(data) }
+    fn rows(mut s: Self, y: u64, line: u64, data: [u8]) { if s.data.is_empty() { s.from = y } else { s.whole = s.whole && y == s.next }; s.next = y + data.len() / line; s.data.push_bytes(data) }
     fn join(mut s: Self, move next: Self) { if next.data.is_empty() { return }; s.whole = s.whole && next.whole && (s.data.is_empty() || next.from == s.next); s.next = next.next; s.data.push_bytes(next.data) }
 }
 

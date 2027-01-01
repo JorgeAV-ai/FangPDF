@@ -110,11 +110,28 @@ priv fn value_rows(f: Func, xs: [f64], n: u64, m: u64, mut out: [f64], depth: u3
     }
     let x: Vec<f64> = Vec.filled(inputs, 0.0)
     let y: Vec<f64> = []
+    let ws = Work.new()
     for i in 0..n {
         for j in 0..inputs { x[j] = xs[j * n + i] }
-        f.eval(x, mut y)
+        f.eval_with(x, mut ws, mut y)
         for j in 0..std.num.min(m, y.len()) { out[j * n + i] = y[j] }
     }
+}
+
+@inline(always) priv fn blend4(a: simd<f32, 4>, b: simd<f32, 4>, t: f32) -> simd<f32, 4> { std.simd.f32x4.fma(b - a, std.simd.f32x4.splat(t), a) }
+/// Four bytes from the one at `i` on, as numbers.
+@inline(always) @overflow(wrap) priv fn bytes4(data: [u8], i: u64) -> simd<f32, 4> {
+    let z: u8 = 255
+    let apart = std.simd.u8x16.from_array([0, z, z, z, 1, z, z, z, 2, z, z, z, 3, z, z, z])
+    std.simd.u8x16.udot(std.simd.u32x4.splat(0), std.simd.u8x16.load_slice(data, i).swizzle(apart), std.simd.u8x16.splat(1)).to_f32()
+}
+/// Between the eight samples around, `by` apart each way, as far as `t` says.
+@inline @overflow(wrap) priv fn mixed8(data: [u8], i: u64, by: [u64; 4], t: [f32; 4]) -> simd<f32, 4> {
+    let j = i + by[1]
+    let a = blend4(blend4(bytes4(data, i), bytes4(data, i + by[0]), t[0]), blend4(bytes4(data, j), bytes4(data, j + by[0]), t[0]), t[1])
+    if by[2] == 0 { return a }
+    let (p, q) = (i + by[2], j + by[2])
+    blend4(a, blend4(blend4(bytes4(data, p), bytes4(data, p + by[0]), t[0]), blend4(bytes4(data, q), bytes4(data, q + by[0]), t[0]), t[1]), t[2])
 }
 
 @overflow(wrap)
@@ -143,9 +160,33 @@ priv fn sampled_rows(domain: [f64], range: [f64], size: [u32], bps: u32, encode:
         a.b1 = at_or(decode, 2 * j + 1, at_or(limits, 2 * j + 1, 1.0))
         ends[j] = a
     }
+    // Few results of a byte each: all of them at once.
+    let quick = bps == 8 && m <= 4 && stride <= data.len()
+    let scale: [f64; 4] = [0.0; 4]
+    if quick { for j in 0..m { scale[j & 3] = (ends[j].b1 - ends[j].b0) / top } }
     let w: [f64; 16] = [1.0; 16]
     let at: [u64; 16] = [0; 16]
     for i in 0..n {
+        if quick {
+            let base: u64 = 0
+            let (t, by) = ([0.0f32; 4], [0u64; 4])
+            for q in 0..k {
+                let a = ins[q & 3]
+                let e = remap(a.hold(xs[q * n + i]), a.a0, a.a1, a.b0, a.b1)
+                let p = if e > 0.0 { if e < a.last { e } else { a.last } } else { 0.0 }
+                let g = p.to_u64()
+                base += g * a.stride
+                // At a sample there is no other.
+                if p > g.to_f64() { t[q & 3] = (p - g.to_f64()).to_f32(); by[q & 3] = a.stride }
+            }
+            if base + by[0] + by[1] + by[2] + by[3] + 16 <= data.len() {
+                let v = mixed8(data, base, by, t)
+                if by[3] != 0 { v = blend4(v, mixed8(data, base + by[3], by, t), t[3]) }
+                let v = v.to_array()
+                for j in 0..m { let b = ends[j & 31]; out[j * n + i] = b.hold(b.b0 + v[j & 3].to_f64() * scale[j & 3]) }
+                continue
+            }
+        }
         w[0] = 1.0
         at[0] = 0
         let many: u64 = 1
@@ -173,5 +214,73 @@ priv fn sampled_rows(domain: [f64], range: [f64], size: [u32], bps: u32, encode:
             let b = ends[j]
             out[j * n + i] = b.hold(b.b0 + acc * (b.b1 - b.b0) / top)
         }
+    }
+}
+
+/// What each value of a byte does along every input of a table of bytes: where its cell begins, how far into it and to the next.
+struct ByteAxes { base: Vec<u32>, part: Vec<f32>, by: Vec<u32>, lows: [f64; 4], steps: [f64; 4], outputs: u64 }
+/// Only for tables of bytes of up to four inputs and outputs, where input `k` is `lo[k] + step[k] * byte`.
+fn Func.byte_axes(f: Func, comps: u64, lo: [f64], step: [f64]) -> Option<ByteAxes> {
+    let .Sampled { domain, range, size, bps, encode, decode, data } = f else { return .None }
+    let limits: [f64] = if range.is_empty() { decode } else { range }
+    let m = limits.len() / 2
+    if bps != 8 || comps > 4 || size.len() != comps || m == 0 || m > 4 { return .None }
+    let q = ByteAxes { base: [], part: [], by: [], lows: [0.0; 4], steps: [0.0; 4], outputs: m }
+    let stride = m
+    for k in 0..comps {
+        let last = if size[k] > 0 { size[k].to_u64() - 1 } else { 0 }
+        let (a0, a1) = (at_or(domain, 2 * k, 0.0), at_or(domain, 2 * k + 1, 1.0))
+        let (b0, b1) = (at_or(encode, 2 * k, 0.0), at_or(encode, 2 * k + 1, last.to_f64()))
+        for v in 0..256u64 {
+            // Through a float, as the colors of everything else.
+            let x = (lo[k] + v.to_f64() * step[k]).to_f32().to_f64()
+            let e = remap(bound(x, domain, k), a0, a1, b0, b1)
+            let p = if e > 0.0 { if e < last.to_f64() { e } else { last.to_f64() } } else { 0.0 }
+            let g = p.to_u64()
+            let t = (p - g.to_f64()).to_f32()
+            q.base.push((g * stride).to_u32())
+            q.part.push(t)
+            q.by.push(if p > g.to_f64() { stride.to_u32() } else { 0u32 })
+        }
+        stride = saturating_mul(stride, last + 1)
+        if stride > data.len() { return .None }
+    }
+    for j in 0..m {
+        q.lows[j & 3] = at_or(decode, 2 * j, at_or(limits, 2 * j, 0.0))
+        q.steps[j & 3] = (at_or(decode, 2 * j + 1, at_or(limits, 2 * j + 1, 1.0)) - q.lows[j & 3]) / 255.0
+    }
+    .Some(q)
+}
+/// The results for the pixels at `picks`, output 0 of all of them first.
+@overflow(wrap)
+fn Func.at_bytes(f: Func, q: ByteAxes, src: [u8], picks: [u64], comps: u64, lo: [f64], step: [f64], mut ws: Work, mut out: Vec<f32>) {
+    let .Sampled { range, decode, data, .. } = f else { return }
+    let limits: [f64] = if range.is_empty() { decode } else { range }
+    let (n, m) = (picks.len(), q.outputs)
+    out.truncate(n * m)
+    while out.len() < n * m { out.push(0.0) }
+    let (base, part, by): ([u32], [f32], [u32]) = (q.base, q.part, q.by)
+    for i in 0..n {
+        let at: u64 = 0
+        let (t, far) = ([0.0f32; 4], [0u64; 4])
+        for k in 0..comps {
+            let e = k * 256 + src[picks[i] + k].to_u64()
+            at += base[e].to_u64()
+            t[k & 3] = part[e]
+            far[k & 3] = by[e].to_u64()
+        }
+        if at + far[0] + far[1] + far[2] + far[3] + 16 > data.len() {
+            // The last ones of the table do not have as many bytes after them as are read at once.
+            let x: Vec<f64> = []
+            for k in 0..comps { x.push((lo[k] + src[picks[i] + k].to_f64() * step[k]).to_f32().to_f64()) }
+            let y: Vec<f64> = []
+            f.eval_with(x, mut ws, mut y)
+            for j in 0..std.num.min(m, y.len()) { out[j * n + i] = y[j].to_f32() }
+            continue
+        }
+        let v = mixed8(data, at, far, t)
+        if far[3] != 0 { v = blend4(v, mixed8(data, at + far[3], far, t), t[3]) }
+        let w = v.to_array()
+        for j in 0..m { out[j * n + i] = bound(q.lows[j & 3] + w[j & 3].to_f64() * q.steps[j & 3], limits, j).to_f32() }
     }
 }

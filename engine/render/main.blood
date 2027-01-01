@@ -98,30 +98,10 @@ const MOST_WEIGHED: u64 = 1000
 fn heavy_first(mut d: cos.Doc, pages: [u32]) -> Vec<u32> needs { std.tasks.Tasks } {
     if pages.len() < 3 || pages.len() > MOST_WEIGHED { return pages.to_vec() }
     let all: Vec<(u64, u64)> = []
-    for i in 0..pages.len() { all.push((std.u64.MAX - weight(mut d, pages[i]), i)) }
+    for i in 0..pages.len() { all.push((std.u64.MAX - engine.page_weight(mut d, pages[i]), i)) }
     all.sort()
     [pages[x.1] for x in all]
 }
-/// More or less how long a page takes, from the bytes of its content and the samples of its images.
-fn weight(mut d: cos.Doc, n: u32) -> u64 needs { std.tasks.Tasks } {
-    let r = try d.page(n)
-    let .Ok(p) = move r else { return 0 }
-    let c = d.get(p.obj, "Contents")
-    let sum = size_of(mut d, c, "Length") * 16
-    for i in 0..std.num.min(d.arr_len(c), 64) { let e = d.at(c, i); sum += size_of(mut d, e, "Length") * 16 }
-    let all = d.get(p.resources, "XObject")
-    for i in 0..std.num.min(d.dict_len(all), 64) {
-        let (_, o) = d.dict_at(all, i)
-        let x = d.resolve(o)
-        sum += size_of(mut d, x, "Width") * size_of(mut d, x, "Height") + size_of(mut d, x, "Length")
-    }
-    sum
-}
-fn size_of(mut d: cos.Doc, o: cos.Obj, key: str) -> u64 needs { std.tasks.Tasks } {
-    let v = d.get(o, key)
-    std.num.clamp(d.int(v) ?? 0, 0, 1 << 24).to_u64()
-}
-
 /// Draws the next page nobody has taken until there are none.
 fn work(mut d: cos.Doc, job: Job, pages: [u32], next: std.sync.Atomic<u64>, failed: std.sync.Mutex<Vec<u32>>, door: std.sync.Mutex<u64>, busy: std.sync.Shared<std.sync.Atomic<u64>>) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let keep = engine.Keep.new()

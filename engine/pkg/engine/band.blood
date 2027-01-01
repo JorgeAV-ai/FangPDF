@@ -275,10 +275,12 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
             }
         }
     }
+    // The colors kept for the next item are in `rows` while they are used, and go back at the end.
+    let lent = false
     if it.op is .Chain { chain_rows(book.chains[it.shape.to_u64()], b, mut rows) } else if it.op is .Strips { strips_rows(book.strips[it.shape.to_u64()], b, mut rows) } else if it.source != NONE {
         match book.sources[it.source.to_u64()] {
             .Texture(t) => sample(t.view(), t.view().inv, t.view().taps, t.view().bilinear, b, mut rows),
-            .Tile(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); sample(t, u.inv, u.taps, u.bilinear, b, mut rows); if u.tint[0] * u.tint[1] * u.tint[2] != 1.0 { dye(mut rows, u.tint) } } else { rows.clear() },
+            .Tile(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); if u.taps > 1 && !u.bilinear && !t.wrap && t.bits.is_empty() && !slow && m.data.len() >= area4(b) / 4 { near_seen(t, u.inv, std.num.clamp(u.taps, 1, 8).to_u64(), false, b, m.data, mut rows) } else { sample(t, u.inv, u.taps, u.bilinear, b, mut rows) }; if u.tint[0] * u.tint[1] * u.tint[2] != 1.0 { dye(mut rows, u.tint) } } else { rows.clear() },
             .Cell(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); sample_cell(t, u.inv, u.tint, m, mut rows) } else { rows.clear() },
             .Still(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); sample_still(t, u.inv, m, mut rows) } else { rows.clear() },
             .Quad(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); sample_quad(t, u.inv, m, mut rows) } else { rows.clear() },
@@ -293,13 +295,13 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
             .Shade(q) => {
                 let s = q.view()
                 let again = book.again.contains(it.source)
-                if again && wk.kept.source == it.source && wk.kept.box == b { rows.clear(); rows.append_copy(wk.kept.px) } else {
+                if again && wk.kept.source == it.source && wk.kept.box == b { std.mem.swap(mut rows, mut wk.kept.px); lent = true } else {
                     s.shading.paint_under(s.inv, s.fwd, b, m.data.view_of()[0..if again || slow || layer.joint { 0 } else { m.data.len() }], mut rows, book.ramps)
-                    if again { wk.kept.source = it.source; wk.kept.box = b; wk.kept.px.clear(); wk.kept.px.append_copy(rows) }
+                    if again { wk.kept.source = it.source; wk.kept.box = b; lent = true }
                 }
             },
         }
-        if rows.len() < area4(b) { return }
+        if rows.len() < area4(b) { if lent { wk.kept.source = NONE }; return }
     } else if slow {
         rows.clear()
         for _ in 0..area4(b) / 4 { rows.push(it.rgb[0]); rows.push(it.rgb[1]); rows.push(it.rgb[2]); rows.push(1.0) }
@@ -332,6 +334,7 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
             if !layer.alone.is_empty() { row_source(mut layer.alone.items.slice_mut(at, at + w * 4), src, cov, it.alpha, .Normal) }
         }
     }
+    if lent { std.mem.swap(mut rows, mut wk.kept.px) }
 }
 
 /// Coverage of soft mask `id` over `part` of `band` at least, from the worker's cache. Asked for more the second time, it is
@@ -460,6 +463,7 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
     // The last item of the run of pictures being put together on top of `layers`, if its `mate` is not 0.
     let run = Item { op: .Skip, box: geo.IRect {} }
     let run_at_item: u64 = 0
+    let near = Near {}
     // Colors not painted yet on the top of `layers`.
     let wash = Wash {}
     // The next letter of the Text being drawn.
@@ -490,9 +494,13 @@ pub fn replay(book: Book, scene: u32, order: [u32], mut root: Layer, mut w: Work
             it.source = NONE
             it.box = book.box_of(it.shape).meet(all)
         }
-        if it.op is .Image && it.mate != 0 && (run.mate != 0 || (w.shares.is_empty() && !careful(layers[layers.len() - 1]) && !it.box.meet(layers[layers.len() - 1].box).is_empty())) {
+        // Pictures that share no pixel have nothing to put together.
+        if it.op is .Image && it.mate != 0 && run.mate == 0 && near.mate != it.mate { near.look(book, scene, order, at - 1, layers[layers.len() - 1].box) }
+        let apart = near.apart && it.op is .Image && it.mate == near.mate && it.clip == NONE && it.smask == NONE
+        if !apart && it.op is .Image && it.mate != 0 && (run.mate != 0 || (w.shares.is_empty() && !careful(layers[layers.len() - 1]) && !it.box.meet(layers[layers.len() - 1].box).is_empty())) {
             if run.mate == 0 {
-                let l = w.layer(book.runs[it.mate.to_u64() - 1].meet(layers[layers.len() - 1].box))
+                let whole = book.runs[it.mate.to_u64() - 1].meet(layers[layers.len() - 1].box)
+                let l = w.layer(if near.mate == it.mate && !near.box.is_empty() { near.box.meet(whole) } else { whole })
                 l.joint = true
                 layers.push(move l)
             }
@@ -833,5 +841,9 @@ fn rasterize_part(book: Book, scene: u32, box: geo.IRect) -> Vec<f32> needs { co
     std.mem.take(mut layer.px)
 }
 
-/// Items whose every pixel may take a program to work out.
-@inline fn it_is_slow(book: Book, scene: u32, i: u64) -> bool { book.scenes[scene.to_u64()].items[i].source != NONE }
+/// Items whose every pixel may take a program to work out. Small pictures come by the thousand, and looking at the clock takes
+/// as long as some of them.
+@inline fn it_is_slow(book: Book, scene: u32, i: u64) -> bool {
+    let it: view Item = book.scenes[scene.to_u64()].items[i]
+    it.source != NONE && !(it.op is .Image && it.box.w() < 32 && it.box.h() < 32)
+}

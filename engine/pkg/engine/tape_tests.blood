@@ -81,6 +81,43 @@ test "chunked tapes equal the serial one wherever the boundaries fall, strings a
     }
 }
 
+test "tapes read some chunks at a time are those read all at once" {
+    provide { std.tasks.PoolTasks } {
+        for seed in 1u64..60 {
+            let x = seed * 6007
+            let s = std.bytes.Bytes.new()
+            for _ in 0..200u64 {
+                match roll(mut x, 7) {
+                    0 => s.push_str("(text m 1 2 l \\) (in) S) Tj "),
+                    1 => s.push_str("% 3 4 m comment S\n"),
+                    2 => s.push_str("1 2 3 4 5 6 c h 1 1 m 2 1 l 2 2 l h f 5 5 m 6 5 l 6 6 l f "),
+                    3 => { s.push_u64(roll(mut x, 1000)); s.push_str(" 7.25 m 8 -9 l S\n") },
+                    4 => { s.push_u64(roll(mut x, 1000)); s.push_str(" .5 +3 -4.0 re f\n") },
+                    5 => if seed % 3 == 0 && roll(mut x, 40) == 0 { s.push_str("BI /W 1 /H 1 ID x EI ") },
+                    _ => s.push_str("[1 (S m) 2] TJ                                              "),
+                }
+            }
+            // Operands that wait for an operator.
+            if seed % 2 == 0 { s.push_str("1 2 3") }
+            for c in [50u64, 333, 1000] {
+                let all = tapes(s, c)
+                for many in [1u64, 3, 16] {
+                    let w = Winder.new(s, c)
+                    let n: u64 = 0
+                    while !w.done(s) {
+                        for t in w.next(s, many) {
+                            assert t.start == all[n].start && t.end == all[n].end && t.ops == all[n].ops && t.nums == all[n].nums && t.slow == all[n].slow
+                            assert t.dangling == all[n].dangling && t.left == all[n].left
+                            n += 1
+                        }
+                    }
+                    assert n == all.len()
+                }
+            }
+        }
+    }
+}
+
 test "content with nothing in it for megabytes is walked once, and what comes after it is kept" {
     provide { std.tasks.PoolTasks } {
         for filler in ["\0", "1 ", "(", "%", "5", "x"] {

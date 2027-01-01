@@ -181,17 +181,46 @@ pub fn dc_diff(t: view Huffman, b: Bits) -> (i32, Bits) {
 @overflow(wrap)
 pub fn Bits.skip(b: Bits, n: u64) -> Bits { Bits { bits: b.bits << n, count: b.count - n, at: b.at } }
 
+/// Table `id` of `all`, which holds only the ones there have been and those before them: each takes some kilobytes.
+pub fn set_table(mut all: Vec<Huffman>, id: u64, counts: [u8; 17], symbols: [u8; 256], ac: bool) {
+    if all.is_empty() { all.reserve(2) }
+    while all.len() <= id { all.push(Huffman.empty()) }
+    // Nearly every file brings the example tables.
+    if ac {
+        if same_table(counts, symbols, AC_LUMA_COUNTS, AC_LUMA) { all[id] = READY_AC_LUMA; return }
+        if same_table(counts, symbols, AC_CHROMA_COUNTS, AC_CHROMA) { all[id] = READY_AC_CHROMA; return }
+    } else {
+        if same_table(counts, symbols, DC_LUMA_COUNTS, DC_SYMBOLS) { all[id] = READY_DC_LUMA; return }
+        if same_table(counts, symbols, DC_CHROMA_COUNTS, DC_SYMBOLS) { all[id] = READY_DC_CHROMA; return }
+    }
+    all[id].set(counts, symbols, ac)
+}
+fn same_table(counts: [u8; 17], symbols: [u8; 256], other: [u8; 17], from: [u8]) -> bool {
+    for i in 1..17u64 { if counts[i] != other[i] { return false } }
+    std.slice.eq(symbols[0..from.len()], from)
+}
+fn ready(counts: [u8; 17], from: [u8], ac: bool) -> Huffman {
+    let t = Huffman.empty()
+    let (c, symbols) = std_table(counts, from)
+    t.set(c, symbols, ac)
+    t
+}
+const READY_DC_LUMA: Huffman = ready(DC_LUMA_COUNTS, DC_SYMBOLS, false)
+const READY_DC_CHROMA: Huffman = ready(DC_CHROMA_COUNTS, DC_SYMBOLS, false)
+const READY_AC_LUMA: Huffman = ready(AC_LUMA_COUNTS, AC_LUMA, true)
+const READY_AC_CHROMA: Huffman = ready(AC_CHROMA_COUNTS, AC_CHROMA, true)
+
 /// Installs the example tables of T.81 K.3 in slots a scan uses without defining them, as
 /// abbreviated streams (Motion JPEG, some PDF producers) expect.
 pub fn default_tables(mut dec: Decoder, scan: Scan) {
     for sc in scan.comps {
-        if !dec.dc[sc.dc].present {
+        if sc.dc >= dec.dc.len() || !dec.dc[sc.dc].present {
             let (counts, symbols) = if sc.dc == 0 { std_table(DC_LUMA_COUNTS, DC_SYMBOLS) } else { std_table(DC_CHROMA_COUNTS, DC_SYMBOLS) }
-            dec.dc[sc.dc].set(counts, symbols, false)
+            set_table(mut dec.dc, sc.dc, counts, symbols, false)
         }
-        if !dec.ac[sc.ac].present {
+        if sc.ac >= dec.ac.len() || !dec.ac[sc.ac].present {
             let (counts, symbols) = if sc.ac == 0 { std_table(AC_LUMA_COUNTS, AC_LUMA) } else { std_table(AC_CHROMA_COUNTS, AC_CHROMA) }
-            dec.ac[sc.ac].set(counts, symbols, true)
+            set_table(mut dec.ac, sc.ac, counts, symbols, true)
         }
     }
 }

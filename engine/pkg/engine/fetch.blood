@@ -10,6 +10,7 @@ fn names_before(text: [u8], op: [u8]) -> Vec<str> {
     let end = std.num.min(text.len(), FETCH_SEEN)
     let out: Vec<str> = []
     let at: u64 = 0
+    let last: (u64, u64) = (0, 0)
     while at < end && out.len() < 256 {
         at = std.bytes.find(text, at, end, op)
         if at >= end { break }
@@ -20,6 +21,9 @@ fn names_before(text: [u8], op: [u8]) -> Vec<str> {
         if i == far { continue }
         let j = i
         while j < at && (CLASS[text[j].to_u64()] & 3) == 0 { j += 1 }
+        // Most often it is the one before again.
+        if text[i..j] == text[last.0..last.1] && last.1 > 0 { continue }
+        last = (i, j)
         let name = std.text.from_utf8_lossy(text[i..j])
         if !out.contains(name) { out.push(move name) }
     }

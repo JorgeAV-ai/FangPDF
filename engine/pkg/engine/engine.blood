@@ -130,7 +130,7 @@ fn stage(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, due: color.
         if all.is_empty() { c.run_page(mut d, p.obj, p.resources, s, due) } else {
             let f = Frame.new(s)
             let _ = c.take_defaults(mut d, p.resources)
-            c.play_all(mut d, p.resources, [], mut f, move all, 0)
+            let _ = c.play_all(mut d, p.resources, [], mut f, move all, true, 0)
         }
     }
     c.hidden = 0

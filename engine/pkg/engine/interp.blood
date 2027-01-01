@@ -83,6 +83,10 @@ pub struct Ctx {
     dash_from: cos.Obj = .Null,
     dash_to: u32 = NONE,
     spaces: Vec<color.Space>,
+    /// Memory for the functions of those spaces.
+    tints: color.Work = color.Work.new(),
+    /// The color that each one begins with, once it has been asked for.
+    starts: Map<u32, [f32; 3]>,
     space_ids: Map<u64, u32>,
     /// Sources of shading patterns by object and matrix, with their own opacity.
     filled: Map<(u64, u64), (u32, f32)>,
@@ -132,6 +136,8 @@ pub struct Ctx {
     ovens: Vec<Oven>,
     kilns: Vec<Kiln> = [],
     levels: Map<u32, u32>,
+    /// Texels of each tile that something in it reaches.
+    inked: Map<u32, geo.IRect>,
     deep: u32 = 0,
     /// Scenes put aside before their shapes were flattened.
     raw: Vec<u32>,
@@ -147,6 +153,8 @@ pub struct Ctx {
     drawn_px: u64 = 0,
     /// The last pattern repeated, by its object, and what [[twin_key]] says of it.
     twin: [u64; 2] = [0, 0],
+    /// The same of all of them.
+    twins: Map<u64, u64>,
     /// Tables of colors that several shadings have in common. None: only one so far.
     ramps: Map<((u64, u64), ((u64, u64), u64)), Option<u32>>,
     /// Painting the pattern of a stencil, whose edge is the only one that counts.
@@ -202,7 +210,7 @@ pub struct Ctx {
 }
 fn Ctx.new() -> Ctx {
     Ctx {
-        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), font_twins: Map.new(), cells: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), parted: Set.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), raw: [], shadings: Map.new(), once: Set.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
+        book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), starts: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), font_twins: Map.new(), cells: Map.new(), twins: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), parted: Set.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), inked: Map.new(), raw: [], shadings: Map.new(), once: Set.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
         faint: Map.new(), inlines: Map.new(), shades: Map.new(), keep: Keep.new(), base: geo.Mat.identity(), places: [], deadline: color.Due.after(std.perf.now_ns(), MAX_NS),
     }
 }
@@ -738,7 +746,8 @@ fn Ctx.load_smask(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, s: State
     if !(tr is .Null) && !(tr is .Name(_)) {
         if load_func(mut d, tr, 1, 0) is .Some(f) {
             let r: Vec<f64> = []
-            for i in 0..256u64 { f.eval([i.to_f64() / 255.0], mut r); table.push(if r.len() > 0 { std.f64.clamp(r[0] * 255.0 + 0.5, 0.0, 255.0).to_u8() } else { i.to_u8() }) }
+            let ws = color.Work.new()
+            for i in 0..256u64 { f.eval_with([i.to_f64() / 255.0], mut ws, mut r); table.push(if r.len() > 0 { std.f64.clamp(r[0] * 255.0 + 0.5, 0.0, 255.0).to_u8() } else { i.to_u8() }) }
         }
     }
     let saved = std.mem.take(mut c.items)
@@ -800,6 +809,16 @@ fn mixed(from: u64, mix: [f64]) -> u64 {
     h
 }
 
+/// Everything that the items paint on is inside. Groups have no more than what is in them.
+fn ink_box(v: [Item]) -> geo.IRect {
+    let b = geo.IRect {}
+    for q in v {
+        if q.op is .Push | .Pop | .Skip { continue }
+        b = if b.is_empty() { q.box } else { geo.IRect { x0: std.num.min(b.x0, q.box.x0), y0: std.num.min(b.y0, q.box.y0), x1: std.num.max(b.x1, q.box.x1), y1: std.num.max(b.y1, q.box.y1) } }
+    }
+    b
+}
+
 /// Texels for `v` pixels of a form: at least twice as many, and the margin.
 fn tile_side(v: f64) -> u32 { let s: u32 = 16; while (s - 2 * QUAD_EDGE).to_f64() < v * 2.0 { s *= 2 }; s }
 
@@ -852,12 +871,14 @@ fn Ctx.tile(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
             c.tiles.insert(key, BLANK)
             return true
         }
+        let ink = ink_box(c.items)
         let sc = c.seal_soon(move saved, std.num.max(sw, sh))
         c.blended = blended
         c.book.sources.push(.Texture(Box.new(Texture { w: sw, h: sh, px: [], inv: geo.Mat.identity() })))
         at = (c.book.sources.len() - 1).to_u32()
         c.ovens.push(Oven { source: at, scene: sc, w: sw, h: sh, level: c.deep + 1 })
         c.levels.insert(at, c.deep + 1)
+        c.inked.insert(at, ink)
         c.deep = deep
         c.tiles.insert(key, at)
     }
@@ -866,6 +887,12 @@ fn Ctx.tile(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
     let .Some(inv) = m.invert() else { return true }
     let g = r.transform(m)
     let box = geo.Rect { x0: g.x0 - 0.5, y0: g.y0 - 0.5, x1: g.x1 + 0.5, y1: g.y1 + 0.5 }.cover().meet(outer.clip_box)
+    // Many forms say that they take the whole page. Look-ups go one texel out.
+    let ink = c.inked.get_cloned(at) ?? geo.IRect {}
+    if !ink.is_empty() { if to.invert() is .Some(back) {
+        let k = geo.Rect { x0: ink.x0.to_f64() - 1.0, y0: ink.y0.to_f64() - 1.0, x1: ink.x1.to_f64() + 1.0, y1: ink.y1.to_f64() + 1.0 }.transform(back.then(m))
+        box = geo.Rect { x0: k.x0 - 0.5, y0: k.y0 - 0.5, x1: k.x1 + 0.5, y1: k.y1 + 0.5 }.cover().meet(box)
+    } }
     if box.is_empty() { return true }
     // Four look-ups do for pixels of up to four texels or so; the few forms smaller than that need more of them.
     let look = TileUse { texture: at, inv: inv.then(to), taps: std.f64.clamp(std.f64.ceil(std.f64.max(kw / std.f64.max(w, 1.0), kh / std.f64.max(h, 1.0))), 1.0, 8.0).to_u32(), bilinear: true }
@@ -1054,9 +1081,7 @@ fn Ctx.form_body(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, s0: State
 
 /// Draws an image on the unit square. Rasters are kept by identity, so an image used again is not decoded again.
 fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Option<cos.Decoded>, s: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
-    let p = geo.Path.new()
-    p.rect(0.0, 0.0, 1.0, 1.0)
-    let e = rast.flatten_in(p, s.ctm, TOL, roomy(s.clip_box))
+    let e = rast.square_in(s.ctm, roomy(s.clip_box))
     if c.masked && square_on(s.ctm) { e = fullpixels(s.ctm, roomy(s.clip_box), true) }
     let box = e.box.meet(s.clip_box)
     if box.is_empty() || c.hidden > 0 || c.late() { return }
@@ -1074,27 +1099,37 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     let tint: u64 = if stencil { (ink[0] * 255.0f32).to_u64() | ((ink[1] * 255.0f32).to_u64() << 8) | ((ink[2] * 255.0f32).to_u64() << 16) | (1u64 << 24) } else { 0 }
     let key = (id, if w * h < BLOCKS_MIN { (block(w, dw) << 32) ^ block(h, dh) } else { (texels_for(w, dw) << 32) ^ texels_for(h, dh) ^ (1u64 << 63) }, tint)
     let at = if id == 0 { NONE } else { c.rasters.get_cloned(key) ?? NONE }
+    // A stencil that has been drawn in another color: from now on it is kept in white, once, and each time dyes it.
+    let dyed = false
+    if stencil && id != 0 && at == NONE {
+        if c.rasters.contains((key.0, key.1, DYED)) {
+            at = c.rasters.get_cloned((key.0, key.1, WHITE)) ?? NONE
+            dyed = true
+            key = (key.0, key.1, WHITE)
+        }
+    }
     let source = NONE
     // A letter made of dots is small and comes many times: its exact picture takes less than its samples, however often it does.
     if at == NONE { source = c.exact_image(mut d, res, o, data, m, box, ink, if data is .None { id } else { 0 }) }
+    let paint = if dyed { [1.0f32, 1.0, 1.0] } else { ink }
     if source == NONE {
         if at == NONE {
             // The first time, only what is seen of a huge one; if it comes back, all of it.
             let full = geo.Rect { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }
             let seen = if id == 0 || c.parted.insert(id) { geo.Rect { x0: box.x0.to_f64(), y0: box.y0.to_f64(), x1: box.x1.to_f64(), y1: box.y1.to_f64() }.transform(texels(m, 1.0, 1.0)) } else { full }
-            let big: Option<Raster> = if data is .None { area_blocks(mut d, res, o, dw, dh, ink, stencil) } else { .None }
-            let done = if big is .Some(_) { move big } else { load_raster(mut d, res, o, move data, if id != 0 && c.kept.id == id { std.mem.replace(mut c.kept, Again {}) } else { Again {} }, dw, dh, ink, seen) }
+            let big: Option<Raster> = if data is .None { area_blocks(mut d, res, o, dw, dh, paint, stencil) } else { .None }
+            let done = if big is .Some(_) { move big } else { load_raster(mut d, res, o, move data, if id != 0 && c.kept.id == id { std.mem.replace(mut c.kept, Again {}) } else { Again {} }, dw, dh, paint, seen) }
             let .Some(r) = move done else { return }
             let (x0, y0, x1, y1) = (r.part[0], r.part[1], r.part[2], r.part[3])
             if x1 > 0 && (x1 - x0) * (y1 - y0) < r.w * r.h {
                 c.book.sources.push(.Texture(Box.new(Texture { w: (x1 - x0).to_u32(), h: (y1 - y0).to_u32(), px: [], raw: std.mem.take(mut r.raw), tone: std.mem.take(mut r.tone), inv: geo.Mat.identity(), bilinear: r.smooth })))
                 let to = texels(m, r.real[0], r.real[1]).then(geo.Mat.translate(-x0.to_f64(), -y0.to_f64()))
-                c.book.sources.push(.Tile(TileUse { texture: (c.book.sources.len() - 1).to_u32(), inv: to, taps: taps_for(r.ratio), bilinear: r.smooth && r.ratio < 1.0 }))
+                c.book.sources.push(.Tile(TileUse { texture: (c.book.sources.len() - 1).to_u32(), inv: to, taps: taps_for(r.ratio), bilinear: r.smooth && r.ratio < 1.0, tint: if dyed { ink } else { [1.0, 1.0, 1.0] } }))
                 source = (c.book.sources.len() - 1).to_u32()
             } else {
                 c.book.sources.push(.Texture(Box.new(Texture { w: r.w.to_u32(), h: r.h.to_u32(), px: std.mem.take(mut r.px), raw: std.mem.take(mut r.raw), bits: std.mem.take(mut r.bits), worth: r.worth, tone: std.mem.take(mut r.tone), inv: geo.Mat.identity(), bilinear: r.smooth, real: r.real })))
                 at = (c.book.sources.len() - 1).to_u32()
-                if id != 0 { c.rasters.insert(key, at) }
+                if id != 0 { c.rasters.insert(key, at); if stencil { c.rasters.insert((key.0, key.1, DYED), at) } }
             }
         }
         if source == NONE {
@@ -1104,7 +1139,7 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
             let real = [1.0f64, 1.0]
             if c.book.sources[at.to_u64()] is .Texture(tb) { let t = tb.view(); tw = t.w.to_u64(); th = t.h.to_u64(); smooth = t.bilinear; real = if t.real[0] > 0.0 && t.real[1] > 0.0 { t.real } else { [tw.to_f64(), th.to_f64()] } }
             let ratio = std.f64.max(tw.to_f64() / std.f64.max(1.0, dw), th.to_f64() / std.f64.max(1.0, dh))
-            c.book.sources.push(.Tile(TileUse { texture: at, inv: texels(m, real[0], real[1]), taps: taps_for(ratio), bilinear: smooth && ratio < 1.0 }))
+            c.book.sources.push(.Tile(TileUse { texture: at, inv: texels(m, real[0], real[1]), taps: taps_for(ratio), bilinear: smooth && ratio < 1.0, tint: if dyed { ink } else { [1.0, 1.0, 1.0] } }))
             source = (c.book.sources.len() - 1).to_u32()
         }
     }
@@ -1127,9 +1162,12 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     q.smask = (c.book.smasks.len() - 1).to_u32()
     let was = c.masked
     c.masked = true
-    c.paint_edges(mut d, res, q, if straight { fullpixels(m, roomy(s.clip_box), true) } else { rast.flatten_in(p, s.ctm, TOL, roomy(s.clip_box)) }, false, s.fill, s.fill_alpha, depth)
+    c.paint_edges(mut d, res, q, if straight { fullpixels(m, roomy(s.clip_box), true) } else { rast.square_in(s.ctm, roomy(s.clip_box)) }, false, s.fill, s.fill_alpha, depth)
     c.masked = was
 }
+/// In the place of the color of a stencil: that it has been kept in some, and the white one.
+const DYED: u64 = 1 << 25
+const WHITE: u64 = 1 << 26
 /// Half a pixel and a bit: strips side by side end at halves that differ in the last digits.
 const HALF: f64 = 0.51
 /// Do the sides of the unit square stay along the axes?
@@ -1306,17 +1344,22 @@ fn Ctx.text_knock(mut c: Ctx, mut t: TextState) {
     if !alone || n < from + 2 || c.knock || c.under || c.solid || c.hidden > 0 || n + 2 >= MAX_ITEMS { return }
     let clear = false
     let blends = false
+    let first = c.items[from]
+    let same = true
     for it in c.items.view_of()[from..n] {
         if !(it.op is .Fill | .Text) || it.source != NONE || it.smask != NONE { return }
         if !(it.blend is .Normal) { blends = true }
         if it.alpha < 1.0 || !(it.blend is .Normal) { clear = true }
+        if it.alpha != first.alpha || it.rgb != first.rgb { same = false }
     }
     if !clear || !c.letters_meet(from) { return }
     let box = c.painted(from)
     let own = c.items.view_of()[from..n].to_vec()
+    // Letters of one color and opacity give the same opaque in a group with that opacity, and nothing has to be taken away.
+    let plain = same && !blends
     c.items.truncate(from)
-    c.items.push(Item { op: .Push, isolated: !blends, knockout: true, box: box, smooth: true, mate: n.to_u32() + 1 })
-    for it in own { c.items.push(it) }
+    c.items.push(Item { op: .Push, isolated: !blends, knockout: !plain, alpha: if plain { first.alpha } else { 1.0 }, box: box, smooth: true, mate: n.to_u32() + 1 })
+    for it in own { c.items.push(if plain { Item { alpha: 1.0, ..it } } else { it }) }
     c.items.push(Item { op: .Pop, mate: from.to_u32(), box: box })
     c.letter.shape = NONE
 }
@@ -1437,14 +1480,17 @@ fn Ctx.pick_space(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, name: str) -> u32 ne
     v
 }
 
-fn Ctx.ink_in(c: Ctx, space: u32) -> Ink {
-    let sp = c.spaces[space.to_u64()]
-    if sp is .Pattern(_) { return Ink { space: space, none: true } }
+fn Ctx.ink_in(mut c: Ctx, space: u32) -> Ink {
+    if c.spaces[space.to_u64()] is .Pattern(_) { return Ink { space: space, none: true } }
     // In the place of a device space it begins with the black of that one.
-    if space == c.device[0] { return device_ink(c, 0, [0.0]) }
-    if space == c.device[1] { return device_ink(c, 1, [0.0, 0.0, 0.0]) }
-    if space == c.device[2] { return device_ink(c, 2, [0.0, 0.0, 0.0, 1.0]) }
-    Ink { space: space, rgb: sp.rgb(sp.initial()), none: sp is .Tint { none: true, .. } }
+    if space == c.device[0] { return device_ink(mut c, 0, [0.0]) }
+    if space == c.device[1] { return device_ink(mut c, 1, [0.0, 0.0, 0.0]) }
+    if space == c.device[2] { return device_ink(mut c, 2, [0.0, 0.0, 0.0, 1.0]) }
+    let none = c.spaces[space.to_u64()] is .Tint { none: true, .. }
+    if c.starts.get_cloned(space) is .Some(v) { return Ink { space: space, rgb: v, none: none } }
+    let v = c.spaces[space.to_u64()].rgb_with(c.spaces[space.to_u64()].initial(), mut c.tints)
+    c.starts.insert(space, v)
+    Ink { space: space, rgb: v, none: none }
 }
 
 fn Ctx.set_color(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, old: Ink, n: [f64], name: str) -> Ink {
@@ -1455,17 +1501,17 @@ fn Ctx.set_color(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, old: Ink, n: [f64], n
         let o = d.resolve(raw)
         if !is_dict(o) { return Ink { space: old.space, none: true } }
         let rgb: [f32; 3] = [0.0, 0.0, 0.0]
-        if b is .Some(x) { if n.len() >= x.view().comps().to_u64() { rgb = x.view().rgb(n) } }
+        if b is .Some(x) { if n.len() >= x.view().comps().to_u64() { rgb = x.view().rgb_with(n, mut c.tints) } }
         // A form that goes on with it has a matrix of its own, but the pattern stays where it was.
         if c.places.is_empty() || c.places[c.places.len() - 1] != c.base { c.places.push(c.base) }
         return Ink { space: old.space, rgb: rgb, pattern: o, place: (c.places.len() - 1).to_u32() }
     }
     let want = c.spaces[k].comps().to_u64()
     if n.len() < want { return old }
-    Ink { space: old.space, rgb: c.spaces[k].rgb(n[n.len() - want..n.len()]), none: c.spaces[k] is .Tint { none: true, .. } }
+    Ink { space: old.space, rgb: c.spaces[k].rgb_with(n[n.len() - want..n.len()], mut c.tints), none: c.spaces[k] is .Tint { none: true, .. } }
 }
 
-fn device_ink(c: Ctx, space: u32, n: [f64]) -> Ink { let k = c.device[space.to_u64()]; Ink { space: k, rgb: c.spaces[k.to_u64()].rgb(n) } }
+fn device_ink(mut c: Ctx, space: u32, n: [f64]) -> Ink { let k = c.device[space.to_u64()]; Ink { space: k, rgb: c.spaces[k.to_u64()].rgb_with(n, mut c.tints) } }
 
 fn see_through(s: State) -> bool { s.fill_alpha < 1.0 || s.line_alpha < 1.0 || !(s.blend is .Normal) || s.smask != NONE }
 
@@ -1503,6 +1549,8 @@ fn Frame.new(s: State) -> Frame {
 
 /// Streams at least this long are tokenized in parallel first.
 const TAPE_MIN: u64 = 262_144
+/// Tapes that are there at the same time.
+const TAPES_AT_ONCE: u64 = 16
 
 /// Runs one content stream. `s0` is the state it starts with; nothing it does outlives it except the items.
 fn Ctx.run(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], s0: State, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
@@ -1524,10 +1572,15 @@ fn Ctx.read_on(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame
         let at: u64 = 0
         while c.step(mut d, res, src, mut f, mut at, depth) {}
     } else {
-        c.play_all(mut d, res, src, mut f, tapes(src, 131_072), depth)
+        let w = Winder.new(src, 131_072)
+        while !w.done(src) {
+            let some = w.next(src, TAPES_AT_ONCE)
+            if !c.play_all(mut d, res, src, mut f, move some, w.done(src), depth) { break }
+        }
     }
 }
-fn Ctx.play_all(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, move all: Vec<Tape>, depth: u32) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+/// `last`: nothing comes after these tapes. False when the page has to stop.
+fn Ctx.play_all(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, move all: Vec<Tape>, last: bool, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let i: u64 = 0
     let on = true
     while i < all.len() && on {
@@ -1543,10 +1596,11 @@ fn Ctx.play_all(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Fram
             f.dry = Dry {}
             f.name = (0, 0)
         }
-        if t.dangling && i + 1 == all.len() && !f.loose { f.loose = true; f.left = t.left }
+        if last && t.dangling && i + 1 == all.len() && !f.loose { f.loose = true; f.left = t.left }
         if !t.runs.is_empty() || !t.marches.is_empty() || !t.peels.is_empty() { t.text = []; c.book.tapes[id] = move t }
         i += 1
     }
+    on
 }
 
 /// Bytes that a page may read past the ends of its stretches before they are cut short.
@@ -1842,12 +1896,12 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
             }
             if at != NONE { c.push(Item { op: .Shade, blend: f.s.blend, clip: f.s.clip, smask: f.s.smask, alpha: f.s.fill_alpha, source: at, box: c.reached(at, f.s.ctm, f.s.clip_box) }) }
         },
-        .FillGray => if n >= 1 && !c.locked { f.s.fill = device_ink(c, 0, f.num[n - 1..n]) },
-        .StrokeGray => if n >= 1 && !c.locked { f.s.line = device_ink(c, 0, f.num[n - 1..n]) },
-        .FillRgb => if n >= 3 && !c.locked { f.s.fill = device_ink(c, 1, f.num[n - 3..n]) },
-        .StrokeRgb => if n >= 3 && !c.locked { f.s.line = device_ink(c, 1, f.num[n - 3..n]) },
-        .FillCmyk => if n >= 4 && !c.locked { f.s.fill = device_ink(c, 2, f.num[n - 4..n]) },
-        .StrokeCmyk => if n >= 4 && !c.locked { f.s.line = device_ink(c, 2, f.num[n - 4..n]) },
+        .FillGray => if n >= 1 && !c.locked { f.s.fill = device_ink(mut c, 0, f.num[n - 1..n]) },
+        .StrokeGray => if n >= 1 && !c.locked { f.s.line = device_ink(mut c, 0, f.num[n - 1..n]) },
+        .FillRgb => if n >= 3 && !c.locked { f.s.fill = device_ink(mut c, 1, f.num[n - 3..n]) },
+        .StrokeRgb => if n >= 3 && !c.locked { f.s.line = device_ink(mut c, 1, f.num[n - 3..n]) },
+        .FillCmyk => if n >= 4 && !c.locked { f.s.fill = device_ink(mut c, 2, f.num[n - 4..n]) },
+        .StrokeCmyk => if n >= 4 && !c.locked { f.s.line = device_ink(mut c, 2, f.num[n - 4..n]) },
         .FillSpace | .StrokeSpace => if !c.locked {
             let k = c.pick_space(mut d, res, cos.name_text(src[f.name.0..f.name.1]))
             if k != NONE { let i = c.ink_in(k); if v is .FillSpace { f.s.fill = i } else { f.s.line = i } }

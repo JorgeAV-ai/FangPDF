@@ -57,7 +57,7 @@ test "bulk conversion gives the same colors as one at a time" {
         s.rgb8(src, count, mut out)
         assert out.len() == 3 * count
         let same: Vec<u8> = []
-        s.rgb8_with(s.ready(), src, count, mut same)
+        { let ws = Work.new(); s.rgb8_with(s.ready(), src, count, mut ws, mut same) }
         assert same == out
         let d = s.decode(8)
         let worst: i32 = 0
@@ -300,11 +300,11 @@ test "tables made once for a picture give the colors of those made for each row"
             let one: Vec<u8> = []
             let two: Vec<u8> = []
             s.rgb8(src, n, mut one)
-            s.rgb8_with(k, src, n, mut two)
+            { let ws = Work.new(); s.rgb8_with(k, src, n, mut ws, mut two) }
             assert one == two
             // And less than what it says.
             s.rgb8(src.view_of()[0..n * 3 - 1], n, mut one)
-            s.rgb8_with(k, src.view_of()[0..n * 3 - 1], n, mut two)
+            { let ws = Work.new(); s.rgb8_with(k, src.view_of()[0..n * 3 - 1], n, mut ws, mut two) }
             assert one == two
         }
     }
@@ -362,4 +362,35 @@ test "the tables of tints worked out by a program are their colors one by one" {
             for k in 0..3u64 { assert lut[i * 3 + k] == level(c[k]) }
         }
     }
+}
+test "many pixels through a table of bytes are the same as a few at a time" {
+    let r = std.rand.seeded(5)
+    for comps in 2..5u64 { for cut in 0..2u64 { for m in 1..5u64 {
+        if m == 2 { continue }
+        let (domain, size, encode, limits): (Vec<f64>, Vec<u32>, Vec<f64>, Vec<f64>) = ([], [], [], [])
+        let count = m
+        for k in 0..comps {
+            domain.push(0.0); domain.push(if k == 1 { 0.8 } else { 1.0 })
+            let w = if k == 0 { 1 + cut * 4 } else { 3 + k }
+            size.push(w.to_u32())
+            count *= w
+            encode.push(if k == 0 { (w - 1).to_f64() } else { 0.0 }); encode.push(if k == 0 { 0.0 } else { (w - 1).to_f64() })
+        }
+        for j in 0..m { limits.push(0.0); limits.push(if j == 0 { 0.9 } else { 1.0 }) }
+        let data: Vec<u8> = [r.below(256).to_u8() for _ in 0..count]
+        let alt = if m == 1 { Space.Gray } else if m == 3 { Space.Rgb } else { Space.Cmyk }
+        let s = Space.Tint { n: comps.to_u32(), alt: Box.new(move alt), none: false, func: Box.new(Func.Sampled { domain: move domain, range: move limits, size: move size, bps: 8, encode: move encode, decode: [], data: move data }) }
+        let n: u64 = 2000
+        let src: Vec<u8> = [if i % 5 == 0 { 255u8 } else if i % 7 == 0 { 0u8 } else { r.below(256).to_u8() } for i in 0..n * comps]
+        let all: Vec<u8> = Vec.filled(n * 3, 0)
+        let few: Vec<u8> = Vec.filled(n * 3, 0)
+        let ws = Work.new()
+        general_bytes(s, src, n, comps, mut ws, mut all)
+        let at: u64 = 0
+        while at < n {
+            general_bytes(s, src[at * comps..(at + 100) * comps], 100, comps, mut ws, mut few[at * 3..(at + 100) * 3])
+            at += 100
+        }
+        assert all == few
+    } } }
 }

@@ -6,7 +6,7 @@ namespace dct
 /// an empty one with the same settings.
 pub trait Rows {
     fn fresh(proto: Self) -> Self from {};
-    /// Whole rows, the first of them number `y`.
+    /// Whole rows, the first of them number `y`: the ones after those of the call before.
     fn rows(mut s: Self, y: u64, line: u64, data: [u8]);
     /// `next` holds rows right after those of `s`, or none.
     fn join(mut s: Self, move next: Self);
@@ -90,6 +90,8 @@ priv fn Window.grow<T>(mut s: Window<T>, dec: Decoder, to: u64) {
     if size > s.planes.len() { s.planes.resize_u8(size, 0) }
 }
 
+/// Bytes of pixels made at a time, if that is more than eight rows.
+const AT_ONCE: u64 = 32768
 /// Passes on the rows that nothing else can change, now that MCU rows before `done` are finished, and lets go of them.
 priv fn Window.hand_out<T: Rows + std.Clone + std.Portable + std.Shareable>(mut s: Window<T>, dec: Decoder, done: u64) needs { std.tasks.Tasks } {
     let limit = if done >= dec.mcus_y { dec.mcus_y } else { done.saturating_sub(s.near) }
@@ -106,9 +108,16 @@ priv fn Window.hand_out<T: Rows + std.Clone + std.Portable + std.Shareable>(mut 
     let made = std.tasks.par_map_dynamic(parts, 1) { r =>
         let one: T = Rows.fresh(model)
         let first = r.0 * per
-        let out: Vec<u8> = Vec.zeroed_u8((std.num.min(h, r.1 * per) - first) * line)
-        render_rows(dec, planes, top, ups, convert, w, h, first, mut out.view_of_mut())
-        Rows.rows(mut one, first, line, out)
+        let end = std.num.min(h, r.1 * per)
+        // A few at a time, in the same room: all of them together would be memory that nobody has touched yet.
+        let few = std.num.max(8, AT_ONCE / line)
+        let out: Vec<u8> = Vec.zeroed_u8(std.num.min(few, end - first) * line)
+        while first < end {
+            let n = std.num.min(few, end - first)
+            render_rows(dec, planes, top, ups, convert, w, h, first, mut out[0..n * line])
+            Rows.rows(mut one, first, line, out[0..n * line])
+            first += n
+        }
         one
     }
     for one in move made { Rows.join(mut s.all, move one) }

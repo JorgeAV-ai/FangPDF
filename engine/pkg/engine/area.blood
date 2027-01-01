@@ -120,6 +120,9 @@ struct Area {
     /// The last row that had to be turned into RGB, and what came out.
     last: Vec<u8> = []
     rgb: Vec<u8> = []
+    /// Memory for that: the samples in bytes, and what the functions of the space need.
+    raw: Vec<u8> = []
+    work: color.Work = color.Work.new()
     held: Option<u64> = .None
 }
 /// `levels` holds what 0 and 1 stand for, two numbers per component.
@@ -318,11 +321,13 @@ fn Area.add(mut s: Area, from: u64, to: u64, data: [u8]) {
         // Drawings have many rows like the one before.
         same = !s.rgb.is_empty() && s.last == data
         if !same {
-            let raw: Vec<u8> = []
+            let raw = std.mem.take(mut s.raw)
+            raw.clear()
             let w = data.len() * 8 / (p.comps * p.bpc)
             p.how.run(data, w, 1, mut raw)
             if p.space is .Indexed { .. } { reindex(p.decode, p.bpc, mut raw) }
-            p.space.rgb8_with(p.lut, raw, w, mut s.rgb)
+            p.space.rgb8_with(p.lut, raw, w, mut s.work, mut s.rgb)
+            s.raw = move raw
             s.last.clear()
             s.last.push_bytes(data)
         }
@@ -751,7 +756,9 @@ fn area_stream(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, g: SampleGrid, kind: u3
     if w * h < STREAM_MIN { return .None }
     let (from, len, plain) = d.stream_raw(o)
     let runs = !plain && d.ends_in_runs(o)
-    if !plain && !runs { return .None }
+    // Encrypted, or written as text: what Flate takes is made first, and that is much less than what comes out.
+    let filters = if plain || runs { 1 } else { d.ends_in_flate(o) }
+    if filters == 0 { return .None }
     let bpc = if kind == 2 { 1u64 } else { std.num.clamp(image_int(mut d, o, "BitsPerComponent", "BPC", 8), 1, 16).to_u64() }
     if bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16 { return .None }
     // Colors that count as holes have to be told apart one by one.
@@ -773,7 +780,8 @@ fn area_stream(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, g: SampleGrid, kind: u3
     if pv is .Null { pv = d.get(o, "DP") }
     // As in `filters_of`: a list does not go with a name.
     if runs { pv = .Null }
-    if pv is .Arr(_) { pv = if image_key(mut d, o, "Filter", "F") is .Name(_) { cos.Obj.Null } else { d.at(pv, 0) } }
+    if filters > 1 && !(pv is .Null | .Arr(_)) { return .None }
+    if pv is .Arr(_) { pv = if image_key(mut d, o, "Filter", "F") is .Name(_) { cos.Obj.Null } else { d.at(pv, filters - 1) } }
     let p = int_of(mut d, pv, "Predictor", 1)
     if p > 1 {
         plan.predictor = p
@@ -819,12 +827,15 @@ fn area_stream(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, g: SampleGrid, kind: u3
     let all = Area.of(g, .Bits, 1, [0.0, 1.0])
     let seen: u64 = 0
     if runs {
-        let packed = d.runs_of(o, std.num.min(MAX_STREAM, stride * h * 2 + 65536))
+        let packed = d.all_but_last(o, std.num.min(MAX_STREAM, stride * h * 2 + 65536))
         let (a, k) = codec.run_rows(packed, stride, plan.rows, none)
         all = move a
         seen = k
     } else {
-        let (a, k, _) = codec.inflate_rows(d.data[from..from + len], plan, none)
+        let made = if plain { [] } else { d.all_but_last(o, MAX_STREAM) }
+        // Sharing it out takes guessing, and room for what is guessed: with what was made in memory too, one worker takes as long
+        // as all of them took the whole, and much less room.
+        let (a, k, _) = if plain { codec.inflate_rows(d.data[from..from + len], plan, none) } else { provide { jit.AtMost(1) } { codec.inflate_rows(made, plan, none) } }
         all = move a
         seen = k
     }

@@ -311,6 +311,18 @@ priv fn Shading.seen(s: Shading, inv: geo.Mat, box: geo.IRect, y: i32, cover: [u
         while hi > lo && row[(hi - 1).to_u64()] == 0 { hi -= 1 }
     }
     if s.bbox is .Some(r) {
+        // Each side of it is crossed once along the row: nothing is in before, nor after. One more on each side for the rounding.
+        let (u, v) = inv.apply(box.x0.to_f64() + 0.5, y.to_f64() + 0.5)
+        let (p, q) = (lo.to_f64(), hi.to_f64())
+        for (k, from, to) in [(inv.a, r.x0 - u, r.x1 - u), (inv.b, r.y0 - v, r.y1 - v)] {
+            if k == 0.0 { continue }
+            let (a, b) = (from / k, to / k)
+            p = std.f64.max(p, std.f64.floor(std.f64.min(a, b)) - 1.0)
+            q = std.f64.min(q, std.f64.ceil(std.f64.max(a, b)) + 2.0)
+        }
+        if !(p < q) { return (hi, hi) }
+        lo = p.to_i32()
+        hi = q.to_i32()
         while lo < hi && !holds(r, inv, box.x0 + lo, y) { lo += 1 }
         while hi > lo && !holds(r, inv, box.x0 + hi - 1, y) { hi -= 1 }
     }

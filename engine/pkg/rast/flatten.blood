@@ -16,6 +16,32 @@ pub fn flatten_in(p: geo.Path, m: geo.Mat, tol: f64, view: geo.IRect) -> Edges {
     if !view.is_empty() { s.pour(p, m, tol, mut stack) }
     s.finish()
 }
+/// [[flatten_in]] of the unit square, as pictures need it by the thousand: with its sides along those of the page, and all of it
+/// in `view`, there is nothing to find out.
+@overflow(wrap)
+pub fn square_in(m: geo.Mat, view: geo.IRect) -> Edges {
+    let tall = m.a == 0.0 && m.d == 0.0
+    if tall || (m.b == 0.0 && m.c == 0.0) {
+        let s = Sink.new(view)
+        let (x0, y0) = m.apply(0.0, 0.0)
+        let (x1, y1) = m.apply(1.0, 0.0)
+        let (x2, y2) = m.apply(1.0, 1.0)
+        let (x3, y3) = m.apply(0.0, 1.0)
+        let (lx, hx) = (std.f64.min(x0, x2), std.f64.max(x0, x2))
+        let (ly, hy) = (std.f64.min(y0, y2), std.f64.max(y0, y2))
+        let (fx0, fy0, fx2, fy2) = (lx.to_f32(), ly.to_f32(), hx.to_f32(), hy.to_f32())
+        if lx >= s.x0 && hx <= s.x1 && ly >= s.y0 && hy <= s.y1 && fx0 < fx2 && fy0 < fy2 && !unseen(fx0, fy0, fx2, fy2) {
+            let (a, b, c, d): ([f32; 2], [f32; 2], [f32; 2], [f32; 2]) = ([x0.to_f32(), y0.to_f32()], [x1.to_f32(), y1.to_f32()], [x2.to_f32(), y2.to_f32()], [x3.to_f32(), y3.to_f32()])
+            return Edges {
+                lines: [d[0], d[1], a[0], a[1], a[0], a[1], b[0], b[1], b[0], b[1], c[0], c[1], c[0], c[1], d[0], d[1]],
+                box: pixel_box(fx0, fy0, fx2, fy2), keys: [0, 0, 0, 0], safe: true, rect: true,
+            }
+        }
+    }
+    let p = geo.Path.new()
+    p.rect(0.0, 0.0, 1.0, 1.0)
+    flatten_in(p, m, 0.02, view)
+}
 /// [[flatten_in]] with the lists of others.
 pub fn flatten_by(mut kit: Kit, p: geo.Path, m: geo.Mat, tol: f64, view: geo.IRect) -> Edges {
     let s = kit.sink(view)
