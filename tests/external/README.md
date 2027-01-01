@@ -59,10 +59,10 @@ uv run tests/external/phases.py MOTOR_DE_ANTES
 uv run tests/external/phases.py MOTOR_DE_ANTES --only 1 3
 ```
 
-Después vuelve a dibujar cada fase, un PDF cada vez y turnándose los motores, y da la suma de segundos, MB y ciclos de antes y de
-ahora, cuántos PDF gastan más o menos y cuáles son los que más empeoran. Los que se apartan más de un 10 % se repiten seis veces
-y cuenta la mejor, porque una sola pasada varía más que eso. En la fase 4 son las imágenes JPEG 2000, cada una en un PDF, y 400 PDF
-estropeados siempre igual. Todo queda en `results/cost1.json` a `cost4.json`.
+Después vuelve a dibujar cada fase, un PDF cada vez y turnándose los motores, y da la suma de segundos, MB y ciclos de antes y
+de ahora, cuántos PDF gastan más o menos y cuáles son los que más empeoran. Los que se apartan más de un 10 % se repiten seis
+veces y cuentan el menor tiempo y la mediana de memoria y ciclos, porque una sola pasada varía más que eso. En la fase 4 son las
+imágenes JPEG 2000, cada una en un PDF, y 400 PDF estropeados siempre igual. Todo queda en `results/cost1.json` a `cost4.json`.
 
 De `crawl10k` y de los seis paquetes solo están guardados los PDF que salieron mal o fueron lentos, que son los más útiles
 aquí. Para volver a pasar las colecciones enteras está `bulk.py`.

@@ -5,13 +5,13 @@ namespace engine
 /// Bytes of the content looked at for what it uses.
 const FETCH_SEEN: u64 = 1 << 20
 
-/// The names before each `op` in the text, once each: `/Name op`, or `/Name number op`.
-fn names_before(text: [u8], op: [u8]) -> Vec<str> {
+/// The names before each `op` in the text, once each: `/Name op`, or `/Name number op`. `most`: how many there are to find.
+fn names_before(text: [u8], op: [u8], most: u64) -> Vec<str> {
     let end = std.num.min(text.len(), FETCH_SEEN)
     let out: Vec<str> = []
     let at: u64 = 0
     let last: (u64, u64) = (0, 0)
-    while at < end && out.len() < 256 {
+    while at < end && out.len() < most {
         at = std.bytes.find(text, at, end, op)
         if at >= end { break }
         let far = at - std.num.min(at, 160)
@@ -34,12 +34,12 @@ fn Ctx.fetch(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, text: [u8]) needs { std.t
     let list: Vec<(cos.Obj, u64)> = []
     let fonts = d.get(res, "Font")
     if is_dict(fonts) {
-        let used = names_before(text, b"Tf")
+        let used = names_before(text, b"Tf", std.num.min(d.dict_len(fonts), 256))
         for i in 0..used.len() { let raw = d.get_raw(fonts, used[i]); c.fetch_font(mut d, raw, mut list) }
     }
     let pictures = d.get(res, "XObject")
     if is_dict(pictures) {
-        let used = names_before(text, b"Do")
+        let used = names_before(text, b"Do", std.num.min(d.dict_len(pictures), 256))
         for i in 0..used.len() { let o = d.get(pictures, used[i]); let n = image_size(mut d, o); if n >= NEGATIVE_MIN { c.photos += 1 }; if n >= STAMP_MIN { c.stamps += 1 }; fetch_image(mut d, o, mut list, 0) }
     }
     if list.len() < 2 { return }

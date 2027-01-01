@@ -69,5 +69,8 @@ Changes made here:
 - `pkg/engine/interp.blood`, `notes.blood`, `pkg/color/mesh_paint.blood`, `pkg/codec/text_filters.blood`: colors of spot inks are
   remembered, equal lines under a text are drawn 16 times at most, corners of meshes are looked up once a row, and runs of `z` are
   written at once.
+- `pkg/engine/notes.blood`, `notes_text.blood`: choice fields with the same options read them once.
+- `pkg/engine/fetch.blood`: the content is searched for fonts and images only until all of them are found.
+- `pkg/cos/pages.blood`: on the way down to a page every node is counted once.
 
 The list is not complete: `git log -- engine` has every change since the copy.

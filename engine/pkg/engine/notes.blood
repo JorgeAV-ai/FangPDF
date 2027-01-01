@@ -9,6 +9,9 @@ const NOTE_COPIES: u32 = 16
 /// Bytes of content one of them may take: a file can name the same long list again and again.
 const NOTE_CONTENT: u64 = 4_194_304
 
+/// The options of a choice field and what they come from: many fields can name the same.
+struct NoteList { read: bool = false, opt: cos.Obj = .Null, index: cos.Obj = .Null, value: cos.Obj = .Null, text: Vec<u32> = [], list: Vec<Vec<u32>> = [], chosen: Vec<u64> = [] }
+
 /// What the interactive form of the document lends to its fields.
 struct NoteForm { looked: bool = false, dict: cos.Obj = .Null, fonts: cos.Obj = .Null, again: bool = false, left: u64 = NOTE_TEXT, written: u64 = 0 }
 
@@ -162,10 +165,10 @@ fn note_endings(mut d: cos.Doc, mut b: std.bytes.Bytes, a: cos.Obj, v: Vec<f64>,
 }
 
 /// Draws annotation `a`, of subtype `kind`, that has no appearance to draw; `r` is its /Rect and `s0` the state of the page.
-fn Ctx.note(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, a: cos.Obj, kind: str, r: geo.Rect, s0: State) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+fn Ctx.note(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, mut all: NoteList, a: cos.Obj, kind: str, r: geo.Rect, s0: State) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     // All of them together may take a few times what the file has.
     if c.late() || form.written > NOTE_CONTENT * 4 + d.data.len() * 2 { return }
-    if kind == "Widget" || kind == "FreeText" { c.note_field(mut d, mut form, a, kind, r, s0); return }
+    if kind == "Widget" || kind == "FreeText" { c.note_field(mut d, mut form, mut all, a, kind, r, s0); return }
     let b = std.bytes.Bytes.new()
     let s = s0
     let ca = std.f64.clamp(number_of(mut d, a, "CA", 1.0), 0.0, 1.0).to_f32()

@@ -101,3 +101,19 @@ test "Chinese typed into a field comes from a font of this machine" {
         assert east_of(0x4F60) == "GB1" && east_of(0x3042) == "Japan1" && east_of(0xAC00) == "Korea1" && east_of(0x41).is_empty()
     }
 }
+
+test "lists with the same options mark what each of them has chosen" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let box = "/Subtype/Widget/FT/Ch/DA(/Helv 10 Tf 1 1 1 rg)/Opt[(a)(b)(c)]"
+        let first = "<<${box}/Rect[0 0 30 100]/I[0]>>"
+        let last = "<<${box}/Rect[30 0 60 100]/I[2]>>"
+        let named = "<<${box}/Rect[60 0 90 100]/V(b)>>"
+        let v = shot("/Annots[${first}${first}${last}${named}${first}]", "", "", "")
+        assert at(v, 25, 5) == [153u8, 193, 218]
+        assert at(v, 25, 28) == [255u8, 255, 255]
+        assert at(v, 55, 5) == [255u8, 255, 255]
+        assert at(v, 55, 28) == [153u8, 193, 218]
+        assert at(v, 85, 17) == [153u8, 193, 218]
+        assert at(v, 85, 5) == [255u8, 255, 255]
+    }
+}

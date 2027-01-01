@@ -1357,8 +1357,9 @@ test "dashes from a graphics state follow its list and its phase each time" {
 }
 
 test "names of resources may have digits, dots and signs" {
-    assert names_before(b"BT /F1 12 Tf (a) Tj /F2 9.5 Tf /T1_0 1 Tf /F1 8 Tf ET /A-b.c+d 3 Tf", b"Tf") == ["F1", "F2", "T1_0", "A-b.c+d"]
-    assert names_before(b"q /Im0 Do Q /Im10 Do", b"Do") == ["Im0", "Im10"]
+    assert names_before(b"BT /F1 12 Tf (a) Tj /F2 9.5 Tf /T1_0 1 Tf /F1 8 Tf ET /A-b.c+d 3 Tf", b"Tf", 9) == ["F1", "F2", "T1_0", "A-b.c+d"]
+    assert names_before(b"q /Im0 Do Q /Im10 Do", b"Do", 256) == ["Im0", "Im10"]
+    assert names_before(b"q /Im0 Do Q /Im10 Do /Im2 Do", b"Do", 2) == ["Im0", "Im10"]
 }
 
 test "a shading with the colors of a device takes the default ones of each form" {

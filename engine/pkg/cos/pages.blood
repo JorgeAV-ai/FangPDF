@@ -45,9 +45,8 @@ priv fn claimed(mut d: Doc, o: Obj) -> i64 {
     if d.get(o, "Count") is .Int(n) && n >= 0 && n <= MAX_PAGES.to_i64() { n } else { -1 }
 }
 priv fn is_flat(kids: u64, count: i64) -> bool { kids > CHECKED_KIDS && kids.to_i64() == count }
-/// Do the kids of `node` add up to its /Count?
-priv fn adds_up(mut d: Doc, node: Obj) -> bool {
-    let want = claimed(mut d, node)
+/// Do the kids of `node` add up to its /Count, `want`?
+priv fn adds_up(mut d: Doc, node: Obj, want: i64) -> bool {
     if want < 0 { return false }
     let kids = d.get(node, "Kids")
     let n = d.arr_len(kids)
@@ -65,8 +64,9 @@ priv fn adds_up(mut d: Doc, node: Obj) -> bool {
 pub fn Doc.page_count(mut d: Doc) -> u32 {
     if d.tree.count < 0 {
         let root = page_root(mut d)
-        if is_node(mut d, root) && adds_up(mut d, root) && claimed(mut d, root) > 0 {
-            d.tree.count = claimed(mut d, root)
+        let n = claimed(mut d, root)
+        if n > 0 && is_node(mut d, root) && adds_up(mut d, root, n) {
+            d.tree.count = n
         } else {
             walk_tree(mut d)
         }
@@ -109,6 +109,8 @@ priv fn descend(mut d: Doc, n: u64) -> Option<Leaf> needs { std.tasks.Tasks } {
     let id = page_root_raw(mut d)
     let node = d.resolve(id)
     let total = claimed(mut d, node)
+    // What `node` says it has.
+    let have = total
     let up = Inherited {}
     let anchor: Obj = .Null
     // Pages still to skip.
@@ -116,28 +118,31 @@ priv fn descend(mut d: Doc, n: u64) -> Option<Leaf> needs { std.tasks.Tasks } {
     let depth: u64 = 0
     // Levels in a row that were a few pages and then a node with all the rest.
     let run: u64 = 0
+    if !is_node(mut d, node) { return .None }
     loop {
-        if !is_node(mut d, node) { return .None }
         // A long way down one page at a time: there is a faster way.
         if run == SPINE_DEPTH || (d.tree.spine.ready && depth == 0) {
             run = 0
-            if ride_spine(mut d, id, total, claimed(mut d, node), left) is .Some(s) {
+            if ride_spine(mut d, id, total, have, left) is .Some(s) {
                 node = s.node
+                if !is_node(mut d, node) { return .None }
+                have = claimed(mut d, node)
                 left = s.left
                 up = overlay(up, s.up)
             }
         }
-        if !adds_up(mut d, node) { return .None }
+        if !adds_up(mut d, node, have) { return .None }
         up = inherit(mut d, node, up)
         let kids = d.get(node, "Kids")
         let m = d.arr_len(kids)
         let i: u64 = 0
-        if is_flat(m, claimed(mut d, node)) {
+        if is_flat(m, have) {
             if left >= m { return .None }
             i = left
             left = 0
         }
         let next: Obj = .Null
+        let has: i64 = 0
         while i < m {
             id = d.at_raw(kids, i)
             let k = d.resolve(id)
@@ -145,6 +150,7 @@ priv fn descend(mut d: Doc, n: u64) -> Option<Leaf> needs { std.tasks.Tasks } {
             if c < 0 { return .None }
             if left < c.to_u64() {
                 next = k
+                has = c
                 break
             }
             left -= c.to_u64()
@@ -153,11 +159,12 @@ priv fn descend(mut d: Doc, n: u64) -> Option<Leaf> needs { std.tasks.Tasks } {
         if !(next is .Dict(_)) { return .None }
         if !is_node(mut d, next) { return .Some(Leaf { obj: next, up }) }
         depth += 1
-        run = if i + 1 == m && m < 64 && claimed(mut d, next) == claimed(mut d, node) - i.to_i64() { run + 1 } else { 0 }
+        run = if i + 1 == m && m < 64 && has == have - i.to_i64() { run + 1 } else { 0 }
         // A way down that goes round in circles meets the node it passed at the last power of two.
         if next == anchor || depth > MAX_PAGES { return .None }
         if (depth & (depth - 1)) == 0 { anchor = next }
         node = next
+        have = has
     }
 }
 priv fn overlay(up: Inherited, over: Inherited) -> Inherited {

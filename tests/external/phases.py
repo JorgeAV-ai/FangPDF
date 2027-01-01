@@ -20,6 +20,7 @@ import os
 import random
 import re
 import signal
+import statistics
 import struct
 import subprocess
 import sys
@@ -144,14 +145,18 @@ def apart(a: tuple, b: tuple) -> list[int]:
 
 
 def cost(name: str, engines: tuple[Path, Path], what: list[tuple[Path, float, list[int]]]) -> None:
-    """Both engines over the same pages, one process at a time and taking turns to go first, and the best of each."""
+    """Both engines over the same pages, one process at a time and taking turns to go first. Of each, the least time and the
+    middle memory and cycles, which now and then are far less than usual."""
     rows, left = [], 0
     for i, (pdf, dpi, pages) in enumerate(what):
+        runs: list = [[], []]
         best: list = [None, None]
         for turn in range(1 + AGAIN):
             for k in (0, 1) if (i + turn) % 2 else (1, 0):
                 if got := once(engines[k], pdf, dpi, pages):
-                    best[k] = tuple(map(min, best[k], got)) if best[k] else got
+                    runs[k].append(got)
+                    s, mb, mc = zip(*runs[k])
+                    best[k] = min(s), statistics.median(mb), statistics.median(mc)
             if None in best or not apart(*best):
                 break
         if None in best:
