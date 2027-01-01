@@ -33,6 +33,12 @@ struct Dense {
     // Edges across the tile row that count more than once: where, change per row, times and nothing.
     many_all: Vec<f32> = []
     rest: Vec<f32> = []
+    // Those of both kinds that count for many: as in `down`, as in `rest`, and the steps of each.
+    some: Vec<f32> = []
+    rest_some: Vec<f32> = []
+    some_times: Vec<i32> = []
+    // Turns that those passing by on the left of the view give to the whole tile row.
+    aside: i32 = 0
     // How crowded each column of tiles is.
     count: Vec<u32> = []
     // Winding steps, 4 lines side by side.
@@ -47,7 +53,7 @@ struct Dense {
     lines: Vec<f32> = []
     keys: Vec<u32> = []
 }
-fn Dense.bytes(d: Dense) -> u64 { (d.down.cap() + d.up.cap() + d.down_all.cap() + d.up_all.cap() + d.count.cap() + d.hits.cap() + d.lines.cap() + d.keys.cap() + d.whole.cap() + d.rest.cap() + d.whole_times.cap() + d.many_all.cap()) * 4 + d.grid.cap() * 2 + d.out.cap() + d.shatter.bytes() }
+fn Dense.bytes(d: Dense) -> u64 { (d.down.cap() + d.up.cap() + d.down_all.cap() + d.up_all.cap() + d.count.cap() + d.hits.cap() + d.lines.cap() + d.keys.cap() + d.whole.cap() + d.rest.cap() + d.whole_times.cap() + d.many_all.cap() + d.some.cap() + d.rest_some.cap() + d.some_times.cap()) * 4 + d.grid.cap() * 2 + d.out.cap() + d.shatter.bytes() }
 
 /// Paints the rows of `sh` when they cross dense tiles, or answers false without touching anything.
 @overflow(wrap)
@@ -119,6 +125,10 @@ priv fn Dense.paint(mut d: Dense, e: Edges, sh: Sheet, st: Style, mut s: Scratch
     d.down_all.clear()
     d.up_all.clear()
     d.rest.clear()
+    d.some.clear()
+    d.rest_some.clear()
+    d.some_times.clear()
+    d.aside = 0
     d.whole.clear()
     d.whole_times.clear()
     d.many_all.clear()
@@ -133,6 +143,12 @@ priv fn Dense.paint(mut d: Dense, e: Edges, sh: Sheet, st: Style, mut s: Scratch
             if b.y1 > ty && b.y0 < ty + TILE { d.collect(e.heaps[0].merged.lines, e.heaps[0].merged.times, b.from.to_u64(), b.to.to_u64(), ty, tx, cols, sh) }
         }
     }
+    if d.aside != 0 {
+        let (x, top) = (sh.x0.to_f32(), ty.to_f32())
+        for v in [x, top, 0.0f32, top + 16.0] { d.some.push(v) }
+        for v in [x, top, x, top + 16.0] { d.rest_some.push(v) }
+        d.some_times.push(d.aside)
+    }
     let crowded: u64 = 0
     for c in d.count {
         if c >= DENSE { crowded += 1 }
@@ -145,7 +161,7 @@ priv fn Dense.paint(mut d: Dense, e: Edges, sh: Sheet, st: Style, mut s: Scratch
     if d.out.len() < n { d.out = Vec.filled(n, 0u8) }
     grow(mut d.hits, sh.w, 0.0f32)
     let steady = std.mem.replace(mut d.steady, Steady {})
-    steady.survey(d.whole, d.whole_times, d.rest, sh, mut s)
+    steady.survey(d.whole, d.whole_times, d.rest, d.rest_some, d.some_times, sh, mut s)
     grow(mut d.grid, power_over((sh.w * POINTS + 8) * 4), 0i16)
     for r in 0..sh.h {
         let row = (sh.y0 + r.to_i32()).to_f32()
@@ -195,6 +211,8 @@ priv fn Dense.lines4(mut d: Dense, row: f32, ty: i32, sh: Sheet, tx: i32, rule: 
     let g = d.grid.slice_mut(0, size)
     cross(d.down, 1, row, first, left, sh.w, shift, mut g)
     cross(d.up, -1, row, first, left, sh.w, shift, mut g)
+    let some: [f32] = d.some
+    for i in 0..d.some_times.len() { cross(some[i * 4..i * 4 + 4], d.some_times[i].to_i16(), row, first, left, sh.w, shift, mut g) }
     measure(mut g, sh.w, rule, t.area.view_of()[r * sh.w..(r + 1) * sh.w], mut t.sums)
 }
 
@@ -223,7 +241,9 @@ fn Dense.collect(mut d: Dense, lines: [f32], times: [i32], from: u64, to: u64, t
         let xb = if y1 <= bot { x1 } else { entry + 16.0 * slope }
         let a = (if xa < xb { xa } else { xb }) - left
         let b = (if xa < xb { xb } else { xa }) - left
-        if y0 <= top && y1 >= bot && within(xa, xb, sh.x0, sh.w) {
+        if y0 <= top && y1 >= bot && xa <= sh.x0.to_f32() && xb <= sh.x0.to_f32() {
+            d.aside += if down { some } else { -some }
+        } else if y0 <= top && y1 >= bot && within(xa, xb, sh.x0, sh.w) {
             let u = (entry - sh.x0.to_f32()) * 512.0
             let m = slope * 512.0
             for k in 0..4 { d.whole.push(v.lane(k)) }
@@ -238,7 +258,11 @@ fn Dense.collect(mut d: Dense, lines: [f32], times: [i32], from: u64, to: u64, t
             }
         } else {
             let ya = if y0 > top { y0 } else { top }
-            for _ in 0..some {
+            if some > 1 {
+                d.some.push(xa); d.some.push(ya); d.some.push(slope); d.some.push(y1)
+                d.rest_some.push(x0); d.rest_some.push(y0); d.rest_some.push(x1); d.rest_some.push(y1)
+                d.some_times.push(if down { some } else { -some })
+            } else {
                 if down {
                     d.rest.push(x0); d.rest.push(y0); d.rest.push(x1); d.rest.push(y1)
                     d.down.push(xa); d.down.push(ya); d.down.push(slope); d.down.push(y1)
@@ -373,12 +397,13 @@ const QUARTER: u64 = 512
 /// before it, which it moves past the pixel. A vector is two points of every line. The pixel is walked in
 /// four parts at once, whose starting values come from a first pass that only adds.
 ///
-/// 16 bits are enough inside a pixel (fewer than 32768 edges cross it); numbers further from zero than that
-/// cannot come back to it.
+/// 16 bits are enough inside a pixel: numbers further from zero than that hardly ever come back to it.
 @overflow(wrap)
 priv fn measure_pixel(mut g: [i16], rule: Rule, mid: i32, mut w: [i32; 4]) -> Tally requires g.len == 2048 {
     // Where dozens of things lie one on another the differences do not fit in 16 bits, and say little.
     let near = mid < 16384 && mid > -16384
+    // Numbers that do not fit in 16 bits: `w` has the rest of them, and the mean tells that they are not 0.
+    let beyond = rule == .NonZero && (mid >= 32768 * 512 || mid <= -32768 * 512)
     let zero = std.simd.i16x8.splat(0)
     let one = std.simd.i16x8.splat(1)
     let (q0, q1, q2, q3) = (zero, zero, zero, zero)
@@ -400,8 +425,9 @@ priv fn measure_pixel(mut g: [i16], rule: Rule, mid: i32, mut w: [i32; 4]) -> Ta
         let n: [i32; 4] = [0, 0, 0, 0]
         let m: [i32; 4] = [0, 0, 0, 0]
         for k in 0..4 {
-            if inside(w[k], rule) { n[k] = 512 }
-            if near { m[k] = (w[k] * 512 - mid).to_i16().to_i32() }
+            let v = w[k].to_i16().to_i32()
+            if beyond || inside(v, rule) { n[k] = 512 }
+            if near { m[k] = (v * 512 - mid).to_i16().to_i32() }
         }
         return Tally { inside: std.simd.i32x4.from_array(n), above: std.simd.i32x4.from_array(m) }
     }
@@ -443,9 +469,10 @@ priv fn measure_pixel(mut g: [i16], rule: Rule, mid: i32, mut w: [i32; 4]) -> Ta
     // Sums of winding numbers may wrap around, but the difference with the mean is small.
     let (hits, above): ([i32; 4], [i32; 4]) = ([0, 0, 0, 0], [0, 0, 0, 0])
     for k in 0..4 {
-        let far = w[k] > 32767 || w[k] < -32767
-        w[k] += last.lane(k).to_i32()
-        hits[k] = if far && !parity { 512 } else { (n.lane(k) + n.lane(k + 4)).to_i32() }
+        let by = last.lane(k).to_i32()
+        w[k] += by
+        // Edges that count for thousands may come back from there.
+        hits[k] = if beyond && by < 8192 && by > -8192 { 512 } else { (n.lane(k) + n.lane(k + 4)).to_i32() }
         if near { above[k] = (m.lane(k).to_i32() + m.lane(k + 4).to_i32() - mid).to_i16().to_i32() }
     }
     Tally { inside: std.simd.i32x4.from_array(hits), above: std.simd.i32x4.from_array(above) }
@@ -462,15 +489,32 @@ priv fn Dense.stretch(mut d: Dense, e: Edges, sh: Sheet, st: Style, c: u64, f: u
     let sub = Sheet { x0, y0: sh.y0, w, h: sh.h, stride: w + 2, words: 0 }
     d.lines.clear()
     d.keys.clear()
-    let src: [f32] = e.lines
-    let known = e.keys.len() == src.len / 4
     let bot = sh.y0 + sh.h.to_i32()
-    for b in e.bins {
-        if b.y1 <= sh.y0 || b.y0 >= bot { continue }
-        for i in b.from.to_u64()..b.to.to_u64() {
-            if touches(src, i, sh.y0.to_f32(), bot.to_f32(), x0.to_f32(), x1.to_f32()) {
-                for k in 0..4 { d.lines.push(src[i * 4 + k]) }
-                d.keys.push(if known { e.keys[i] } else { i.to_u32() })
+    if !e.heaps.is_empty() && !e.heaps[0].merged.bins.is_empty() {
+        // Few edges come here, each as many times as it counts; going over all of them again would take far longer.
+        let src: [f32] = e.heaps[0].merged.lines
+        for b in e.heaps[0].merged.bins {
+            if b.y1 <= sh.y0 || b.y0 >= bot { continue }
+            for i in b.from.to_u64()..b.to.to_u64() {
+                if !touches(src, i, sh.y0.to_f32(), bot.to_f32(), x0.to_f32(), x1.to_f32()) { continue }
+                let n = e.heaps[0].merged.times[i]
+                let o: u64 = if n > 0 { 0 } else { 2 }
+                for _ in 0..(if n > 0 { n } else { -n }) {
+                    for k in 0..4 { d.lines.push(src[i * 4 + ((k + o) & 3)]) }
+                    d.keys.push(d.keys.len().to_u32())
+                }
+            }
+        }
+    } else {
+        let src: [f32] = e.lines
+        let known = e.keys.len() == src.len / 4
+        for b in e.bins {
+            if b.y1 <= sh.y0 || b.y0 >= bot { continue }
+            for i in b.from.to_u64()..b.to.to_u64() {
+                if touches(src, i, sh.y0.to_f32(), bot.to_f32(), x0.to_f32(), x1.to_f32()) {
+                    for k in 0..4 { d.lines.push(src[i * 4 + k]) }
+                    d.keys.push(if known { e.keys[i] } else { i.to_u32() })
+                }
             }
         }
     }

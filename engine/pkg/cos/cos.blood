@@ -23,6 +23,8 @@ pub struct Doc {
     priv stms: Vec<ObjStm>
     priv stm_index: Sparse
     priv stm_bytes: u64
+    /// Objects of object streams given up for having too many values.
+    priv bursts: u32
     priv crypt: Crypt
     /// In UTF-8, user's or owner's; empty if there is none.
     priv password: Vec<u8>
@@ -68,7 +70,7 @@ pub fn Doc.open_with(data: [u8], password: [u8]) -> Doc needs { std.tasks.Tasks 
 pub fn Doc.twin(d: Doc, pool: Option<view Pool>) -> Doc {
     Doc {
         data: d.data, trailer: d.trailer, ar: d.ar.clone(), xr: twin_xref(d.xr), trailers: d.trailers.clone(), base: d.base, slots: d.slots.clone(),
-        stms: d.stms.clone(), stm_index: d.stm_index.clone(), stm_bytes: d.stm_bytes, crypt: d.crypt.clone(), password: d.password.clone(), scan: d.scan.clone(),
+        stms: d.stms.clone(), stm_index: d.stm_index.clone(), stm_bytes: d.stm_bytes, bursts: d.bursts, crypt: d.crypt.clone(), password: d.password.clone(), scan: d.scan.clone(),
         repaired: d.repaired, tree: twin_tree(d.tree), oc: d.oc.clone(), end_from: d.end_from, end_at: d.end_at, nest: d.nest, worked: d.worked.clone(), pool,
     }
 }

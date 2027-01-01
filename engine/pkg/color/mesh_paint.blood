@@ -437,6 +437,10 @@ const NO_VERTEX: u64 = 0xffff_ffff_ffff_ffff
     let qy = (box.y0.to_i64() + line.to_i64()) * 256 + 128
     let rest = bits
     let done: u64 = 0
+    // Pixels in a row are mostly of the same triangle, whose corners need looking up only once.
+    let last: u64 = 2
+    let inv: f32 = 0.0
+    let (ka, kb, kc): ([f32; 3], [f32; 3], [f32; 3]) = ([0.0; 3], [0.0; 3], [0.0; 3])
     while rest != 0 {
         let k = rest.trailing_zeros()
         rest &= rest - 1
@@ -468,13 +472,16 @@ const NO_VERTEX: u64 = 0xffff_ffff_ffff_ffff
             wc = e2
             area = lower
         }
-        let inv = 1.0 / area.to_f32()
+        if which != last {
+            last = which
+            inv = 1.0 / area.to_f32()
+            ka = vertex_color(m, b, v[which])
+            kb = vertex_color(m, b, v[which + 1])
+            kc = vertex_color(m, b, v[which + 2])
+        }
         let p = wa.to_f32() * inv
         let q = wb.to_f32() * inv
         let s = wc.to_f32() * inv
-        let ka = vertex_color(m, b, v[which])
-        let kb = vertex_color(m, b, v[which + 1])
-        let kc = vertex_color(m, b, v[which + 2])
         let c: [f32; 3] = [p * ka[0] + q * kb[0] + s * kc[0], p * ka[1] + q * kb[1] + s * kc[1], p * ka[2] + q * kb[2] + s * kc[2]]
         let at = (line * box.w().to_u64() + first + k) * 4
         out[at] = c[0]

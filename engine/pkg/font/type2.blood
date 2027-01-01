@@ -6,6 +6,14 @@ const T2_CALLS: u64 = 12
 /// Operators per glyph. Nested subroutines can multiply the work of a small file without end.
 const T2_STEPS: u32 = 200000
 const T2_SEGMENTS: u32 = 100000
+/// Operators that may go by without drawing: this many, and some more for every segment drawn. A glyph has a few hints and a
+/// move for each contour.
+const T2_IDLE: u32 = 16384
+const T2_IDLE_EACH: u32 = 16
+
+/// Has a charstring done enough, with `steps` left of [[T2_STEPS]]?
+@inline(always) @overflow(wrap)
+priv fn t2_enough(steps: u32, segments: u32) -> bool { steps == 0 || segments > T2_SEGMENTS || T2_STEPS - steps > T2_IDLE + segments * T2_IDLE_EACH }
 
 /// The point, the contour and the map to ems, shared by both kinds of charstring.
 priv struct Pen { x: f64 = 0.0, y: f64 = 0.0, open: bool = false, m: Xform = MILLI, segments: u32 = 0 }
@@ -110,7 +118,7 @@ priv fn type2_run(d: [u8], c: Cff, fd: Fd, gid: u32, ox: f64, oy: f64, width_onl
             continue
         }
         steps -= 1
-        if steps == 0 || p.segments > T2_SEGMENTS { break }
+        if t2_enough(steps, p.segments) { break }
         // The first operator that clears the stack may have the width under its arguments.
         if !settled {
             let extra = match b {

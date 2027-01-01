@@ -107,7 +107,14 @@ pub fn ascii85(input: [u8], max_out: u64, mut out: Vec<u8>) -> bool {
             break
         }
         if c == 'z' && count == 0 {
-            push_be(mut out, 0, 4)
+            // Long blanks come as one after another.
+            let from = i - 1
+            while n >= 8 && i <= n - 8 && std.bytes.load_u64_le(input, i) == 0x7a7a_7a7a_7a7a_7a7a { i += 8 }
+            while i < n && input[i] == 'z' { i += 1 }
+            let left = limit - (out.len() - base)
+            // One group past the limit, as the others do, tells that it does not fit.
+            let zeros = std.num.min((i - from) * 4, left / 4 * 4 + 4)
+            out.resize_u8(out.len() + zeros, 0)
             continue
         }
         if c < '!' || c > 'u' {

@@ -88,9 +88,11 @@ pub fn merge_try(lines: [f32], marks: [u32]) -> (u64, u64) {
     (n, merge_part(lines, marks, 0).times.len())
 }
 
-/// All the parts in one.
+/// All the parts in one. What all edges count is divided by what it has in common, which leaves the same points inside: with the
+/// rule of `wind`, where only 0 is outside, and with the other too as long as it is odd. Lines gone over thousands of times would
+/// otherwise make numbers that do not fit where they are added.
 @overflow(wrap)
-pub fn merge_all(parts: [Merged]) -> Merged {
+pub fn merge_all(parts: [Merged], wind: bool) -> Merged {
     let out = Merged {}
     let n: u64 = 0
     for p in parts { n += p.times.len() }
@@ -102,5 +104,14 @@ pub fn merge_all(parts: [Merged]) -> Merged {
         for v in p.lines { out.lines.push(v) }
         for v in p.times { out.times.push(v) }
     }
+    let common: u32 = 0
+    for v in out.times {
+        let (a, b) = (v.unsigned_abs(), common)
+        while b != 0 { let c = a % b; a = b; b = c }
+        common = a
+        if common == 1 { break }
+    }
+    if !wind { while common != 0 && common & 1 == 0 { common >>= 1 } }
+    if common > 1 { let by = common.to_i32(); for i in 0..out.times.len() { out.times[i] = out.times[i] / by } }
     out
 }

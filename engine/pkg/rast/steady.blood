@@ -17,6 +17,8 @@ struct Steady {
     area: Vec<f32> = []
     /// Where the slope of the running sums changes, for edges that cross many pixels of a row; all zero between calls.
     bends: Vec<f64> = []
+    /// A sheet for the edges that count for many; all zero between calls.
+    once: Vec<f32> = []
     /// Per pixel: points inside, windings above the mean, and the sums of their products (inside x inside, inside x above, above x above).
     sums: Vec<f32> = []
     /// Running totals along the row of the three spreads.
@@ -27,9 +29,10 @@ struct Steady {
 @derive(Copy) struct Tally { inside: simd<i32, 4>, above: simd<i32, 4> }
 
 /// Fills `area` with the exact mean winding number of every pixel of `sh`. The edges of `whole` cross all its rows without
-/// leaving it and count as many times as `times` says, less than 0 when they head up; those of `rest` may not.
+/// leaving it and count as many times as `times` says, less than 0 when they head up; those of `rest` may not, and neither those of
+/// `some`, which head down and count as `many` says.
 @overflow(wrap)
-fn Steady.survey(mut t: Steady, whole: [f32], times: [f32], rest: [f32], sh: Sheet, mut s: Scratch) {
+fn Steady.survey(mut t: Steady, whole: [f32], times: [f32], rest: [f32], some: [f32], many: [i32], sh: Sheet, mut s: Scratch) {
     let flat = Sheet { words: 0, ..sh }
     let n = sh.w * sh.h
     grow(mut s.cells, sh.stride * sh.h + 4, 0.0f32)
@@ -38,6 +41,7 @@ fn Steady.survey(mut t: Steady, whole: [f32], times: [f32], rest: [f32], sh: She
     let acc = s.cells.slice_mut(0, sh.stride * sh.h + 4)
     let none: [u64; 1] = [0]
     add_edges_plain(rest, 0, rest.len / 4, flat, mut acc, mut none)
+    steady_many(some, many, flat, mut acc, mut t.once)
     grow(mut t.bends, sh.stride * sh.h, 0.0f64)
     let bends = t.bends.slice_mut(0, sh.stride * sh.h)
     steady_sweep(whole, times, sh, mut acc, mut bends)
@@ -54,6 +58,37 @@ fn Steady.survey(mut t: Steady, whole: [f32], times: [f32], rest: [f32], sh: She
     }
     std.slice.fill(mut acc, 0.0f32)
     std.slice.fill(mut bends, 0.0f64)
+}
+
+/// Adds edges that count for many. Each goes in once, along with its neighbors of the same count, and what they give is multiplied.
+@overflow(wrap)
+priv fn steady_many(lines: [f32], many: [i32], sh: Sheet, mut acc: [f32], mut once: Vec<f32>) {
+    let none: [u64; 1] = [0]
+    let i: u64 = 0
+    while i < many.len {
+        let to = i + 1
+        while to < many.len && many[to] == many[i] { to += 1 }
+        let (n, by) = (sh.stride * sh.h, many[i].to_f32())
+        let times = std.num.max(many[i], -many[i]).to_u64()
+        if times * (to - i) * 16 < n {
+            // So few that going over the whole sheet would take longer.
+            for _ in 0..times {
+                if by > 0.0 { add_edges_plain(lines, i, to, sh, mut acc, mut none) } else {
+                    for k in i..to {
+                        let v: [f32; 4] = [lines[k * 4 + 2], lines[k * 4 + 3], lines[k * 4], lines[k * 4 + 1]]
+                        add_edges_plain(v, 0, 1, sh, mut acc, mut none)
+                    }
+                }
+            }
+        } else {
+            grow(mut once, n + 4, 0.0f32)
+            let cells = once.slice_mut(0, n + 4)
+            add_edges_plain(lines, i, to, sh, mut cells, mut none)
+            for k in 0..n { acc[k] += cells[k] * by }
+            std.slice.fill(mut cells, 0.0f32)
+        }
+        i = to
+    }
 }
 
 /// Adds the areas right of edges that cross every row of `sh` without leaving it. Where they cross is worked out in f64: with

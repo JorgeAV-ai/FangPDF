@@ -85,6 +85,9 @@ pub struct Ctx {
     spaces: Vec<color.Space>,
     /// Memory for the functions of those spaces.
     tints: color.Work = color.Work.new(),
+    // The last inks worked out, each at the place its numbers give.
+    hues: Vec<Hue> = [],
+    hues_made: u64 = 0,
     /// The color that each one begins with, once it has been asked for.
     starts: Map<u32, [f32; 3]>,
     space_ids: Map<u64, u32>,
@@ -1508,7 +1511,47 @@ fn Ctx.set_color(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, old: Ink, n: [f64], n
     }
     let want = c.spaces[k].comps().to_u64()
     if n.len() < want { return old }
-    Ink { space: old.space, rgb: c.spaces[k].rgb_with(n[n.len() - want..n.len()], mut c.tints), none: c.spaces[k] is .Tint { none: true, .. } }
+    let .Tint { none, .. } = c.spaces[k] else { return Ink { space: old.space, rgb: c.spaces[k].rgb_with(n[n.len() - want..n.len()], mut c.tints) } }
+    Ink { space: old.space, rgb: c.hue(old.space, n[n.len() - want..n.len()]), none: none }
+}
+
+/// An ink that was worked out, to find it when it is asked for again.
+struct Hue { space: u32 = NONE, n: Vec<f64> = [], rgb: [f32; 3] = [0.0, 0.0, 0.0] }
+/// Places for them: these to begin with, and four times as many whenever more than that have been worked out.
+const HUES_FEW: u64 = 32
+const HUES: u64 = 2048
+fn same_hue(h: Hue, space: u32, n: [f64]) -> bool {
+    if h.space != space || h.n.len() != n.len() { return false }
+    for i in 0..n.len() { if h.n[i].to_bits() != n[i].to_bits() { return false } }
+    true
+}
+
+/// The color of some amounts of spot inks. Their functions may take long, and pages go back and forth between a few colors.
+@overflow(wrap)
+fn Ctx.hue(mut c: Ctx, space: u32, n: [f64]) -> [f32; 3] {
+    let h = space.to_u64()
+    for v in n { h = (h ^ v.to_bits()) * 0x9e37_79b9_7f4a_7c15; h ^= h >> 32 }
+    if c.hues.is_empty() || (c.hues_made > c.hues.len() && c.hues.len() < HUES) {
+        let size = if c.hues.is_empty() { HUES_FEW } else { c.hues.len() * 4 }
+        c.hues = []
+        for _ in 0..size { c.hues.push(Hue {}) }
+    }
+    let at = h % (c.hues.len() / 2) * 2
+    // Two places for each, the last one asked for first.
+    if same_hue(c.hues[at], space, n) { return c.hues[at].rgb }
+    let found = same_hue(c.hues[at + 1], space, n)
+    let first = std.mem.replace(mut c.hues[at], Hue {})
+    if found {
+        c.hues[at] = std.mem.replace(mut c.hues[at + 1], move first)
+        return c.hues[at].rgb
+    }
+    c.hues[at + 1] = move first
+    c.hues_made += 1
+    let rgb = c.spaces[space.to_u64()].rgb_with(n, mut c.tints)
+    let kept: Vec<f64> = []
+    for v in n { kept.push(v) }
+    c.hues[at] = Hue { space: space, n: move kept, rgb: rgb }
+    rgb
 }
 
 fn device_ink(mut c: Ctx, space: u32, n: [f64]) -> Ink { let k = c.device[space.to_u64()]; Ink { space: k, rgb: c.spaces[k.to_u64()].rgb_with(n, mut c.tints) } }

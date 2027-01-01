@@ -20,7 +20,7 @@ fn merged_of(e: Edges) -> Merged {
     let marks = Vec.filled(e.lines.len() / 4, 0u32)
     merge_marks(e.lines, mut marks.slice_mut(0, e.lines.len() / 4))
     let parts: Vec<Merged> = [merge_part(e.lines, marks, k) for k in 0..MERGE_PARTS]
-    merge_all(parts)
+    merge_all(parts, false)
 }
 
 test "equal edges put together leave every winding number as it was" {
@@ -87,4 +87,36 @@ fn comes_back(p: geo.Path) -> bool {
 test "the first part tells whether edges come back" {
     assert comes_back(fans_again(true))
     assert !comes_back(fans(true))
+}
+
+test "lines gone over tens of thousands of times leave the holes empty" {
+    for wind in [true, false] {
+        let e = flatten(fans(true), geo.Mat.identity(), 0.05)
+        // A frame around a hole, each of whose sides counts for many.
+        let p = geo.Path.new()
+        p.move_to(0.0, 0.0); p.line_to(32.0, 0.0); p.line_to(32.0, 32.0); p.line_to(0.0, 32.0); p.close()
+        p.move_to(4.0, 4.0); p.line_to(4.0, 28.0); p.line_to(28.0, 28.0); p.line_to(28.0, 4.0); p.close()
+        let f = flatten(p, geo.Mat.identity(), 0.05)
+        let parts: Vec<Merged> = [Merged { lines: f.lines.clone(), times: [30000i32; 8].to_vec() }, Merged { lines: e.lines.clone(), times: Vec.filled(e.lines.len() / 4, 45000i32) }]
+        let all = merge_all(parts, wind)
+        // 30000 and 45000 have 15000 in common, of which 1875 is odd.
+        let by: i32 = if wind { 15000 } else { 1875 }
+        assert std.num.max(all.times[0], -all.times[0]) * by == 30000
+    }
+}
+
+test "what passes by on the left of a crowd counts as if it were at the border" {
+    let moved = geo.Mat { e: -12.0, ..geo.Mat.identity() }
+    for rule in [Rule.NonZero, Rule.EvenOdd] {
+        // Frames whose left side is out of the view, by little or by far, and one that is all out of it.
+        let (near, far) = (fans(true), fans(true))
+        for i in 0..301 {
+            let x = (i % 10).to_f64()
+            near.move_to(11.0, 0.0); near.line_to(40.0, 0.0); near.line_to(40.0, 32.0); near.line_to(11.0, 32.0); near.close()
+            far.move_to(x, 0.0); far.line_to(40.0, 0.0); far.line_to(40.0, 32.0); far.line_to(x, 32.0); far.close()
+            far.move_to(x, 0.0); far.line_to(x + 1.0, 0.0); far.line_to(x + 1.0, 32.0); far.line_to(x, 32.0); far.close()
+        }
+        let (a, b) = (flatten(near, moved, 0.05), flatten(far, moved, 0.05))
+        assert most_apart(banded(a, rule, 20, 32, 16), banded(b, rule, 20, 32, 16)) <= 1
+    }
 }

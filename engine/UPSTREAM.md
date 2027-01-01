@@ -62,5 +62,12 @@ Changes made here:
 - `pkg/engine/tape.blood`, `reel.blood`: long comments are skipped at once.
 - `pkg/engine/band.blood`, `blend.blood`, `knock.blood`: soft masks of a single figure are not painted, and blend modes and knockout
   groups take fewer steps per pixel.
+- `pkg/rast/dense.blood`, `steady.blood`, `merge.blood`: edges that count for many are added once in every tile, and windings past
+  16 bits no longer fill holes.
+- `pkg/font/type2.blood`, `type1_run.blood`: glyphs that go on without drawing are left sooner.
+- `pkg/cos/load.blood`: after an object with too many values, the next ones of object streams may have half as many.
+- `pkg/engine/interp.blood`, `notes.blood`, `pkg/color/mesh_paint.blood`, `pkg/codec/text_filters.blood`: colors of spot inks are
+  remembered, equal lines under a text are drawn 16 times at most, corners of meshes are looked up once a row, and runs of `z` are
+  written at once.
 
 The list is not complete: `git log -- engine` has every change since the copy.

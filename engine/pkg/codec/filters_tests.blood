@@ -234,3 +234,20 @@ test "predictors survive senseless numbers" {
     let none: Vec<u8> = []
     assert unpredict(mut none, 15, 3, 8, 10) && unpredict(mut none, 2, 3, 8, 10) && none.len() == 0
 }
+
+test "long runs of z are as many zeros, up to the limit" {
+    for n in [1u64, 7, 8, 9, 25, 1000] {
+        let s: Vec<u8> = Vec.filled(n, 'z')
+        s.push_bytes(b"!!\"~>")
+        let out: Vec<u8> = []
+        assert ascii85(s, 100000, mut out)
+        assert out.len() == n * 4 + 2
+        for i in 0..n * 4 { assert out[i] == 0 }
+        // What does not fit is left out and said.
+        let few: Vec<u8> = [7]
+        assert !ascii85(s, 3, mut few) && few.len() == 4 && few[3] == 0
+        let even: Vec<u8> = []
+        let _ = ascii85(s, n * 4, mut even)
+        assert even.len() == n * 4
+    }
+}

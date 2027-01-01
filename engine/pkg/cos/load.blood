@@ -40,7 +40,7 @@ priv const VALUES_MOST: u64 = 1 << 23
 priv fn new_doc(data: [u8]) -> Doc {
     Doc {
         data, trailer: .Null, ar: new_arena(), xr: Xref { secs: [], rows: [], bufs: [], words: [], dense: [] }, trailers: [], base: 0,
-        slots: Slots { top: [], cells: [] }, stms: [], stm_index: Sparse { top: [], cells: [] }, stm_bytes: 0,
+        slots: Slots { top: [], cells: [] }, stms: [], stm_index: Sparse { top: [], cells: [] }, stm_bytes: 0, bursts: 0,
         crypt: no_crypt(), password: [], scan: new_scan(), repaired: false, tree: new_tree(), oc: OcConfig { ready: false, any: false, hidden: Map.new() },
         end_from: 1, end_at: 0, nest: 0, worked: Map.new(), pool: .None,
     }
@@ -148,11 +148,13 @@ priv fn load_packed(mut d: Doc, num: u32, stm: u32, idx: u64) -> Option<Obj> {
             if long && arena_bytes(d.ar) > ARENA_MOST { return .Some(.Null) }
             // An object is read with nothing else half read, so all the values open are its own.
             let any = d.ar.most
-            if long { d.ar.most = VALUES_MOST }
+            if long { d.ar.most = VALUES_MOST >> std.num.min(d.bursts, 16).to_u64() }
             let (v, end) = parse_packed(d.stms, k, i, mut d.ar)
             d.ar.most = any
             if d.ar.burst {
                 d.ar.burst = false
+                // A file with one such object may have hundreds: each gets half as far as the last.
+                d.bursts += 1
                 let to = mark(d.ar)
                 d.forget(from, to)
                 return .Some(.Null)

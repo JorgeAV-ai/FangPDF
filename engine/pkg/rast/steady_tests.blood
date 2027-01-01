@@ -45,7 +45,7 @@ test "areas of rows of tiles are exact" {
     assert d.rest.len() > 100
     let k = Scratch.new()
     let t = Steady {}
-    t.survey(d.whole, d.whole_times, d.rest, sh, mut k)
+    t.survey(d.whole, d.whole_times, d.rest, d.rest_some, d.some_times, sh, mut k)
     let worst: f64 = 0.0
     for y in 0..16 {
         for x in 0..1008 {
@@ -56,6 +56,37 @@ test "areas of rows of tiles are exact" {
     assert worst < 0.0002
     for v in k.cells { assert v == 0.0 }
     for v in t.bends { assert v == 0.0 }
+}
+
+test "edges that count for many are like as many edges" {
+    let s: u64 = 9
+    let l: Vec<f32> = []
+    let times: Vec<i32> = []
+    let all: Vec<f32> = []
+    for i in 0..60 {
+        let x0 = (rnd(mut s) * 1000.0).to_f32() + 4.0
+        let x1 = (rnd(mut s) * 1000.0).to_f32() + 4.0
+        // Across the whole row of tiles, or from inside it, or out of the view.
+        let y0: f32 = if i % 3 == 0 { 120.0 } else { 146.0 + (i % 5).to_f32() }
+        if i % 7 == 0 { x1 = -3.0 }
+        let n: i32 = if i % 4 == 0 { 3 } else if i % 4 == 1 { -2 } else if i % 4 == 2 { 2000 } else { -1700 }
+        for v in [x0, y0, x1, 170.0] { l.push(v) }
+        times.push(n)
+        for _ in 0..(if n > 0 { n } else { -n }) { for v in (if n > 0 { [x0, y0, x1, 170.0f32] } else { [x1, 170.0f32, x0, y0] }) { all.push(v) } }
+    }
+    let sh = Sheet { x0: 0, y0: 144, w: 1008, h: 16, stride: 1010, words: 0 }
+    let k = Scratch.new()
+    let (d, t) = (Dense {}, Steady {})
+    d.count = Vec.filled(63, 0u32)
+    d.collect(l, times, 0, times.len(), 144, 0, 63, sh)
+    t.survey(d.whole, d.whole_times, d.rest, d.rest_some, d.some_times, sh, mut k)
+    let (e, u) = (Dense {}, Steady {})
+    e.count = Vec.filled(63, 0u32)
+    e.collect(all, [], 0, all.len() / 4, 144, 0, 63, sh)
+    u.survey(e.whole, e.whole_times, e.rest, e.rest_some, e.some_times, sh, mut k)
+    assert d.some_times.len() > 10 && e.some_times.is_empty() && d.count == e.count
+    for i in 0..16128u64 { assert std.f32.abs(t.area[i] - u.area[i]) < 0.5 }
+    for v in t.once { assert v == 0.0 }
 }
 
 /// Two fans of needles side by side, that hide one another a little. Far fewer lines than needles, and yet close.

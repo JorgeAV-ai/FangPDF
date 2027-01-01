@@ -72,7 +72,7 @@ priv fn t1_run(d: [u8], t: Type1, gid: u32, ox: f64, oy: f64, width_only: bool, 
             continue
         }
         steps -= 1
-        if steps == 0 || p.segments > T2_SEGMENTS { break }
+        if t2_enough(steps, p.segments) { break }
         match b {
             1 | 3 => { n = 0 }
             4 | 21 | 22 => {

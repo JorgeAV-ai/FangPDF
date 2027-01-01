@@ -4,6 +4,8 @@ namespace engine
 
 /// Characters all the fields of a page may show.
 const NOTE_TEXT: u64 = 200_000
+/// Lines under the same piece of text that are drawn: one over another they only make their soft edges hard.
+const NOTE_COPIES: u32 = 16
 /// Bytes of content one of them may take: a file can name the same long list again and again.
 const NOTE_CONTENT: u64 = 4_194_304
 
@@ -182,7 +184,13 @@ fn Ctx.note(mut c: Ctx, mut d: cos.Doc, mut form: NoteForm, a: cos.Obj, kind: st
         s.blend = .Multiply
     } else if kind == "Underline" || kind == "StrikeOut" || kind == "Squiggly" {
         let _ = note_color(mut d, mut b, a, "C", true)
+        // All in one color, so the order says nothing, and after some copies of a line one more changes nothing.
+        let seen: Map<str, u32> = Map.new()
         for q in note_quads(mut d, a, r) {
+            let key = "${q[0]} ${q[1]} ${q[4]} ${q[5]} ${q[6]} ${q[7]}"
+            let times = seen.get_cloned(key) ?? 0
+            if times >= NOTE_COPIES { continue }
+            seen.insert(key, times + 1)
             // Along the text and up from its lower edge.
             let (ax, ay) = (q[6] - q[4], q[7] - q[5])
             let (hx, hy) = (q[0] - q[4], q[1] - q[5])
