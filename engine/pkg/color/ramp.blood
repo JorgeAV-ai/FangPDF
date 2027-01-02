@@ -5,7 +5,9 @@ const RAMP: u64 = 1024
 /// Largest error accepted between two entries, in 0..1.
 const RAMP_ERROR: f32 = 0.0015
 /// With more places to look at than this, every color is computed: a few pieces inside others make millions.
-const KNOTS: u64 = 1 << 16
+const KNOTS: u64 = 1 << 17
+/// Those that are looked at together.
+const KNOTS_ONCE: u64 = 1024
 
 /// sRGB of `func` (through its color space) on `RAMP` + 1 even points of t0..t1. `rough[i]` marks the cells where straight
 /// lines are not good enough; those colors are computed one by one.
@@ -112,29 +114,46 @@ pub fn Ramp.new(func: Func, space: Space, t0: f64, t1: f64) -> Ramp {
     }
     // Does the color change by more than the accepted error in a small fraction of a cell around them?
     let near: Vec<f64> = []
-    for k in ks { let p = (k - t0) * r.scale; if p >= 0.0 && p <= RAMP.to_f64() { near.push(k) } }
     let e = (t1 - t0) / RAMP.to_f64() / 64.0
-    let m = near.len()
-    if m == 0 { return r }
-    ts.clear()
-    for d in [0.0 - e, 0.0, e] { for k in near { ts.push(k + d) } }
-    provide { Jit.Off } { shade_many(func, space, ts, 3 * m, mut ws, mut c) }
-    for q in 0..m {
-        let jumps = false
-        for k in 0..3u64 {
-            let v = c[3 * m * k + m + q]
-            if (c[3 * m * k + q] - v).abs() > RAMP_ERROR || (c[3 * m * k + 2 * m + q] - v).abs() > RAMP_ERROR { jumps = true }
+    let from: u64 = 0
+    while from < ks.len() {
+        // A few at a time: all their colors together would take far more than the table.
+        near.clear()
+        while from < ks.len() && near.len() < KNOTS_ONCE {
+            let p = (ks[from] - t0) * r.scale
+            if p >= 0.0 && p <= RAMP.to_f64() {
+                let i = std.num.min(p.to_u64(), RAMP - 1)
+                // What is rough already stays so.
+                if !(r.rough[i] && (p != i.to_f64() || i == 0 || r.rough[i - 1])) { near.push(ks[from]) }
+            }
+            from += 1
         }
-        if !jumps { continue }
-        // Smooth on both sides of the cell means that the function only bends here, or not even that.
-        let p = (near[q] - t0) * r.scale
-        let i = std.num.min(p.to_u64(), RAMP - 1)
-        r.rough[i] = true
-        // A knot on the line between two cells touches both.
-        if p == i.to_f64() && i > 0 { r.rough[i - 1] = true }
-        r.any = true
+        let m = near.len()
+        if m == 0 { continue }
+        ts.clear()
+        for d in [0.0 - e, 0.0, e] { for k in near { ts.push(k + d) } }
+        provide { Jit.Off } { shade_many(func, space, ts, 3 * m, mut ws, mut c) }
+        for q in 0..m {
+            let jumps = false
+            for k in 0..3u64 {
+                let v = c[3 * m * k + m + q]
+                if (c[3 * m * k + q] - v).abs() > RAMP_ERROR || (c[3 * m * k + 2 * m + q] - v).abs() > RAMP_ERROR { jumps = true }
+            }
+            if !jumps { continue }
+            // Smooth on both sides of the cell means that the function only bends here, or not even that.
+            let p = (near[q] - t0) * r.scale
+            let i = std.num.min(p.to_u64(), RAMP - 1)
+            r.rough[i] = true
+            // A knot on the line between two cells touches both.
+            if p == i.to_f64() && i > 0 { r.rough[i - 1] = true }
+            r.any = true
+        }
     }
     r
+}
+/// A table with nothing in it: every color is computed. Cheaper than [[Ramp.new]] when there are only a few to paint.
+pub fn Ramp.bare(t0: f64, t1: f64) -> Ramp {
+    Ramp { t0: t0, t1: t1, scale: if t1 != t0 { RAMP.to_f64() / (t1 - t0) } else { 0.0 }, rgb: [], rough: Vec.filled(RAMP, true), any: true }
 }
 priv fn exact_color(func: Func, space: Space, t: f64) -> [f32; 3] {
     let y: Vec<f64> = []

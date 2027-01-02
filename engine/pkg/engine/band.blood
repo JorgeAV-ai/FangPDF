@@ -164,6 +164,7 @@ fn sample_with(t: Texture, inv_: geo.Mat, taps: u32, bilinear: bool, box: geo.IR
     if taps > 1 && !bilinear && !t.wrap { near_seen(t, inv_, std.num.clamp(taps, 1, 8).to_u64(), false, box, [], mut kern, mut out); return }
     let n = std.num.clamp(taps, 1, 8).to_u64()
     if bilinear && !t.wrap && inv_.b == 0.0 && inv_.c == 0.0 { sample_smooth(t, inv_, n, box, mut out); return }
+    if bilinear && !t.wrap && inv_.a == 0.0 && inv_.d == 0.0 { let (one, m) = t.turned(inv_, box); sample_smooth(one, m, n, box, mut out); return }
     out.clear()
     out.reserve(area4(box))
     let inv = 1.0 / (n * n).to_f64()
@@ -302,6 +303,7 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
             .Quad(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); sample_quad(t, u.inv, m, mut rows) } else { rows.clear() },
             .Same(u) => if book.sources[u.texture.to_u64()] is .Texture(tb) { let t = tb.view(); same_rows(t, u, b, mut rows) } else { rows.clear() },
             .Fine(u) => paint_fine(book, u, b, mut rows, mut wk),
+            .Proof(p) => paint_proof(book, p.view(), b, mut rows, mut wk),
             .Film(g, tint) => film_rows(g.view(), if tint { .Some(it.rgb) } else { .None }, b, mut rows),
             .Web(v) => web_rows(v, it.rgb, b, mut rows),
             .Frieze(g) => frieze_rows(g, b, mut rows),
@@ -361,10 +363,8 @@ fn paint(book: Book, it: Item, m: rast.Mask, form: rast.Mask, mut layer: Layer, 
 /// worked out for the whole band.
 fn soft_mask(book: Book, id: u32, band: geo.IRect, part: geo.IRect, mut w: Worker) -> u64 needs { color.Jit } {
     let box = part
-    let old = MISSING_MASK
-    for i in 0..w.smasks.len() {
-        if w.smasks[i].id == id { if holds(w.smasks[i].mask.box, part) { return i }; old = i; box = band }
-    }
+    let i = mask_place(w.smasks, id)
+    if i < w.smasks.len() && w.smasks[i].id == id { if holds(w.smasks[i].mask.box, part) { return i }; box = band }
     let sm = book.smasks[id.to_u64()]
     let out = if sm.step > 1 {
         let low = coarse_box(box, sm.step)
@@ -375,12 +375,21 @@ fn soft_mask(book: Book, id: u32, band: geo.IRect, part: geo.IRect, mut w: Worke
         let k = soft_mask(book, sm.parent, band, box, mut w)
         m.intersect(w.smasks[k].mask)
     }
-    if old != MISSING_MASK { w.smasks[old] = ClipEntry { id: id, mask: move m }; return old }
-    w.smasks.push(ClipEntry { id: id, mask: move m })
-    w.smasks.len() - 1
+    // What it took may have brought others.
+    i = mask_place(w.smasks, id)
+    if i < w.smasks.len() && w.smasks[i].id == id { w.smasks[i] = ClipEntry { id: id, mask: move m } } else { w.smasks.insert(i, ClipEntry { id: id, mask: move m }) catch { _ => () } }
+    i
 }
 
-const MISSING_MASK: u64 = std.u64.MAX
+/// Where `id` is in `v`, or where it would go: they are in order, and nearly always come so. A page may have one for each of its
+/// thousands of images.
+fn mask_place(v: Vec<ClipEntry>, id: u32) -> u64 {
+    let hi = v.len()
+    if hi == 0 || v[hi - 1].id < id { return hi }
+    let lo: u64 = 0
+    while lo < hi { let m = (lo + hi) / 2; if v[m].id < id { lo = m + 1 } else { hi = m } }
+    lo
+}
 fn holds(a: geo.IRect, b: geo.IRect) -> bool { b.x0 >= a.x0 && b.y0 >= a.y0 && b.x1 <= a.x1 && b.y1 <= a.y1 }
 
 /// The pixels `step` times as big that interpolating over `b` takes.

@@ -353,9 +353,41 @@ const S7: f64 = -3.132466742105379e-39
     let f = std.f64.floor(x)
     if x - f >= 0.5 { f + 1.0 } else { f }
 }
+/// Tangent of 22.5 degrees.
+const T_EIGHTH: f64 = 0.41421356237309503
+/// atan(x) in degrees = x (the last one + the one before x^2 + ...) for |x| <= `T_EIGHTH`.
+const ATAN_COEF: [f64; 12] = [
+    -1.020088122310942,
+    2.1751714249750154,
+    -2.884871029096118,
+    3.350007882807281,
+    -3.817589282035616,
+    4.407217254722591,
+    -5.208700187133716,
+    6.366197513713131,
+    -8.185111355305114,
+    11.459155902582566,
+    -19.098593171027318,
+    57.29577951308232,
+]
+/// Angle of (den, num), 0 to 360: folded into its first 22.5 degrees and then a polynomial. Good to 1e-13 degrees, and exact
+/// every 45. The compiled code runs these same steps.
 priv fn atan_deg(num: f64, den: f64) -> f64 {
-    let a = std.f64.atan2(num + 0.0, den + 0.0) * (180.0 / std.f64.PI)
-    if a < 0.0 { a + 360.0 } else { a }
+    let (x, y) = (std.f64.abs(den), std.f64.abs(num))
+    let steep = x < y
+    let low = if steep { x } else { y }
+    let high = if steep { y } else { x }
+    let far = high * T_EIGHTH < low
+    let top = if far { low - high } else { low }
+    let sum = if far { low + high } else { high }
+    let z = top / (if sum == 0.0 { 1.0 } else { sum })
+    let s = z * z
+    let p = ATAN_COEF[0]
+    for i in 1..12u64 { p = std.f64.fma(p, s, ATAN_COEF[i]) }
+    let a = std.f64.fma(p, z, if far { 45.0 } else { 0.0 })
+    if steep { a = 90.0 - a }
+    if den < 0.0 { a = 180.0 - a }
+    if num < 0.0 { 360.0 - a } else { a }
 }
 @inline priv fn idiv(a: f64, b: f64) -> f64 {
     let d = std.f64.trunc(b)

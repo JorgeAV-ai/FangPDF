@@ -159,6 +159,7 @@ test "fax rows of every group and option" {
                         let p = Fax { k, columns: width.to_i64(), rows: rows.to_i64(), end_of_line: eol, byte_align: align, end_of_block: block, black_is_1: true }
                         let out: Vec<u8> = []
                         assert ccitt(z, p, 1u64 << 40, mut out) && out == d
+                        assert by_parts(z, p, 3) == d
                         // Without /Rows the end comes from the data, and the usual polarity is the inverse.
                         let q = Fax { rows: 0, ..p }
                         out.clear()
@@ -246,4 +247,19 @@ test "rows said to be aligned that are not go on where their code is" {
     let out: Vec<u8> = []
     let _ = ccitt(z, Fax { k: 0, columns: width.to_i64(), rows: 40, end_of_line: true, byte_align: true, black_is_1: true }, 1u64 << 40, mut out)
     assert out == d
+}
+
+/// A fax read `many` rows at a time.
+fn by_parts(z: [u8], p: Fax, many: u64) -> Vec<u8> {
+    let run = FaxRun.new()
+    let some = Spans { data: [], ends: [] }
+    let out: Vec<u8> = []
+    let line = (p.columns.to_u64() + 7) / 8
+    let y: u64 = 0
+    while !run.over && (p.rows <= 0 || y < p.rows.to_u64()) {
+        let to = run.go(z, p, if p.rows > 0 { std.num.min(y + many, p.rows.to_u64()) } else { y + many }, mut some)
+        for i in 0..some.ends.len() { while y < some.ends[i] { out.push_bytes(some.data[i * line..(i + 1) * line]); y += 1 } }
+        if y != to { return [] }
+    }
+    out
 }

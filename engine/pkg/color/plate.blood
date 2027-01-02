@@ -1,0 +1,193 @@
+/// Groups that blend in CMYK (ISO 32000-1, 11.3.5.1 and 11.4.5.1): their content is drawn twice as if it were RGB, once with the
+/// light that cyan, magenta and yellow let through and once with that of black. Blending light is blending the complements of the
+/// inks, which is what the standard asks for, and with the three numbers alike the modes that are not separable keep the black of the
+/// backdrop or, luminosity, that of the source, as it says too.
+namespace color
+
+/// Levels of red, green and blue in [[INKS]].
+const BACK: u64 = 17
+
+/// [[INKS]] as it is used, as SWOP_WIDE is: a vector for each color, in levels of 255.
+const INKS_WIDE: [simd<f32, 4>; 4913] = {
+    let v: [simd<f32, 4>; 4913] = [std.simd.f32x4.splat(0.0); 4913]
+    for i in 0..4913u64 { v[i] = std.simd.f32x4.from_array([INKS[i * 4].to_f32(), INKS[i * 4 + 1].to_f32(), INKS[i * 4 + 2].to_f32(), INKS[i * 4 + 3].to_f32()]) }
+    v
+}
+/// Between which levels of the table each byte is, and how far from the first.
+const INKS_CELL: [u32; 256] = { let v: [u32; 256] = [0; 256]; for i in 0..256u32 { v[i.to_u64()] = if i == 255 { 15 } else { i * 16 / 255 } }; v }
+const INKS_PART: [f32; 256] = { let v: [f32; 256] = [0.0; 256]; for i in 0..256u32 { v[i.to_u64()] = i.to_f32() * 16.0 / 255.0 - (if i == 255 { 15u32 } else { i * 16 / 255 }).to_f32() }; v }
+
+/// The table at a place between its colors: of the cube around it, the corners from the darkest to the lightest by way of the two
+/// nearest. Grays only have to do with grays.
+@inline @overflow(wrap)
+fn ink_mix(base: u64, r: f32, g: f32, b: f32) -> simd<f32, 4> {
+    let t: [simd<f32, 4>] = INKS_WIDE
+    let (p, q, s, one, two): (f32, f32, f32, u64, u64) = if r >= g {
+        if g >= b { (r, g, b, 289, 306) } else if r >= b { (r, b, g, 289, 290) } else { (b, r, g, 1, 290) }
+    } else if r >= b { (g, r, b, 17, 306) } else if g >= b { (g, b, r, 17, 18) } else { (b, g, r, 1, 18) }
+    let v = t[base] * std.simd.f32x4.splat(1.0f32 - p)
+    v = std.simd.f32x4.fma(t[base + one], std.simd.f32x4.splat(p - q), v)
+    v = std.simd.f32x4.fma(t[base + two], std.simd.f32x4.splat(q - s), v)
+    std.simd.f32x4.fma(t[base + 307], std.simd.f32x4.splat(s), v)
+}
+/// The inks of a color.
+@overflow(wrap)
+fn inks_of(r: f32, g: f32, b: f32) -> [f32; 4] {
+    let c = [r, g, b]
+    let at: [u64; 3] = [0, 0, 0]
+    let k: [f32; 3] = [0.0, 0.0, 0.0]
+    for j in 0..3u64 {
+        let v = (if c[j] > 0.0f32 { if c[j] < 1.0f32 { c[j] } else { 1.0f32 } } else { 0.0f32 }) * 16.0f32
+        at[j] = std.num.min(v.to_u64(), 15)
+        k[j] = v - at[j].to_f32()
+    }
+    (ink_mix((at[0] * BACK + at[1]) * BACK + at[2], k[0], k[1], k[2]) * std.simd.f32x4.splat(1.0f32 / 255.0f32)).to_array()
+}
+/// The light of the four inks of `n` pixels of `s`, a plate of a space of three or four, one after another.
+@overflow(wrap)
+pub fn Space.four_lights(s: Space, src: [u8], n: u64, mut ws: Work, mut mid: Vec<u8>, mut out: [u8]) {
+    let .Plate { of, .. } = s else { return }
+    let all = std.num.min(n * 4, out.len())
+    if s.comps() == 4 { for i in 0..std.num.min(all, src.len()) { out[i] = 255 - src[i] }; return }
+    of.view().rgb8_in(src, n, mut ws, mut mid)
+    let (cell, part): ([u32], [f32]) = (INKS_CELL, INKS_PART)
+    let last: u32 = 0xffff_ffff
+    let v: u32 = 0
+    for i in 0..all / 4 {
+        let (r, g, b) = (mid[i * 3].to_u64(), mid[i * 3 + 1].to_u64(), mid[i * 3 + 2].to_u64())
+        let now = ((r << 16) | (g << 8) | b).to_u32()
+        if now != last {
+            last = now
+            let base = ((cell[r].to_u64() * BACK + cell[g].to_u64()) * BACK + cell[b].to_u64())
+            let k = (std.simd.f32x4.splat(255.5f32) - ink_mix(base, part[r], part[g], part[b])).to_u32().to_array()
+            v = k[0] | (k[1] << 8) | (k[2] << 16) | (k[3] << 24)
+        }
+        std.bytes.store_u32_le_slice(mut out, i * 4, v)
+    }
+}
+/// Turns RGB pixels into those of a plate, where they are.
+@overflow(wrap)
+fn plate_bytes(mut v: [u8], n: u64, black: bool) {
+    let (cell, part): ([u32], [f32]) = (INKS_CELL, INKS_PART)
+    let last: u32 = 0xffff_ffff
+    let out: [u8; 3] = [0, 0, 0]
+    for i in 0..n {
+        let (r, g, b) = (v[i * 3].to_u64(), v[i * 3 + 1].to_u64(), v[i * 3 + 2].to_u64())
+        let now = ((r << 16) | (g << 8) | b).to_u32()
+        if now != last {
+            last = now
+            let base = ((cell[r].to_u64() * BACK + cell[g].to_u64()) * BACK + cell[b].to_u64())
+            let k = (std.simd.f32x4.splat(255.5f32) - ink_mix(base, part[r], part[g], part[b])).to_u32().to_array()
+            out = if black { [k[3].to_u8(), k[3].to_u8(), k[3].to_u8()] } else { [k[0].to_u8(), k[1].to_u8(), k[2].to_u8()] }
+        }
+        v[i * 3] = out[0]
+        v[i * 3 + 1] = out[1]
+        v[i * 3 + 2] = out[2]
+    }
+}
+/// The light of the other three inks, with that of black in the last bits of each, where it changes nothing that can be seen:
+/// whoever has the color on one plate knows what it is on the other.
+fn tuck(v: [f32; 4]) -> [f32; 3] {
+    let k = (v[3] * 2097151.0f32 + 0.5f32).to_u32()
+    let out: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 { out[i] = f32.from_bits(((1.0f32 - v[i]).to_bits() & 0xffff_ff80) | ((k >> (i * 7).to_u32()) & 127)) }
+    out
+}
+/// The light of black that a color of the other plate carries.
+pub fn untuck(rgb: [f32; 3]) -> f32 {
+    let k: u32 = 0
+    for i in 0..3u64 { k |= (rgb[i].to_bits() & 127) << (i * 7).to_u32() }
+    1.0f32 - k.to_f32() / 2097151.0f32
+}
+fn plate_of(v: [f32; 4], black: bool) -> [f32; 3] { if black { let k = 1.0f32 - v[3]; [k, k, k] } else { [1.0f32 - v[0], 1.0f32 - v[1], 1.0f32 - v[2]] } }
+
+/// The space whose colors are the light of the inks of those of `s`: of black, or of the other three. Palettes and tints go on being so.
+pub fn Space.plated(move s: Space, black: bool) -> Space {
+    match move s {
+        .Indexed { base, hival, table } => .Indexed { base: Box.new(Space.plated(base.take(), black)), hival: hival, table: move table }
+        .Tint { n, alt, func, none } => .Tint { n: n, alt: Box.new(Space.plated(alt.take(), black)), func: move func, none: none }
+        .Pattern(base) => match move base { .Some(b) => .Pattern(.Some(Box.new(Space.plated(b.take(), black)))), .None => .Pattern(.None) }
+        .Plate { of, black: k } => .Plate { of: move of, black: k }
+        x => .Plate { of: Box.new(move x), black: black }
+    }
+}
+/// The same space for the plate of black, if it is for one.
+fn Space.blackened(move s: Space) -> Space {
+    match move s {
+        .Indexed { base, hival, table } => .Indexed { base: Box.new(Space.blackened(base.take())), hival: hival, table: move table }
+        .Tint { n, alt, func, none } => .Tint { n: n, alt: Box.new(Space.blackened(alt.take())), func: move func, none: none }
+        .Plate { of, .. } => .Plate { of: move of, black: true }
+        x => move x
+    }
+}
+/// The light of the four inks of each value of a space of one number, for the plate of color. Empty if it is not for a plate.
+pub fn Space.four_lut(s: Space) -> Vec<u8> {
+    if s.comps() != 1 || !s.on_plate() { return [] }
+    let color = s.lut8()
+    let black = Space.blackened(s.clone()).lut8()
+    let out: Vec<u8> = Vec.with_capacity(1024)
+    for i in 0..256u64 { out.push(color[i * 3]); out.push(color[i * 3 + 1]); out.push(color[i * 3 + 2]); out.push(black[i * 3]) }
+    out
+}
+fn Space.on_plate(s: Space) -> bool {
+    match s { .Plate { .. } => true, .Indexed { base, .. } => base.view().on_plate(), .Tint { alt, .. } => alt.view().on_plate(), _ => false }
+}
+/// Four bytes of `lut` for each one of `src`.
+@overflow(wrap)
+pub fn map_fours(lut: [u8], src: [u8], mut out: Vec<u8>) {
+    out.clear()
+    out.resize_u8(src.len() * 4, 0)
+    if lut.len() < 1024 { return }
+    let to = out.view_of_mut()
+    for i in 0..src.len() { std.bytes.store_u32_le_slice(mut to, i * 4, std.bytes.load_u32_le(lut, src[i].to_u64() * 4)) }
+}
+
+/// The space that [[Space.plated]] was given.
+pub fn Space.bare(move s: Space) -> Space {
+    match move s {
+        .Indexed { base, hival, table } => .Indexed { base: Box.new(Space.bare(base.take())), hival: hival, table: move table }
+        .Tint { n, alt, func, none } => .Tint { n: n, alt: Box.new(Space.bare(alt.take())), func: move func, none: none }
+        .Pattern(base) => match move base { .Some(b) => .Pattern(.Some(Box.new(Space.bare(b.take())))), .None => .Pattern(.None) }
+        .Plate { of, .. } => of.take()
+        x => x
+    }
+}
+
+test "what goes from a color to inks comes back" {
+    let worst = 0.0f32
+    for r in 0..12u64 { for g in 0..12u64 { for b in 0..12u64 {
+        let c = [r.to_f32() / 11.0f32, g.to_f32() / 11.0f32, b.to_f32() / 11.0f32]
+        // Only those that a press can print: the others go to the nearest it finds.
+        let v = inks_of(c[0], c[1], c[2])
+        let q = Space.Cmyk.rgb([v[0].to_f64(), v[1].to_f64(), v[2].to_f64(), v[3].to_f64()])
+        if r == g && g == b { for j in 0..3u64 { worst = std.f32.max(worst, std.f32.abs(q[j] - c[j])) } }
+    } } }
+    assert worst < 0.02f32
+}
+test "a plate has the light of its inks" {
+    let a = Space.plated(.Cmyk, false)
+    let b = Space.plated(.Cmyk, true)
+    let light = a.rgb([1.0, 0.0, 0.25, 0.5])
+    assert a.comps() == 4
+    for i in 0..3u64 { assert std.f32.abs(light[i] - [0.0f32, 1.0, 0.75][i]) < 0.0001f32 }
+    // And the black goes with it, whatever it is; what is white carries none.
+    for k in 0..=255u64 { assert std.f32.abs(untuck(a.rgb([0.3, 1.0, 0.0, k.to_f64() / 255.0])) - (1.0f32 - k.to_f32() / 255.0f32)) < 0.00001f32 }
+    assert a.rgb([0.0, 0.0, 0.0, 0.0]) == [1.0f32, 1.0, 1.0] && untuck([1.0, 1.0, 1.0]) == 1.0f32
+    assert b.rgb([1.0, 0.0, 0.25, 0.5]) == [0.5f32, 0.5, 0.5]
+    let v: Vec<u8> = []
+    a.rgb8([255, 0, 64, 9], 1, mut v)
+    assert v == [0u8, 255, 191]
+}
+test "pictures go to plates as single colors do" {
+    let v: Vec<u8> = []
+    for i in 0..400u64 { for m in [37u64, 91, 11] { v.push((i * m % 256).to_u8()) } }
+    for black in [false, true] {
+        let p = Space.plated(.Rgb, black)
+        let got: Vec<u8> = []
+        p.rgb8(v, 400, mut got)
+        for i in 0..400u64 {
+            let c = p.rgb([v[i * 3].to_f64() / 255.0, v[i * 3 + 1].to_f64() / 255.0, v[i * 3 + 2].to_f64() / 255.0])
+            for j in 0..3u64 { assert std.f32.abs(c[j] * 255.0f32 - got[i * 3 + j].to_f32()) < 0.6f32 }
+        }
+    }
+}

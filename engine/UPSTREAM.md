@@ -93,5 +93,18 @@ Changes made here:
 - `pkg/engine/cell.blood`: the texture of a pattern is let go of halfway through softening it.
 - `pkg/engine/area.blood`: on pages of up to 33 million pixels, images with four samples or more for each are averaged row by row.
 - `pkg/engine/interp.blood`: no more forms are drawn once a page has two million shapes with lines of their own.
+- `pkg/color/plate.blood`, `inks_data.blood`, `pkg/engine/proof.blood`, `twin.blood`: pages and groups in CMYK blend in CMYK, drawn as
+  a plate of color and one of black that are joined at the end.
+- `pkg/engine/area.blood`: two to four rows of a big image are added up at once, and colors with a table are looked up by stretches.
+- `pkg/color/calc_kernel.blood`, `ramp.blood`, `shade.blood`, `pkg/engine/interp.blood`: atan takes four points at once, and gradients
+  of a few pixels, patterns too, work out each color instead of a table.
+- `pkg/cos/cos.blood`, `pkg/engine/res.blood`: the key of a color profile is worked out once per document.
+- `pkg/engine/scene.blood`, `band.blood`: only the clips of a scene are planned for it, and soft masks are looked up in order.
+- `pkg/engine/image.blood`: small images, JPEG 2000 ones too, take one worker, and only what is seen of a turned photo under a mask is
+  unpacked.
+- `pkg/engine/cell.blood`: small patterns, and those seen once, are drawn straight on the page.
+- `pkg/font/cff.blood`, `names.blood`, `simple.blood`, `pkg/engine/text.blood`: the usual glyphs and widths of a font are found at
+  once, and fonts of the system are read by pieces from 128 KB.
+- `pkg/codec/fax.blood`: a whole fax has its room from the start.
 
 The list is not complete: `git log -- engine` has every change since the copy.

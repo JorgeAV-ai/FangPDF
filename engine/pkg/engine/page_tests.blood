@@ -1655,3 +1655,127 @@ test "shrinking adds up every sample of its block, and only where it is told" {
         } } }
     }
 }
+
+test "a CMYK group blends the light its inks let through" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let group = "/Group<</S/Transparency/I true/CS/DeviceCMYK>>"
+        let modes = "/ExtGState<</S<</BM/Screen>>/L<</BM/Luminosity>>/C<</BM/Color>>>>"
+        let flat = "0 0 100 100 re f"
+        // Screen of cyan over black is white, for neither has an ink of the other; in RGB it would be cyan.
+        let white = shot("", "/XObject<</X 10 0 R>>", "/X Do", form(10, "$group/Resources<<$modes>>", "0 0 0 1 k $flat /S gs 1 0 0 0 k $flat"))
+        assert at(white, 50, 50) == [255u8, 255, 255]
+        // So on a page that says it is CMYK itself, and in a form of it that says nothing.
+        assert at(shot(group, modes, "0 0 0 1 k $flat /S gs 1 0 0 0 k $flat", ""), 50, 50) == [255u8, 255, 255]
+        assert at(shot(group, "/XObject<</X 10 0 R>>", "/X Do", form(10, "/Group<</S/Transparency/I true>>/Resources<<$modes>>", "0 0 0 1 k $flat /S gs 1 0 0 0 k $flat")), 50, 50) == [255u8, 255, 255]
+        // An RGB one blends in RGB wherever it is.
+        let rgb = shot(group, "/XObject<</X 10 0 R>>", "/X Do", form(10, "/Group<</S/Transparency/I true/CS/DeviceRGB>>/Resources<<$modes>>", "1 0 0 rg $flat /S gs 0 1 0 rg $flat"))
+        assert at(rgb, 50, 50) == [255u8, 255, 0]
+        // Black goes with the lightness: that of what is under for Color, that of what is painted for Luminosity.
+        let gray = at(shot("", "", "0 0 0 .3 k $flat", ""), 50, 50)
+        assert at(shot(group, modes, "0 0 0 .3 k $flat /C gs 0 0 0 .8 k $flat", ""), 50, 50) == gray
+        assert at(shot(group, modes, "0 0 0 .8 k $flat /L gs 0 0 0 .3 k $flat", ""), 50, 50) == gray
+    }
+}
+test "pattern cells on plates keep their black" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let group = "/Group<</S/Transparency/I true/CS/DeviceCMYK>>"
+        let paint = "/Pattern cs /P scn 0 0 100 100 re f"
+        // Drawn in place, from a texture and from a mean: what sets no color starts in the black of anything else. Screen of an ink
+        // shows what each plate has of it.
+        let all = "/Pattern<</P 10 0 R>>/ExtGState<</S<</BM/Screen>>>>"
+        for side in ["100", "5", ".05"] {
+            let cell = "10 0 obj<</PatternType 1/PaintType 1/TilingType 1/BBox[0 0 $side $side]/XStep $side/YStep $side/Resources<<>>/Length 16>>stream\n0 0 100 100 re f\nendstream endobj\n"
+            for ink in ["0 0 0 1 k", "1 1 1 0 k"] {
+                let over = "/S gs $ink 0 0 100 100 re f"
+                assert at(shot(group, all, "$paint $over", cell), 50, 50) == at(shot(group, all, "0 g 0 0 100 100 re f $over", cell), 50, 50)
+            }
+        }
+    }
+}
+test "the mean of a tiny cell has its black on a plate" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let group = "/Group<</S/Transparency/I true/CS/DeviceCMYK>>"
+        // Cells of some thousandths of a pixel, half of one ink and half of another: it is as if all were of the one in between.
+        for (one, two, mean) in [("1 0 0 .9 k", "0 0 0 .1 k", ".5 0 0 .5 k"), ("0 .2 .8 0 k", "0 .6 .2 .4 k", "0 .4 .5 .2 k")] {
+            let body = "$one 0 0 .002 .004 re f $two .002 0 .002 .004 re f"
+            let cell = "10 0 obj<</PatternType 1/PaintType 1/TilingType 1/BBox[0 0 .004 .004]/XStep .004/YStep .004/Resources<<>>/Length ${body.len()}>>stream\n$body\nendstream endobj\n"
+            let all = "/Pattern<</P 10 0 R>>/ExtGState<</M<</BM/Multiply>>>>"
+            let got = at(shot(group, all, "/M gs /Pattern cs /P scn 0 0 100 100 re f", cell), 50, 50)
+            let want = at(shot(group, all, "/M gs $mean 0 0 100 100 re f", cell), 50, 50)
+            for i in 0..3u64 { assert got[i].to_i32() - want[i].to_i32() < 4 && want[i].to_i32() - got[i].to_i32() < 4 }
+        }
+    }
+}
+test "pictures, shadings and soft masks in a CMYK group that blends" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let group = "/Group<</S/Transparency/I true/CS/DeviceCMYK>>"
+        let flat = "0 0 100 100 re f"
+        let want = at(shot("", "", ".5 0 0 0 k $flat", ""), 50, 50)
+        // White over anything in Multiply changes nothing, whatever it is made of.
+        let gs = "/ExtGState<</M<</BM/Multiply>>>>"
+        let image = "q 100 0 0 100 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /CMYK /F /AHx ID 00000000> EI Q"
+        assert at(shot(group, gs, ".5 0 0 0 k $flat /M gs $image", ""), 50, 50) == want
+        let photo = "q 100 0 0 100 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID FFFFFF> EI Q"
+        assert at(shot(group, gs, ".5 0 0 0 k $flat /M gs $photo", ""), 50, 50) == want
+        let shade = "/Shading<</H<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 100 0]/Function<</FunctionType 2/Domain[0 1]/N 1/C0[0 0 0 0]/C1[0 0 0 0]>>>>>>"
+        assert at(shot(group, "$gs$shade", ".5 0 0 0 k $flat /M gs /H sh", ""), 50, 50) == want
+        // Half white through a mask of half the light is as white as before.
+        let soft = "/ExtGState<</M<</BM/Multiply/SMask<</S/Luminosity/G 10 0 R>>>>>>"
+        assert at(shot(group, soft, ".5 0 0 0 k $flat /M gs 0 0 0 0 k $flat", form(10, "/Group<</S/Transparency/CS/DeviceGray>>", ".5 g $flat")), 50, 50) == want
+    }
+}
+test "a picture gives its color and its black from one reading, however it is turned" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let group = "/Group<</S/Transparency/I true/CS/DeviceCMYK>>"
+        let gs = "/ExtGState<</M<</BM/Multiply>>>>"
+        // One half of each row has little black and the other a lot.
+        let px = ""
+        for i in 0..400u64 { px.push(if i % 20 < 10 { "40206010" } else { "10602080" }) }
+        let image = "10 0 obj<</Type/XObject/Subtype/Image/Width 20/Height 20/BitsPerComponent 8/ColorSpace/DeviceCMYK/Filter/ASCIIHexDecode/Length ${px.len()}>>stream\n$px\nendstream endobj\n"
+        let inks = ".25098 .12549 .37647 .06275 k"
+        let dark = ".06275 .37647 .12549 .50196 k"
+        let one = at(shot(group, gs, "/M gs $inks 0 0 100 100 re f", ""), 50, 50)
+        let two = at(shot(group, gs, "/M gs $dark 0 0 100 100 re f", ""), 50, 50)
+        // As it is, mirrored, upside down and on its side: where the first half ends up, and the second.
+        for (m, a, b) in [("100 0 0 100 0 0", (20u64, 50u64), (80u64, 50u64)), ("-100 0 0 100 100 0", (80, 50), (20, 50)), ("100 0 0 -100 0 100", (20, 50), (80, 50)), ("0 100 100 0 0 0", (50, 80), (50, 20))] {
+            let v = shot(group, "$gs/XObject<</I 10 0 R>>", "/M gs q $m cm /I Do Q", image)
+            let (p, q) = (at(v, a.0, a.1), at(v, b.0, b.1))
+            for i in 0..3u64 {
+                assert std.i32.abs(p[i].to_i32() - one[i].to_i32()) <= 2
+                assert std.i32.abs(q[i].to_i32() - two[i].to_i32()) <= 2
+            }
+        }
+        // And one of a palette, in both halves.
+        let few = ""
+        for i in 0..400u64 { few.push(if i % 20 < 10 { "00" } else { "01" }) }
+        let palette = "10 0 obj<</Type/XObject/Subtype/Image/Width 20/Height 20/BitsPerComponent 8/ColorSpace[/Indexed/DeviceCMYK 1<4020601010602080>]/Filter/ASCIIHexDecode/Length ${few.len()}>>stream\n$few\nendstream endobj\n"
+        let v = shot(group, "$gs/XObject<</I 10 0 R>>", "/M gs q 100 0 0 100 0 0 cm /I Do Q", palette)
+        let (p, q) = (at(v, 20, 50), at(v, 80, 50))
+        for i in 0..3u64 { assert std.i32.abs(p[i].to_i32() - one[i].to_i32()) <= 2; assert std.i32.abs(q[i].to_i32() - two[i].to_i32()) <= 2 }
+        // One with a matte has four channels too, but they are not inks.
+        let rgb = ""
+        for _ in 0..400u64 { rgb.push("E3B198") }
+        let op = ""
+        for _ in 0..400u64 { op.push("80") }
+        let matted = "10 0 obj<</Type/XObject/Subtype/Image/Width 20/Height 20/BitsPerComponent 8/ColorSpace/DeviceRGB/SMask 11 0 R/Filter/ASCIIHexDecode/Length ${rgb.len()}>>stream\n$rgb\nendstream endobj\n11 0 obj<</Type/XObject/Subtype/Image/Width 20/Height 20/BitsPerComponent 8/ColorSpace/DeviceGray/Matte[1 1 1]/Filter/ASCIIHexDecode/Length ${op.len()}>>stream\n$op\nendstream endobj\n"
+        let plain = at(shot(group, "/ExtGState<</M<</BM/Multiply/ca .50196>>>>", "/M gs .78431 .39216 .19608 rg 0 0 100 100 re f", ""), 50, 50)
+        let mixed = at(shot(group, "$gs/XObject<</I 10 0 R>>", "/M gs q 100 0 0 100 0 0 cm /I Do Q", matted), 50, 50)
+        for i in 0..3u64 { assert std.i32.abs(plain[i].to_i32() - mixed[i].to_i32()) <= 3 }
+    }
+}
+
+fn times(x: str, n: u64) -> str { let r = ""; for _ in 0..n { r.push(x) }; r }
+test "a big photograph turned, with a mask of its size and only a part of it seen, hides what the mask says" {
+    provide { std.tasks.PoolTasks, std.sys.Host, color.Jit.Off } {
+        let code = times("00", 15)
+        // 1024 x 1024 grays, all in the middle: each block is two bits.
+        let px = "ffd8ffdb004300${times("01", 64)}ffc0000b080400040001011100ffc4001400 01$code 00ffc4001410 01$code 00ffda0008010100003f00${times("00", 4096)}ffd9>"
+        // Only the left half of the lower half shows.
+        let op = "${times("81ff", 512)}${times("c100c1ff", 512)}80>"
+        let image = "10 0 obj<</Type/XObject/Subtype/Image/Width 1024/Height 1024/BitsPerComponent 8/ColorSpace/DeviceGray/Mask 11 0 R/Filter[/ASCIIHexDecode/DCTDecode]/Length ${px.len()}>>stream\n$px\nendstream endobj\n"
+        let mask = "11 0 obj<</Type/XObject/Subtype/Image/ImageMask true/Width 1024/Height 1024/BitsPerComponent 1/Filter[/ASCIIHexDecode/RunLengthDecode]/Length ${op.len()}>>stream\n$op\nendstream endobj\n"
+        let v = shot("", "/XObject<</X 10 0 R>>", "1 0 0 rg 0 0 100 100 re f 724 724 -724 724 50 -674 cm /X Do", "$image$mask")
+        assert at(v, 50, 80) == [128u8, 128, 128] && at(v, 50, 95) == [128u8, 128, 128]
+        for p in [(20u64, 50u64), (80, 50), (50, 20)] { assert at(v, p.0, p.1) == [255u8, 0, 0] }
+    }
+}

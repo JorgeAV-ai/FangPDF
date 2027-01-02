@@ -374,7 +374,7 @@ fn Ctx.draw_cell(mut c: Ctx, mut d: cos.Doc, g: Motif, ink: Ink, to: geo.Mat, tw
     c.grain = grain
     let thin = c.hair
     c.hair = hair
-    let q = State { ctm: to, clip_box: geo.IRect { x0: 0, y0: 0, x1: tw.to_i32(), y1: th.to_i32() } }
+    let q = State { ctm: to, clip_box: geo.IRect { x0: 0, y0: 0, x1: tw.to_i32(), y1: th.to_i32() }, fill: c.first_ink(d), line: c.first_ink(d) }
     // A cell bigger than its step spills over its neighbours, near or far: as many as its content allows, and only a few inside
     // another pattern, where they multiply.
     let most = if c.nest > 0 { 4.0 } else { std.f64.clamp(std.f64.floor((SPILL / (g.data.len() + 64).to_f64()).sqrt()), 4.0, 32.0) }
@@ -433,8 +433,8 @@ fn all_white(px: [f32]) -> bool {
 @overflow(wrap)
 fn stir(v: [f64]) -> u64 { let h: u64 = 14695981039346656037; for x in v { h = (h ^ x.to_bits()) * 1099511628211; h = h ^ (h >> 29) }; h }
 
-/// Fills `it` with a pattern whose steps are `dw` x `dh` pixels; `inv` takes pixels to pattern space.
-fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: f64, dh: f64) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+/// What tells a pattern from others with something else in them.
+fn Ctx.twin_of(mut c: Ctx, mut d: cos.Doc, g: Motif) -> u64 needs { std.tasks.Tasks } {
     let own_id = ref_key(ink_ref(g.ink))
     // One pattern may fill a million shapes.
     if own_id == 0 || c.twin[0] != own_id {
@@ -442,7 +442,31 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
         if own_id != 0 { c.twins.insert(own_id, k) }
         c.twin = [own_id, k]
     }
-    let id = c.twin[1]
+    c.twin[1]
+}
+/// What drawing a copy takes over having it in a texture, in texels.
+const COPY_BASE: f64 = 2048.0
+/// Whether to draw `met` small copies where they go, which is worth it until that has cost as much as the texture would.
+fn Ctx.strew(mut c: Ctx, mut d: cos.Doc, g: Motif, met: f64, dw: f64, dh: f64) -> bool needs { std.tasks.Tasks } {
+    let id = c.twin_of(mut d, g)
+    let spent = (c.strewn.get_cloned(id) ?? 0.0) + met * COPY_BASE
+    if spent >= cell_side(dw, false).to_f64() * cell_side(dh, false).to_f64() { return false }
+    if id != 0 { c.strewn.insert(id, spent) }
+    true
+}
+
+/// Whether nobody has used the pattern yet: one copy costs the same where it goes as in a texture, and many patterns fill only one
+/// shape.
+fn Ctx.is_first(mut c: Ctx, mut d: cos.Doc, g: Motif) -> bool needs { std.tasks.Tasks } {
+    let id = c.twin_of(mut d, g)
+    if id == 0 || (c.strewn.get_cloned(id) ?? 0.0) >= 1.0e12 { return false }
+    c.strewn.insert(id, 1.0e12)
+    true
+}
+
+/// Fills `it` with a pattern whose steps are `dw` x `dh` pixels; `inv` takes pixels to pattern space.
+fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: f64, dh: f64) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    let id = c.twin_of(mut d, g)
     // An uncolored cell is drawn in white and takes its color as it is used, unless what it does inside depends on the color.
     let tint = if g.colored { [1.0f32, 1.0, 1.0] } else { g.ink.rgb }
     // Inside another texture a mean will not do for less than a texel: what is cut from it may always be the same part.
@@ -480,6 +504,7 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
     if dust {
         let q: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
         if c.book.sources[at.to_u64()] is .Texture(tb) { let t = tb.view(); q = [t.px[0], t.px[1], t.px[2], t.px[3]] }
+        c.mixed_ink = true
         if q[3] > 0.0 { c.push(Item { rgb: [tint[0] * q[0] / q[3], tint[1] * q[1] / q[3], tint[2] * q[2] / q[3]], alpha: it.alpha * q[3], ..it }) }
         return
     }

@@ -75,15 +75,33 @@ pub fn ccitt(input: [u8], p: Fax, max_out: u64, mut out: Vec<u8>) -> bool {
 /// The same without ever holding the image. Also returns how many rows there were.
 @overflow(wrap)
 pub fn ccitt_rows<T: Lines>(input: [u8], p: Fax, max_out: u64, mut to: T) -> (bool, u64) {
-    let h = Held { line: [], from: 0, to: 0 }
-    let ok = read_rows(input, p, max_out, mut h, mut to)
+    let h = Held.new()
+    let ok = read_rows(input, p, max_out, std.u64.MAX, mut h, mut to)
     if h.to > h.from { to.rows(h.from, h.to, h.line) }
     (ok, h.to)
 }
-/// Rows not handed over yet, all of them alike.
-priv struct Held { line: Vec<u8>, from: u64, to: u64 }
+/// A fax read some rows at a time.
+pub struct FaxRun { priv h: Held, pub over: bool }
+pub fn FaxRun.new() -> FaxRun { FaxRun { h: Held.new(), over: false } }
+/// Leaves in `out` the rows from where it was up to `until`, or to the end, which makes it `over`. How many there have been.
+pub fn FaxRun.go(mut s: FaxRun, input: [u8], p: Fax, until: u64, mut out: Spans) -> u64 {
+    out.data.clear()
+    out.ends.clear()
+    let _ = read_rows(input, p, std.u64.MAX, until, mut s.h, mut out)
+    if s.h.to > s.h.from { out.rows(s.h.from, s.h.to, s.h.line) }
+    s.over = s.h.to < until
+    // Those after it may be like the last one.
+    s.h.from = s.h.to
+    s.h.to
+}
+/// Consecutive rows, those alike only once: where each of `data` ends.
+pub struct Spans { pub data: Vec<u8>, pub ends: Vec<u64> }
+impl Lines for Spans { fn rows(mut s: Self, from: u64, to: u64, data: [u8]) { s.data.push_bytes(data); s.ends.push(to) } }
+/// Rows not handed over yet, all of them alike, and where the reader was when it was told to stop.
+priv struct Held { line: Vec<u8>, from: u64, to: u64, r: Option<FaxReader>, left: u64, clean: bool, lines: bool }
+priv fn Held.new() -> Held { Held { line: [], from: 0, to: 0, r: .None, left: 0, clean: true, lines: true } }
 @overflow(wrap)
-priv fn read_rows<T: Lines>(input: [u8], p: Fax, max_out: u64, mut h: Held, mut to: T) -> bool {
+priv fn read_rows<T: Lines>(input: [u8], p: Fax, max_out: u64, until: u64, mut h: Held, mut to: T) -> bool {
     let columns: u64 = if p.columns < 1 { 1728 } else { p.columns.to_u64() }
     if columns > 0x7fff_ffff { return false }
     let row_bytes = (columns + 7) / 8
@@ -92,11 +110,13 @@ priv fn read_rows<T: Lines>(input: [u8], p: Fax, max_out: u64, mut h: Held, mut 
     pad_row(mut r)
     std.mem.swap(mut r.above, mut r.row)
     let end = input.len() * 8
-    let clean = true
-    let n: u64 = 0
+    let clean = h.clean
+    let n = h.to
     let white: u8 = if p.black_is_1 { 0 } else { 255 }
-    let lines = true
+    let lines = h.lines
+    if std.mem.replace(mut h.r, .None) is .Some(q) { r = move q; left = h.left }
     while p.rows <= 0 || n < p.rows.to_u64() {
+        if n >= until { h.r = .Some(move r); h.left = left; h.clean = clean; h.lines = lines; return clean }
         // Nothing but fill left, or nothing at all: the page ended without saying so.
         let ahead = eol_here(input, r.bit)
         if r.bit >= end || ahead == NOWHERE { return clean && !p.end_of_block }

@@ -1,0 +1,113 @@
+/// The plate of black made from that of color, when everything in it is known to have a twin: the same steps with other colors.
+/// Solid colors carry their black with them (see `tuck` in `color`); pictures and shadings are made again, or came out in pairs.
+namespace engine
+
+/// What has to be made again for the plate of black, and the source that it gave for that of color.
+struct Ask { source: u32, what: Asked }
+enum Asked {
+    /// Whether it had come before, and so was read whole.
+    Image(cos.Obj, cos.Obj, State, u32, bool),
+    Pattern(cos.Obj, State, Item, Ink, u32),
+    Shade(cos.Obj, cos.Obj, geo.Mat),
+}
+/// What one plate leaves for the next.
+struct Left { mixed: bool, asks: Vec<Ask>, blacks: Map<u32, u32>, places: Vec<geo.Mat> }
+
+fn Ctx.leave(mut c: Ctx) -> Left { Left { mixed: c.mixed_ink, asks: std.mem.take(mut c.asks), blacks: std.mem.replace(mut c.blacks, Map.new()), places: std.mem.take(mut c.places) } }
+/// Most things to be made again.
+const ASKS: u64 = 1 << 16
+fn Ctx.ask(mut c: Ctx, d: cos.Doc, source: u32, move what: Asked) { if d.plate == 1 && c.asks.len() < ASKS { c.asks.push(Ask { source: source, what: move what }) } }
+
+/// The scene of black that goes with `scene`, or NONE if something in it has to be read again.
+fn Ctx.twin(mut c: Ctx, mut d: cos.Doc, scene: u32, move left: Left) -> u32 needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    // A mean of what was drawn has lost the black that each color carried.
+    if left.mixed { return NONE }
+    let items: Vec<Item> = c.book.scenes[scene.to_u64()].items.clone()
+    let asked: Map<u32, u32> = Map.new()
+    // The first use is the one that made it: those after it may show less.
+    for i in 0..left.asks.len() { if !asked.contains(left.asks[i].source) { asked.insert(left.asks[i].source, i.to_u32()) } }
+    // First of all, whether it can be.
+    let need: Vec<u32> = []
+    for it in items {
+        if it.op is .Chain | .Strips | .Seam { return NONE }
+        if it.source == NONE || it.op is .Push | .Pop | .Skip { continue }
+        if it.op is .Text { return NONE }
+        if left.blacks.contains(it.source) { continue }
+        let same = match c.book.sources[it.source.to_u64()] {
+            .Film(_, plain) => plain
+            .Web(_) | .Stamps(_) | .Mark(_) => true
+            .Picture(p) => p.view().ink is .Some(_)
+            _ => false
+        }
+        if same { continue }
+        let .Some(k) = asked.get_cloned(it.source) else { return NONE }
+        need.push(k)
+    }
+    let plate = std.mem.replace(mut d.plate, 2)
+    let q = c.beside(d)
+    q.places = std.mem.take(mut left.places)
+    let good = true
+    for k in need {
+        let a: view Ask = left.asks[k.to_u64()]
+        if left.blacks.contains(a.source) { continue }
+        q.items.clear()
+        let made = NONE
+        match a.what {
+            .Image(res, o, s, depth, whole) => {
+                // In the same way as on the other plate, or they would not match at the sides.
+                let id = ref_key(o)
+                if id != 0 {
+                    if whole { let _ = q.parted.insert(id) }
+                    if q.book.sources[a.source.to_u64()] is .Tile(_) { q.exact.insert(id, Exact { times: u32.MAX / 2, m: geo.Mat { a: 0.0, d: 0.0, ..geo.Mat.identity() }, tint: [0.0, 0.0, 0.0] }) } else { let _ = q.exact.remove(id) }
+                }
+                let now = s
+                let all: Option<geo.IRect> = if q.book.sources[a.source.to_u64()] is .Picture(p) { .Some(p.view().box) } else { .None }
+                if all is .Some(box) { now.clip_box = box }
+                q.image(mut d, res, o, .None, now, depth)
+                // It has to be there wherever that of the other plate is.
+                if all is .Some(box) && q.items.len() == 1 {
+                    let fits = match q.book.sources[q.items[0].source.to_u64()] { .Picture(p) => p.view().box == box, _ => false }
+                    if !fits { q.items.clear() }
+                }
+            }
+            .Pattern(res, s, it, ink, depth) => q.paint_with(mut d, res, s, it, ink, 1.0, depth)
+            .Shade(res, o, m) => if m.invert() is .Some(inv) { if q.shading(mut d, res, o, inv, m) is .Some(g) {
+                g.background = .None
+                q.book.sources.push(.Shade(Box.new(ShadeUse { shading: move g, inv: inv, fwd: m })))
+                made = (q.book.sources.len() - 1).to_u32()
+            } }
+        }
+        if made == NONE && q.items.len() == 1 { made = q.items[0].source }
+        if made == NONE { good = false; break }
+        if q.book.again.contains(a.source) { let _ = q.book.again.insert(made) }
+        left.blacks.insert(a.source, made)
+    }
+    q.items.clear()
+    let _ = c.rejoin(move q)
+    d.plate = plate
+    if !good || c.stopped { return NONE }
+    for i in 0..items.len() {
+        let it = items[i]
+        let k = black_in(it.rgb)
+        if it.source != NONE && !(it.op is .Push | .Pop | .Skip) {
+            if left.blacks.get_cloned(it.source) is .Some(b) { it.source = b } else {
+                let other: Option<Source> = match c.book.sources[it.source.to_u64()] {
+                    .Mark(m) => .Some(.Mark(Mark { ink: black_in(m.ink), ..m }))
+                    .Picture(p) => if p.view().ink is .Some(ink) { .Some(.Picture(Box.new(Picture { box: p.view().box, v: p.view().v.twin(), a: p.view().a.twin(), ink: .Some(black_in(ink)) }))) } else { .None }
+                    _ => .None
+                }
+                if move other is .Some(x) {
+                    let was = it.source
+                    c.book.sources.push(move x)
+                    it.source = (c.book.sources.len() - 1).to_u32()
+                    left.blacks.insert(was, it.source)
+                }
+            }
+        }
+        it.rgb = k
+        items[i] = it
+    }
+    c.book.scenes.push(Scene { items: move items })
+    (c.book.scenes.len() - 1).to_u32()
+}
+fn black_in(rgb: [f32; 3]) -> [f32; 3] { let k = color.untuck(rgb); [k, k, k] }

@@ -72,7 +72,15 @@ fn even_grid(w: u64, h: u64, tw: u64, th: u64) -> Option<SampleGrid> {
 
 /// What a row of samples is: one bit each, `n` bytes each, or something that has to be turned into RGB bytes first.
 enum Form { Bits, Bytes, Other(Paints) }
-struct Paints { space: color.Space, comps: u64, bpc: u64, decode: Vec<f64>, lut: color.Toned, how: Unpacker }
+struct Paints { space: color.Space, comps: u64, bpc: u64, decode: Vec<f64>, lut: color.Toned, how: Unpacker, inks: Vec<u8> = [] }
+/// An [[Area]] of colors that are looked up before they are averaged: those of one number, for both plates at once if it can be.
+fn looked_up(g: SampleGrid, move p: Paints, plate: u8) -> Area {
+    if plate == 3 && p.comps == 1 { p.inks = p.space.four_lut() }
+    let both = !p.inks.is_empty()
+    let a = Area.of(g, .Other(move p), if both { 4 } else { 3 }, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0])
+    a.both = both
+    a
+}
 
 /// Averages of `n` components under each page pixel, for some consecutive rows of the image. It can be cut anywhere: two
 /// halves of a pixel add up to the whole. Only the page rows at both ends are kept as sums, because the parts before and after
@@ -96,13 +104,16 @@ struct Area {
     now: Vec<u64> = []
     /// The space of averages that still have to go through a profile, a row at a time: they leave it as RGB.
     after: Option<color.Space> = .None
+    /// They leave it as the light of the four inks, for both plates at once: see [[split_inks]].
+    both: bool = false
     /// Averages of the rows after `top` and before `at`, in blocks of whole rows, and how many of the last one are taken. From
     /// 0 to 255: a page full of pictures has all of them at once, and in the end it is made of bytes too.
     done: Vec<Vec<u8>> = []
     /// Room for a row of them before they are bytes.
     row: Vec<f32> = []
     taken: u64 = 0
-    /// Bytes will do: those averages go here instead, one row after another.
+    /// Bytes will do: those averages go here instead, one row after another, behind room for row `top`. Without it there would be
+    /// another copy of all of them in the end.
     rough: bool = false
     dots: Vec<u8> = []
     line: Vec<u32> = []
@@ -158,7 +169,14 @@ impl dct.Rows for Area {
     fn fresh(proto: Self) -> Self { codec.RowFold.fresh(proto) }
     @overflow(wrap)
     fn rows(mut s: Self, y: u64, line: u64, data: [u8]) {
-        for i in 0..data.len() / line { s.add(y + i, y + i + 1, data[i * line..(i + 1) * line]) }
+        let n = data.len() / line
+        let i: u64 = 0
+        while i < n {
+            let k = s.few(y + i, data[i * line..n * line], line)
+            if k > 0 { i += k; continue }
+            s.add(y + i, y + i + 1, data[i * line..(i + 1) * line])
+            i += 1
+        }
         // Here, and not when they are joined, which only one worker does.
         s.settle()
     }
@@ -170,7 +188,7 @@ impl jpx.RowSink for Area {
     fn join(mut s: Self, move next: Self) { codec.RowFold.join(mut s, move next) }
 }
 impl codec.RowFold for Area {
-    fn fresh(proto: Self) -> Self { Area { form: proto.form.clone(), after: proto.after.clone(), n: proto.n, xs: proto.xs.clone(), ys: proto.ys.clone(), bits: proto.bits, low: proto.low.clone(), span: proto.span.clone(), wide: proto.wide.clone(), tall: proto.tall, small: proto.small, many: proto.many, rough: proto.rough } }
+    fn fresh(proto: Self) -> Self { Area { form: proto.form.clone(), after: proto.after.clone(), both: proto.both, n: proto.n, xs: proto.xs.clone(), ys: proto.ys.clone(), bits: proto.bits, low: proto.low.clone(), span: proto.span.clone(), wide: proto.wide.clone(), tall: proto.tall, small: proto.small, many: proto.many, rough: proto.rough } }
     @overflow(wrap)
     fn row(mut s: Self, y: u64, data: [u8]) { s.add(y, y + 1, data) }
     @overflow(wrap)
@@ -187,7 +205,10 @@ impl codec.RowFold for Area {
         if s.rough {
             // Room that nobody has written to takes no memory.
             if s.dots.len() + next.dots.len() > s.dots.cap() { s.dots.reserve((s.ys.len() - s.top) * (s.xs.len() - 1) * s.gives()) }
-            s.dots.push_bytes(next.dots)
+            if !next.dots.is_empty() {
+                if s.dots.is_empty() { s.dots.resize_u8((s.xs.len() - 1) * s.gives(), 0) }
+                s.dots.push_bytes(next.dots[(s.xs.len() - 1) * s.gives()..next.dots.len()])
+            }
         }
         if !next.done.is_empty() {
             s.trim()
@@ -228,6 +249,7 @@ const AREA_BLOCK: u64 = 1 << 14
 fn Area.finish(mut s: Area, line: [u64], row: u64) {
     let step = (s.xs.len() - 1) * s.gives()
     if s.rough {
+        if s.dots.is_empty() { s.dots.resize_u8(step, 0) }
         let at = s.dots.len()
         s.dots.resize_u8(at + step, 0)
         let all = std.mem.take(mut s.dots)
@@ -247,12 +269,24 @@ fn Area.finish(mut s: Area, line: [u64], row: u64) {
     s.taken += 1
 }
 /// Numbers that each column has in the end.
-fn Area.gives(s: Area) -> u64 { if s.after is .Some(_) { 3 } else { s.n } }
+fn Area.gives(s: Area) -> u64 { if s.both { 4 } else if s.after is .Some(_) { 3 } else { s.n } }
 /// The averages of a row, in bytes.
 fn Area.bytes_of(mut s: Area, line: [u64], row: u64, mut out: [u8]) {
     let one = std.mem.take(mut s.row)
     if one.len() != s.wide.len() { one = Vec.filled(s.wide.len(), 0.0f32) }
     s.average(line, row, mut one.view_of_mut())
+    if s.after is .Some(q) { if q is .Plate { .. } {
+        // By bytes, which is how they end: many at once.
+        let k = one.len() / s.n
+        s.raw.clear()
+        s.raw.resize_u8(k * s.n, 0)
+        put_dots(one, mut s.raw.view_of_mut())
+        s.row = move one
+        if s.both { q.four_lights(s.raw, k, mut s.work, mut s.rgb, mut out); return }
+        q.rgb8_in(s.raw, k, mut s.work, mut s.rgb)
+        let _ = std.slice.copy_bytes(mut out, s.rgb.view_of()[0..std.num.min(out.len(), k * 3)])
+        return
+    } }
     if s.after is .Some(q) { put_dots(profiled(q, move one, s.n), mut out) } else { put_dots(one, mut out); s.row = move one }
 }
 @overflow(wrap)
@@ -287,7 +321,7 @@ fn Area.average(s: Area, line: [u64], row: u64, mut out: [f32]) {
 
 /// Numbers from 0 to 255 for the pixels of a box, `n` each, in blocks of whole rows: `rows` has the block of each one, times 2^32, plus
 /// where it starts in it. Or all of them in `raw`: see [[Area.rough]].
-pub struct Plane { pub n: u64, pub w: u64, pub rows: Vec<u64>, pub blocks: Vec<Vec<u8>>, pub raw: Vec<u8> = [] }
+pub struct Plane { pub n: u64, pub w: u64, pub rows: Vec<u64>, pub blocks: Vec<Vec<u8>>, pub raw: Vec<u8> = [], pub inks: bool = false }
 fn Plane.of(move v: Vec<u8>, n: u64, w: u64) -> Plane {
     let rows: Vec<u64> = [y * w * n for y in 0..v.len() / std.num.max(1, w * n)]
     Plane { n: n, w: w, rows: move rows, blocks: [move v] }
@@ -311,6 +345,16 @@ priv fn build_unit() -> [f32; 256] { let t = [0.0f32; 256]; for i in 0..256u64 {
 /// What each byte stands for.
 priv const UNIT: [f32; 256] = build_unit()
 
+/// The colors of `rows` rows of samples, in `rgb`.
+fn Area.look_up(mut s: Area, p: Paints, data: [u8], rows: u64) {
+    let raw = std.mem.take(mut s.raw)
+    raw.clear()
+    let w = data.len() / rows * 8 / (p.comps * p.bpc)
+    p.how.run(data, w, rows, mut raw)
+    if p.space is .Indexed { .. } { reindex(p.decode, p.bpc, mut raw) }
+    if s.both { color.map_fours(p.inks, raw[0..std.num.min(w * rows, raw.len())], mut s.rgb) } else { p.space.rgb8_with(p.lut, raw, w * rows, mut s.work, mut s.rgb) }
+    s.raw = move raw
+}
 /// Adds rows `from` to `to` of the image, all of them like `data`.
 @overflow(wrap)
 fn Area.add(mut s: Area, from: u64, to: u64, data: [u8]) {
@@ -324,13 +368,7 @@ fn Area.add(mut s: Area, from: u64, to: u64, data: [u8]) {
         // Drawings have many rows like the one before.
         same = !s.rgb.is_empty() && s.last == data
         if !same {
-            let raw = std.mem.take(mut s.raw)
-            raw.clear()
-            let w = data.len() * 8 / (p.comps * p.bpc)
-            p.how.run(data, w, 1, mut raw)
-            if p.space is .Indexed { .. } { reindex(p.decode, p.bpc, mut raw) }
-            p.space.rgb8_with(p.lut, raw, w, mut s.work, mut s.rgb)
-            s.raw = move raw
+            s.look_up(p, data, 1)
             s.last.clear()
             s.last.push_bytes(data)
         }
@@ -341,7 +379,7 @@ fn Area.add(mut s: Area, from: u64, to: u64, data: [u8]) {
     match s.form {
         .Bits => line_bits(data, s.xs, s.bits, mut s.line.view_of_mut(), mut s.ranks),
         .Bytes => if s.n == 3 { line_few(data, s.blends, s.xs, s.bits, mut s.line.view_of_mut()) } else { line_bytes(data, s.xs, s.bits, s.n, mut s.line.view_of_mut()) },
-        .Other(_) => if !same { line_few(s.rgb, s.blends, s.xs, s.bits, mut s.line.view_of_mut()) },
+        .Other(_) => if same {} else if s.n == 4 { line_bytes(s.rgb, s.xs, s.bits, 4, mut s.line.view_of_mut()) } else { line_few(s.rgb, s.blends, s.xs, s.bits, mut s.line.view_of_mut()) },
     }
     if s.first.is_empty() { s.start(a) }
     let i = s.at
@@ -389,6 +427,71 @@ fn Area.stack(mut s: Area, a: u64, b: u64, data: [u8]) {
         } else if k > 0 && to > from { add_times(mut s.pile.slice_mut(0, to - from), data[from..to], k.to_u32()) }
         i += 1
     }
+}
+/// Samples of a row whose colors are looked up at a time.
+const LOOKED: u64 = 2048
+/// Up to four rows of `data`, or some more if their colors have to be looked up, from `y` on, if all they have to do is to be added up in one page row: a wide one does not stay in
+/// the nearest memory from one row to the next, and this way what there was is read and written once. How many it took.
+@overflow(wrap)
+fn Area.few(mut s: Area, y: u64, data: [u8], line: u64) -> u64 {
+    if !s.tall || !s.many || s.first.is_empty() || s.pile.is_empty() { return 0 }
+    let wide = line
+    match s.form {
+        .Bits => return 0,
+        .Bytes => {},
+        // With a table of all the colors: what the others prepare first would be prepared for every stretch.
+        .Other(p) => { if p.comps != 1 || (if s.both { p.inks.is_empty() } else { p.lut.lut.is_empty() }) { return 0 }; wide = line * 8 / p.bpc * s.n },
+    }
+    let a = y << s.bits
+    let i = s.at
+    let last = s.ys.len() - 1
+    while i < last && s.ys[i + 1] <= a { i += 1 }
+    if i >= last || a < s.ys[i] { return 0 }
+    let k = std.num.min(std.num.min(if s.form is .Bytes { 4u64 } else { 16 }, data.len() / line), (s.ys[i + 1] - a) >> s.bits)
+    let from = (s.xs[0] >> s.bits) * s.n
+    let end = ((s.xs[s.xs.len() - 1] >> s.bits) + 1) * s.n
+    let to = std.num.min(end, wide)
+    if k < 2 || to <= from { return 0 }
+    if s.held != .Some(i) { s.settle(); s.go(i); s.held = .Some(i) }
+    if s.plain.is_empty() { s.plain = Vec.filled(end - from, 0u16) }
+    if s.plains.to_u64() + k > 257 { s.gather_plain() }
+    if s.form is .Other(p) {
+        // Some columns of all the rows and then the next ones: neither their colors nor the sums leave the nearest memory.
+        let bits = p.bpc
+        let x = from / s.n / 8 * 8
+        while x * s.n < to {
+            let x1 = std.num.min(x + LOOKED, wide / s.n)
+            let (c0, c1) = (std.num.max(from, x * s.n), std.num.min(to, x1 * s.n))
+            for q in 0..k {
+                s.look_up(p, data[line * q + x * bits / 8..line * q + (x1 * bits + 7) / 8], 1)
+                if s.rgb.len() >= c1 - x * s.n { add_plain(mut s.plain.slice_mut(c0 - from, c1 - from), s.rgb[c0 - x * s.n..c1 - x * s.n]) }
+            }
+            x = x1
+        }
+        // It is no longer what the last row looks like.
+        s.rgb.clear()
+    } else { add_rows(mut s.plain.slice_mut(0, to - from), data, wide, from, to, k) }
+    s.plains += k.to_u32()
+    k
+}
+/// Bytes `from`..`to` of each of the first `k` rows, two to four.
+@overflow(wrap)
+fn add_rows(mut sum: [u16], data: [u8], line: u64, from: u64, to: u64, k: u64) {
+    let (r0, r1) = (data[from..to], data[line + from..line + to])
+    if k == 2 { add_two(mut sum, r0, r1) } else if k == 3 { add_three(mut sum, r0, r1, data[line * 2 + from..line * 2 + to]) } else {
+        add_four(mut sum, r0, r1, data[line * 2 + from..line * 2 + to], data[line * 3 + from..line * 3 + to])
+    }
+}
+@overflow(wrap)
+fn add_two(mut to: [u16], a: [u8], b: [u8]) { for i in 0..std.num.min(to.len(), std.num.min(a.len(), b.len())) { to[i] += a[i].to_u16() + b[i].to_u16() } }
+@overflow(wrap)
+fn add_three(mut to: [u16], a: [u8], b: [u8], c: [u8]) {
+    for i in 0..std.num.min(std.num.min(to.len(), c.len()), std.num.min(a.len(), b.len())) { to[i] += a[i].to_u16() + b[i].to_u16() + c[i].to_u16() }
+}
+@overflow(wrap)
+fn add_four(mut to: [u16], a: [u8], b: [u8], c: [u8], d: [u8]) {
+    let n = std.num.min(to.len(), std.num.min(std.num.min(a.len(), b.len()), std.num.min(c.len(), d.len())))
+    for i in 0..n { to[i] += (a[i].to_u16() + b[i].to_u16()) + (c[i].to_u16() + d[i].to_u16()) }
 }
 /// `k` fits in 32 bits, and there are vectors for products of two numbers that do.
 @overflow(wrap)
@@ -633,21 +736,21 @@ fn nearest(cuts: [u64], count: u64, flip: bool) -> Vec<(u64, f64)> {
 @overflow(wrap)
 fn Area.means(move s: Area, g: SampleGrid) -> Plane needs { std.tasks.Tasks } {
     let w = g.out_w
+    let inks = s.both
     let n = s.gives()
     let cols = s.xs.len() - 1
-    if s.first.is_empty() { return Plane { n: n, w: w, rows: Vec.filled(g.out_h, 0u64), blocks: [Vec.zeroed_u8(w * n)] } }
+    if s.first.is_empty() { return Plane { n: n, w: w, rows: Vec.filled(g.out_h, 0u64), blocks: [Vec.zeroed_u8(w * n)], inks: s.both } }
     s.settle()
     let step = cols * n
     if s.at > s.top { let line = std.mem.take(mut s.now); s.finish(line, s.at) }
     if s.rough {
         // Every texel of an even grid has samples, and they come from the first row on.
-        let raw: Vec<u8> = Vec.with_capacity(g.out_h * step)
-        raw.resize_u8(step, 0)
+        let raw = std.mem.take(mut s.dots)
+        if raw.is_empty() { raw.resize_u8(step, 0) }
         let line = std.mem.take(mut s.first)
-        s.bytes_of(line, s.top, mut raw.view_of_mut())
-        raw.push_bytes(s.dots)
+        s.bytes_of(line, s.top, mut raw.slice_mut(0, step))
         raw.resize_u8(g.out_h * step, 0)
-        return Plane { n: n, w: w, rows: [], blocks: [], raw: move raw }
+        return Plane { n: n, w: w, rows: [], blocks: [], raw: move raw, inks: inks }
     }
     s.trim()
     let first = Vec.zeroed_u8(step)
@@ -674,7 +777,7 @@ fn Area.means(move s: Area, g: SampleGrid) -> Plane needs { std.tasks.Tasks } {
                 blocks[b] = move v
             }
         }
-        return Plane { n: n, w: w, rows: move there, blocks: move blocks }
+        return Plane { n: n, w: w, rows: move there, blocks: move blocks, inks: inks }
     }
     let out: Vec<u8> = Vec.zeroed_u8(w * g.out_h * n)
     // Enough rows at a time to be worth another thread and, turned, to use up what comes with each number read.
@@ -705,9 +808,47 @@ fn Area.means(move s: Area, g: SampleGrid) -> Plane needs { std.tasks.Tasks } {
             }
         }
     }
-    Plane.of(move out, n, w)
+    Plane { inks: inks, ..Plane.of(move out, n, w) }
 }
 
+/// Rows of an image from `from` on through copies of `proto`, on every worker.
+@overflow(wrap)
+fn area_some(proto: Area, some: codec.Spans, stride: u64, from: u64) -> Area needs { std.tasks.Tasks } {
+    let model: Area = codec.RowFold.fresh(proto)
+    let step = some.ends.len() / (std.tasks.Tasks.width() * 3) + 1
+    let parts: Vec<u64> = []
+    let k: u64 = 0
+    while k < some.ends.len() { parts.push(k); k += step }
+    let done = std.tasks.par_map_dynamic(parts, 1) { first =>
+        let a: Area = codec.RowFold.fresh(model)
+        let y = if first == 0 { from } else { some.ends[first - 1] }
+        for i in first..std.num.min(some.ends.len(), first + step) {
+            a.add(y, some.ends[i], some.data[i * stride..(i + 1) * stride])
+            y = some.ends[i]
+        }
+        a.settle()
+        a
+    }
+    for a in move done { codec.RowFold.join(mut model, move a) }
+    model
+}
+
+/// Adds rows `from` to `to` of `data`.
+fn area_piece(mut a: Area, data: [u8], stride: u64, from: u64, to: u64) {
+    let y = from
+    while y < to {
+        // Drawings have many rows alike, which are added at once.
+        let row = data[y * stride..(y + 1) * stride]
+        let end = y + 1
+        while end < to && data[end * stride..(end + 1) * stride] == row { end += 1 }
+        if end == y + 1 {
+            let k = a.few(y, data[y * stride..to * stride], stride)
+            if k > 0 { y += k; continue }
+        }
+        a.add(y, end, row)
+        y = end
+    }
+}
 fn area_means(move proto: Area, g: SampleGrid, data: [u8], stride: u64, pad: u8) -> Plane needs { std.tasks.Tasks } { Area.means(area_rows(move proto, g, data, stride, pad), g) }
 /// Runs rows that are in memory through an [[Area]], on every worker. Missing bytes count as `pad`.
 @overflow(wrap)
@@ -721,23 +862,18 @@ fn area_rows(move proto: Area, g: SampleGrid, data: [u8], stride: u64, pad: u8) 
         let y = from
         while y < whole { parts.push((y, std.num.min(whole, y + step))); y += step }
     }
-    let model = codec.RowFold.fresh(proto)
-    let done = std.tasks.par_map_dynamic(parts, 1) { r =>
-        let a: Area = codec.RowFold.fresh(model)
-        let y = r.0
-        while y < r.1 {
-            // Drawings have many rows alike, which are added at once.
-            let row = data[y * stride..(y + 1) * stride]
-            let end = y + 1
-            while end < r.1 && data[end * stride..(end + 1) * stride] == row { end += 1 }
-            a.add(y, end, row)
-            y = end
-        }
-        a.settle()
-        a
-    }
     let all: Area = move proto
-    for a in move done { codec.RowFold.join(mut all, move a) }
+    // The small ones, and there may be one for every letter, are not worth sharing out.
+    if parts.len() == 1 { area_piece(mut all, data, stride, from, whole) } else if parts.len() > 1 {
+        let model = codec.RowFold.fresh(all)
+        let done = std.tasks.par_map_dynamic(parts, 1) { r =>
+            let a: Area = codec.RowFold.fresh(model)
+            area_piece(mut a, data, stride, r.0, r.1)
+            a.settle()
+            a
+        }
+        for a in move done { codec.RowFold.join(mut all, move a) }
+    }
     if whole < to {
         let at = std.num.max(whole, from)
         if whole >= from && whole * stride < data.len() {
@@ -815,6 +951,7 @@ fn area_stream(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, g: SampleGrid, kind: u3
         form = .Bits
     } else if bpc == 1 && space is .Gray { form = .Bits }
     else if bpc == 8 && (space is .Gray | .Rgb) {}
+    else if bpc == 8 && late_inks(space, d.plate) { after = .Some(space.clone()) }
     else if bpc == 8 && space is .Icc { .. } && comps > 1 && comps <= 4 && decode.is_empty() {
         // A profile is too much work for every sample of so many, but for those of one number, which have a table.
         // The averages go through it.
@@ -828,8 +965,9 @@ fn area_stream(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, g: SampleGrid, kind: u3
         lo_hi = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]
         form = .Other(Paints { space: space.clone(), comps: comps, bpc: bpc, decode: decode.clone(), lut: space.ready(), how: Unpacker.of(w * comps, comps, bpc, decode, space is .Indexed { .. }) })
     }
-    let none = Area.of(g, move form, n, lo_hi)
+    let none = match move form { .Other(p) => looked_up(g, move p, d.plate), x => Area.of(g, move x, n, lo_hi) }
     none.rough = rough
+    none.both = none.both || (d.plate == 3 && after is .Some(.Plate { .. }))
     none.after = move after
     // What comes after the last row that is seen stays packed.
     plan.rows = std.num.min(plan.rows, (g.ys[g.ys.len() - 1] >> g.bits) + 1)
@@ -853,6 +991,15 @@ fn area_stream(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, g: SampleGrid, kind: u3
     .Some(Area.means(move all, g))
 }
 
+/// Is it one of inks that averages can go through? Far fewer than the samples, and what is averaged is what the picture has.
+/// Not those of four, if it is for one plate: taking three of them, or one, is less work than adding up all.
+fn late_inks(s: color.Space, plate: u8) -> bool {
+    let .Plate { of, .. } = s else { return false }
+    if of.view() is .Tint { .. } | .Indexed { .. } | .Lab { .. } || (s.comps() != 3 && !(s.comps() == 4 && plate == 3)) { return false }
+    let r = s.decode(8)
+    for i in 0..r.len() { if r[i] != (i % 2).to_f64() { return false } }
+    true
+}
 /// Colors of `n` numbers each, one after another, as RGB in the same order: a space takes and gives them in planes. A part at a
 /// time, and where they are if they fit.
 fn profiled(s: color.Space, move v: Vec<f32>, n: u64) -> Vec<f32> {
@@ -894,6 +1041,12 @@ fn area_memory(mut d: cos.Doc, o: cos.Obj, mut s: Samples, at: Place, kind: u32)
     let stride = (s.w * n * s.bpc + 7) / 8
     if space is .Gray && s.bpc == 1 { return .Some(area_means(Area.of(g, .Bits, 1, lo_hi), g, s.data, stride, if lo_hi[0] > lo_hi[1] { 255 } else { 0 })) }
     if s.bpc == 8 && ((space is .Gray && n == 1) || (space is .Rgb && n == 3)) { return .Some(area_means(Area.of(g, .Bytes, n, lo_hi), g, s.data, stride, 0)) }
+    if s.bpc == 8 && kind == 0 && n == space.comps().to_u64() && late_inks(space, d.plate) {
+        let model = Area.of(g, .Bytes, n, lo_hi)
+        model.after = .Some(space.clone())
+        model.both = d.plate == 3
+        return .Some(area_means(move model, g, s.data, stride, 0))
+    }
     let w = s.w
     if kind == 1 {
         let v = to_plane(mut d, o, std.mem.replace(mut s, no_samples()), false)
@@ -902,8 +1055,8 @@ fn area_memory(mut d: cos.Doc, o: cos.Obj, mut s: Samples, at: Place, kind: u32)
     // One sample to a pixel: its color is looked up a row at a time, or the colors would take many times what the samples do.
     if n == 1 && !(space is .Gray | .Pattern(_)) {
         let data = std.mem.take(mut s.data)
-        let form: Form = .Other(Paints { space: space.clone(), comps: 1, bpc: s.bpc, how: Unpacker.of(s.w, 1, s.bpc, decode, space is .Indexed { .. }), decode: move decode, lut: space.ready() })
-        let v = area_means(Area.of(g, move form, 3, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]), g, data, stride, 0)
+        let paints = Paints { space: space.clone(), comps: 1, bpc: s.bpc, how: Unpacker.of(s.w, 1, s.bpc, decode, space is .Indexed { .. }), decode: move decode, lut: space.ready() }
+        let v = area_means(looked_up(g, move paints, d.plate), g, data, stride, 0)
         s.data = move data
         return .Some(move v)
     }
@@ -919,6 +1072,8 @@ fn no_samples() -> Samples { Samples { w: 0, h: 0, comps: 1, bpc: 8, data: [], s
 
 /// Bytes that the rows of a fax may take while they are averaged.
 const FAX_ROOM: u64 = 8 << 20
+/// Fewer bytes than this make few rows that differ, which one worker averages as soon as it reads them.
+const FAX_PACKED: u64 = 1 << 17
 /// The averages of a big fax, row by row. None when the ordinary way has to see to it.
 fn area_fax(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, p: codec.Fax, g: SampleGrid, kind: u32) -> Option<Plane> needs { std.tasks.Tasks } {
     // As in `samples`.
@@ -942,7 +1097,21 @@ fn area_fax(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, p: codec
         let _ = codec.ccitt(src.bytes(d.data), q, std.u64.MAX, mut all)
         return .Some(area_means(move a, g, all, line, if q.black_is_1 { 0 } else { 255 }))
     }
-    let (_, seen) = codec.ccitt_rows(src.bytes(d.data), q, std.u64.MAX, mut a)
+    let seen: u64 = 0
+    if src.bytes(d.data).len() >= FAX_PACKED && std.tasks.Tasks.width() > 1 {
+        // As many as there is room for, and then on.
+        let run = codec.FaxRun.new()
+        let some = codec.Spans { data: [], ends: [] }
+        let many = std.num.max(FAX_ROOM / 2 / line, 1)
+        while !run.over && seen < need {
+            let from = seen
+            seen = run.go(src.bytes(d.data), q, std.num.min(from + many, need), mut some)
+            codec.RowFold.join(mut a, area_some(a, some, line, from))
+        }
+    } else {
+        let (_, k) = codec.ccitt_rows(src.bytes(d.data), q, std.u64.MAX, mut a)
+        seen = k
+    }
     if seen < need { a.add(seen, need, Vec.filled((g.w + 7) / 8, if q.black_is_1 { 0u8 } else { 255u8 })) }
     a.settle()
     .Some(Area.means(move a, g))
@@ -1081,13 +1250,18 @@ const MARK_MOST: u64 = 1 << 12
 /// The exact picture of an image under the page pixels of `at.box`. `src` is decoded only when it is
 /// needed. None when the image has to go the ordinary way.
 fn area_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.Decoded>, at: Place, ink: [f32; 3], dw: f64, dh: f64, stencil: bool, mut keep: Again) -> Option<Picture> needs { std.tasks.Tasks } {
-    let sm = d.get(o, "SMask")
-    let mk = mask_of(mut d, o)
+    // A stencil has no mask of its own.
+    let sm = if stencil { cos.Obj.Null } else { d.get(o, "SMask") }
+    let mk = if stencil { cos.Obj.Null } else { mask_of(mut d, o) }
     // Holes and an opacity of its own go sample by sample.
     if !stencil && (mk is .Arr(_) || int_of(mut d, o, "SMaskInData", 0) != 0) { return .None }
     let mask = if stencil { cos.Obj.Null } else if sm is .Stream(_) { sm } else if mk is .Stream(_) { mk } else { cos.Obj.Null }
     if sm is .Stream(_) && !stencil && inks_mixed(mut d, res, o, sm) { return .None }
-    let .Some(v) = area_plane(mut d, res, o, move src, at, if stencil { 2 } else { 0 }, dw, dh, mut keep) else { return .None }
+    let both = d.plate == 1 && !stencil && !(mask is .Stream(_) && !(d.get(mask, "Matte") is .Null))
+    if both { d.plate = 3 }
+    let got = area_plane(mut d, res, o, move src, at, if stencil { 2 } else { 0 }, dw, dh, mut keep)
+    if both { d.plate = 1 }
+    let .Some(v) = move got else { return .None }
     if stencil { return .Some(Picture { box: at.box, v: move v, ink: .Some(ink) }) }
     let a = Plane.none()
     let matte: Vec<f64> = []
@@ -1097,7 +1271,10 @@ fn area_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
         let hard = !(sm is .Stream(_)) && im is .Bool(true)
         if !hard { matte = numbers(mut d, mask, "Matte") }
         let none = Again {}
-        if area_plane(mut d, res, mask, .None, at, if hard { 2 } else { 1 }, dw, dh, mut none) is .Some(m) { a = move m }
+        let plate = std.mem.replace(mut d.plate, 0)
+        let got = area_plane(mut d, res, mask, .None, at, if hard { 2 } else { 1 }, dw, dh, mut none)
+        d.plate = plate
+        if got is .Some(m) { a = move m }
     }
     if matte.len() != v.n || a.rows.is_empty() { return .Some(Picture { box: at.box, v: move v, a: move a }) }
     .Some(Picture { box: at.box, v: unmatted_plane(move v, move a, matte) })
@@ -1139,7 +1316,7 @@ enum Raw { Jpeg(dct.Flow, i64), Rows(Vec<u8>, u64) }
 fn Negative.plane(q: Negative) -> Plane needs { std.tasks.Tasks } {
     let model: Area = codec.RowFold.fresh(q.model)
     // Working out the colors of its samples takes long for some spaces: it is done here, next to the other images.
-    if q.model.form is .Other(p) { model.form = .Other(Paints { lut: p.space.ready(), ..p.clone() }) }
+    if q.model.form is .Other(p) { if p.inks.is_empty() { model.form = .Other(Paints { lut: p.space.ready(), ..p.clone() }) } }
     match q.from {
         .Jpeg(flow, transform) => {
             let all = flow.run(transform, move model)
@@ -1161,7 +1338,12 @@ fn flow_of(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, transform
     if key is .Arr(_) { return .None }
     let head = try dct.probe(src.bytes(d.data))
     let .Ok(info) = head else { return .None }
-    if info.progressive || info.w != w || info.h != h { return .None }
+    if info.progressive { return .None }
+    if info.w != w || info.h != h {
+        // It has its own size, whatever the dictionary says. As in [[samples]].
+        if info.w == 0 || info.h == 0 || info.h == 65535 || info.w > MAX_PIXELS / info.h { return .None }
+        if info.w * info.h > MAX_EXACT && info.w * info.h / 2 > w * h { part = 8 }
+    }
     let cs = image_key(mut d, o, "ColorSpace", "CS")
     let named: Option<color.Space> = if cs is .Null { .None } else { load_space(mut d, if kind == 1 { .Null } else { res }, cs, 0) }
     let fits = if named is .Some(s) { s.comps().to_u64() == info.comps } else { false }
@@ -1169,6 +1351,7 @@ fn flow_of(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, transform
     if !fits && info.comps != 1 && info.comps != 3 { return .None }
     let space: color.Space = if info.comps == 1 { .Gray } else { .Rgb }
     if fits { if move named is .Some(s) { space = color.Space.plain(move s) } }
+    if !fits { space = inked(d, move space) }
     if space is .Pattern(_) || (kind == 1 && !(space is .Gray)) { return .None }
     let decode = decode_of(mut d, o)
     let .Some(f) = dct.Flow.open(src.bytes(d.data), MAX_PIXELS, part) else { return .None }
@@ -1176,7 +1359,8 @@ fn flow_of(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, transform
     let n = f.comps
     let lo_hi: Vec<f64> = []
     let form: Form = .Bytes
-    if (space is .Gray && n == 1) || (space is .Rgb && n == 3) {
+    let late = late_inks(space, d.plate)
+    if late || (space is .Gray && n == 1) || (space is .Rgb && n == 3) {
         for i in 0..n * 2 { lo_hi.push(if decode.len() >= n * 2 { std.f64.clamp(decode[i], 0.0, 1.0) } else { (i % 2).to_f64() }) }
     } else {
         n = 3
@@ -1184,7 +1368,8 @@ fn flow_of(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, transform
         form = .Other(Paints { space: space.clone(), comps: f.comps, bpc: 8, how: Unpacker.of(f.w * f.comps, f.comps, 8, decode, space is .Indexed { .. }), decode: move decode, lut: color.Toned.none() })
     }
     f.only(g.ys[0] >> g.bits, (g.ys[g.ys.len() - 1] >> g.bits) + 1)
-    let model = Area.of(g, move form, n, lo_hi)
+    let model = match move form { .Other(p) => looked_up(g, move p, d.plate), x => Area.of(g, move x, n, lo_hi) }
+    if late { model.after = .Some(move space); model.both = d.plate == 3 }
     .Some(Negative { from: .Jpeg(move f, transform), model: move model, grid: move g })
 }
 /// The same for a JPEG 2000 of one tile.
@@ -1202,7 +1387,7 @@ fn area_waves(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, at: Pl
         let .Some(s) = load_space(mut d, if kind == 1 { .Null } else { res }, cs, 0) else { return .None }
         if s is .Indexed { .. } | .Pattern(_) || s.comps().to_u64() != info.comps { return .None }
         space = move s
-    }
+    } else { space = inked(d, move space) }
     if kind == 1 && !(space is .Gray) { return .None }
     let halves = halves_for(spare, info.bits)
     let decode = decode_of(mut d, o)
@@ -1214,7 +1399,8 @@ fn area_waves(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, at: Pl
     let n = f.comps
     let lo_hi: Vec<f64> = []
     let form: Form = .Bytes
-    if (space is .Gray && n == 1) || (space is .Rgb && n == 3) {
+    let late = late_inks(space, d.plate)
+    if late || (space is .Gray && n == 1) || (space is .Rgb && n == 3) {
         for i in 0..n * 2 { lo_hi.push(if decode.len() >= n * 2 { std.f64.clamp(decode[i], 0.0, 1.0) } else { (i % 2).to_f64() }) }
     } else {
         n = 3
@@ -1222,7 +1408,9 @@ fn area_waves(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, at: Pl
         form = .Other(Paints { space: space.clone(), comps: f.comps, bpc: 8, how: Unpacker.of(f.w * f.comps, f.comps, 8, decode, space is .Indexed { .. }), decode: move decode, lut: space.ready() })
     }
     f.only(g.ys[0] >> g.bits, (g.ys[g.ys.len() - 1] >> g.bits) + 1)
-    let .Some(all) = f.run(Area.of(g, move form, n, lo_hi)) else { return .None }
+    let model = match move form { .Other(p) => looked_up(g, move p, d.plate), x => Area.of(g, move x, n, lo_hi) }
+    if late { model.after = .Some(move space); model.both = d.plate == 3 }
+    let .Some(all) = f.run(move model) else { return .None }
     all.settle()
     .Some(Area.means(move all, g))
 }
@@ -1276,29 +1464,78 @@ fn fine_mask(mut d: cos.Doc, o: cos.Obj, dw: f64, dh: f64) -> bool {
     if !(mk is .Stream(_)) { return false }
     image_int(mut d, mk, "Width", "W", 0).to_f64() >= dw * 2.0 && image_int(mut d, mk, "Height", "H", 0).to_f64() >= dh * 2.0
 }
-/// A fax is read by one worker, and all of them can average it only when it is in memory: for a big page that is worth the room.
-fn is_fax(mut d: cos.Doc, o: cos.Obj) -> bool {
-    let f = image_key(mut d, o, "Filter", "F")
-    if f is .Arr(_) { let n = d.arr_len(f); if n == 0 { return false }; f = d.at(f, n - 1) }
-    let name = d.name(f)
-    name == "CCITTFaxDecode" || name == "CCF"
-}
 /// How often an image had an exact picture, and the last one: where it was, and for which pixels.
 @derive(Copy) struct Exact { times: u32 = 0, m: geo.Mat, tint: [f32; 3], box: geo.IRect = geo.IRect {}, source: u32 = NONE }
 /// Do they put things in the same place, but for a hundredth of a pixel?
 fn same_place_of(a: geo.Mat, b: geo.Mat) -> bool {
     std.f64.abs(a.a - b.a) + std.f64.abs(a.b - b.b) + std.f64.abs(a.c - b.c) + std.f64.abs(a.d - b.d) + std.f64.abs(a.e - b.e) + std.f64.abs(a.f - b.f) < 0.01
 }
+/// Of the light of four inks, that of the three of color, which stays in `v`, and that of black.
+@overflow(wrap)
+fn split_inks(mut v: Plane) -> Plane {
+    let w = v.w
+    let all = std.mem.replace(mut v, Plane.none()).bytes()
+    let n = all.len() / 4
+    let color = Vec.with_capacity_u8(n * 3)
+    color.resize_u8(n * 3, 0)
+    let black = Vec.with_capacity_u8(n)
+    black.resize_u8(n, 0)
+    let from: [u8] = all
+    let to = color.view_of_mut()
+    // Four bytes at a time, of which the next pixel writes over the last.
+    for i in 0..n {
+        let k = std.bytes.load_u32_le(from, i * 4)
+        black[i] = (k >> 24).to_u8()
+        if i + 1 < n { std.bytes.store_u32_le_slice(mut to, i * 3, k) } else { for c in 0..3u64 { to[i * 3 + c] = from[i * 4 + c] } }
+    }
+    v = Plane.of(move color, 3, w)
+    Plane.of(move black, 1, w)
+}
+/// A picture drawn on the first plate that the second one has ready.
+struct Pulled { o: cos.Obj, res: cos.Obj, m: geo.Mat, box: geo.IRect, source: u32 }
+/// How many of them are kept in mind.
+const PULLED: u64 = 4096
+/// [[Ctx.exact_image_of]], but that of the second plate comes out with the first when it can: what takes long is to read it.
+fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: Option<cos.Decoded>, m: geo.Mat, box: geo.IRect, ink: [f32; 3], id: u64) -> u32 needs { std.tasks.Tasks } {
+    let n = c.other_pulled.len()
+    for i in 0..n {
+        let k = (c.pulled_at + i) % n
+        let v = c.other_pulled[k]
+        if v.o == o && v.res == res && v.m == m && v.box == box && data is .None {
+            let at = v.source
+            c.pulled_at = k + 1
+            // It takes as much as the other one, or this plate would have room for pictures that the other had not.
+            if c.book.sources[at.to_u64()] is .Picture(p) { c.exact_bytes += box.w().to_u64() * box.h().to_u64() * (3 + p.view().v.n + (if p.view().a.rows.is_empty() { 0 } else { 1 })) }
+            // It counts as drawn: the next time both plates have to choose the same way of drawing it.
+            let was = c.exact.get_cloned(id) ?? Exact { m: m, tint: [0.0, 0.0, 0.0] }
+            if id != 0 && was.source != at { c.exact.insert(id, Exact { times: was.times + 1, m: m, tint: [0.0, 0.0, 0.0], box: box, source: at }) }
+            return at
+        }
+    }
+    let at = c.exact_image_of(mut d, res, o, data, m, box, ink, id)
+    if d.plate == 1 && at != NONE && data is .None && c.pulled.len() < PULLED {
+        if c.blacks.get_cloned(at) is .Some(b) { c.pulled.push(Pulled { o: o, res: res, m: m, box: box, source: b }) }
+    }
+    at
+}
+/// Keeps the black of picture `p`, if it came out with it, as another source.
+fn Ctx.keep_black(mut c: Ctx, mut p: Picture) -> Option<u32> {
+    if !p.v.inks { return .None }
+    let black = split_inks(mut p.v)
+    c.book.sources.push(.Picture(Box.new(Picture { box: p.box, v: move black, a: p.a.twin() })))
+    .Some((c.book.sources.len() - 1).to_u32())
+}
+fn Plane.twin(p: Plane) -> Plane { Plane { n: p.n, w: p.w, rows: p.rows.clone(), blocks: p.blocks.clone(), raw: p.raw.clone(), inks: p.inks } }
 /// The exact picture of an image drawn by `m` under `box`, as a source. NONE for the ordinary way: turned images, and those
 /// drawn again, which are better off with texels that serve every place.
-fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: Option<cos.Decoded>, m: geo.Mat, box: geo.IRect, ink: [f32; 3], id: u64) -> u32 needs { std.tasks.Tasks } {
+fn Ctx.exact_image_of(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: Option<cos.Decoded>, m: geo.Mat, box: geo.IRect, ink: [f32; 3], id: u64) -> u32 needs { std.tasks.Tasks } {
     let cells = box.w().to_u64() * box.h().to_u64()
     if cells > AREA_MOST { return NONE }
     let dw = (m.a * m.a + m.b * m.b).sqrt()
     let dh = (m.c * m.c + m.d * m.d).sqrt()
     let w = std.num.clamp(image_int(mut d, o, "Width", "W", 0), 1, AREA_SPAN.to_i64()).to_f64()
     let h = std.num.clamp(image_int(mut d, o, "Height", "H", 0), 1, AREA_SPAN.to_i64()).to_f64()
-    if cells > AREA_CELLS && (w * h < cells.to_f64() * AREA_TIMES || is_fax(mut d, o)) { return NONE }
+    if cells > AREA_CELLS && (w * h < cells.to_f64() * AREA_TIMES) { return NONE }
     // With a lot of them on the page, only those whose texels would take even more.
     if c.exact_bytes > EXACT_MAX && w * h < (cells * 4).to_f64() { return NONE }
     let tint = if is_stencil(mut d, o) { ink } else { [0.0f32, 0.0, 0.0] }
@@ -1317,8 +1554,10 @@ fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: O
         let none = Again {}
         if area_raster(mut d, res, o, if data is .Some(x) { .Some(x.clone()) } else { .None }, Place { m: m, box: reach }, ink, dw, dh, is_stencil(mut d, o), mut none) is .Some(p) {
             c.exact_bytes += room * (p.v.n + (if p.a.rows.is_empty() { 0 } else { 1 }))
+            let black = c.keep_black(mut p)
             c.book.sources.push(.Picture(Box.new(move p)))
             let at = (c.book.sources.len() - 1).to_u32()
+            if black is .Some(b) { c.blacks.insert(at, b) }
             c.exact.insert(id, Exact { times: used + 1, m: m, tint: tint, box: reach, source: at })
             return at
         }
@@ -1334,13 +1573,21 @@ fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: O
     let keep = Again { id: if used > 0 { id } else { 0 } }
     let at = Place { m: m, box: box }
     if used == 0 && src is .None {
-        if negative_of(mut d, res, o, at, dw, dh, if c.stamps >= NEGATIVES { STAMP_MIN } else if c.photos > 1 { NEGATIVE_MIN } else { FLOW_MIN }, mut src) is .Some(q) {
+        let both = d.plate == 1
+        if both { d.plate = 3 }
+        let put_off = negative_of(mut d, res, o, at, dw, dh, if c.stamps >= NEGATIVES { STAMP_MIN } else if c.photos > 1 { NEGATIVE_MIN } else { FLOW_MIN }, mut src)
+        if both { d.plate = 1 }
+        if move put_off is .Some(q) {
             let n = q.model.gives()
             c.exact_bytes += cells * n
             c.negative_bytes += q.held()
             c.negative_load += if w * h < NEGATIVE_MIN.to_f64() { 1 } else { NEGATIVES }
             c.book.sources.push(.Picture(Box.new(Picture { box: box, v: Plane.none() })))
             let last = (c.book.sources.len() - 1).to_u32()
+            if q.model.both {
+                c.book.sources.push(.Picture(Box.new(Picture { box: box, v: Plane.none() })))
+                c.blacks.insert(last, last + 1)
+            }
             c.negatives.push((last, move q))
             if id != 0 { c.exact.insert(id, Exact { times: used + 1, m: m, tint: tint, box: box, source: last }) }
             if c.negative_load >= NEGATIVES * NEGATIVES || c.negative_bytes > NEGATIVE_BYTES { c.develop() }
@@ -1351,6 +1598,7 @@ fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: O
     if keep.id != 0 { c.kept = move keep }
     let .Some(p) = move done else { return NONE }
     c.exact_bytes += cells * (p.v.n + (if p.a.rows.is_empty() { 0 } else { 1 }))
+    let black = c.keep_black(mut p)
     let inks = p.ink
     let area = p.box
     if inks is .Some(q) && cells <= MARK_MOST && p.v.n == 1 && p.v.rows.len() == area.h().to_u64() && p.v.w == area.w().to_u64() {
@@ -1359,6 +1607,7 @@ fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: O
         c.book.sources.push(.Mark(Mark { box: area, at: first, ink: q }))
     } else { c.book.sources.push(.Picture(Box.new(move p))) }
     let last = (c.book.sources.len() - 1).to_u32()
+    if black is .Some(b) { c.blacks.insert(last, b) }
     if id != 0 { c.exact.insert(id, Exact { times: used + 1, m: m, tint: tint, box: box, source: last }) }
     last
 }
@@ -1399,8 +1648,8 @@ fn palette_of(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, at: Place, w: u64, h: u6
     let .Some(g) = grid_of(at, s.w, s.h, s.rw, s.rh, s.lead) else { return .None }
     let .Some(space) = s.space else { return .None }
     if s.comps != 1 || !s.alpha.is_empty() || !(space is .Indexed { .. }) { return .None }
-    let form: Form = .Other(Paints { space: space.clone(), comps: 1, bpc: s.bpc, how: Unpacker.of(s.w, 1, s.bpc, decode, true), decode: move decode, lut: color.Toned.none() })
-    let model = Area.of(g, move form, 3, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0])
+    let paints = Paints { space: space.clone(), comps: 1, bpc: s.bpc, how: Unpacker.of(s.w, 1, s.bpc, decode, true), decode: move decode, lut: color.Toned.none() }
+    let model = looked_up(g, move paints, d.plate)
     .Some(Negative { from: .Rows(std.mem.take(mut s.data), (s.w * s.bpc + 7) / 8), model: move model, grid: move g })
 }
 /// Works out the photos that wait, all at once. Whoever draws a scene needs them.
@@ -1416,6 +1665,11 @@ fn Ctx.develop(mut c: Ctx) needs { std.tasks.Tasks } {
         i += 1
         let box = geo.IRect {}
         if c.book.sources[at] is .Picture(p) { box = p.view().box }
+        // The place of its black is the next.
+        if v.inks {
+            let black = split_inks(mut v)
+            c.book.sources[at + 1] = .Picture(Box.new(Picture { box: box, v: move black }))
+        }
         c.book.sources[at] = .Picture(Box.new(Picture { box: box, v: move v }))
     }
 }

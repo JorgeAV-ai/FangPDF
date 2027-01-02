@@ -144,6 +144,8 @@ fn profile_key(mut d: cos.Doc, o: cos.Obj) -> u64 {
     let (from, len, _) = d.stream_raw(o)
     let end = std.num.min(from + len, d.data.len())
     if from >= end { return 0 }
+    // Every image with the profile asks for it.
+    if d.keys.get_cloned(from) is .Some(k) { if k.0 == len { return k.1 } }
     let raw = d.data[from..end]
     let key: u64 = 14695981039346656037 ^ len
     // Eight bytes at a time: all of a small one, and of the others the ends and a couple of thousand places in between.
@@ -155,6 +157,7 @@ fn profile_key(mut d: cos.Doc, o: cos.Obj) -> u64 {
         i += if i < 4096 || raw.len() - i < 1040 { 8u64 } else { std.num.max(8, std.num.min(raw.len() / 2048, raw.len() - i - 1032)) }
     }
     while i < raw.len() { key = press_mix(key, raw[i].to_u64()); i += 1 }
+    if d.keys.len() < 4096 { d.keys.insert(from, (len, key)) }
     key
 }
 @overflow(wrap) fn press_mix(k: u64, v: u64) -> u64 { (k ^ v) * 1099511628211 }
@@ -167,7 +170,7 @@ fn default_space(mut d: cos.Doc, res: cos.Obj, comps: u32) -> Option<color.Space
     let e = d.get(list, DEFAULTS[if comps == 1 { 0u64 } else if comps == 3 { 1 } else { 2 }])
     if !(e is .Arr(_)) { return .None }
     // On its own: a device space inside it is just that.
-    let .Some(s) = load_space(mut d, .Null, e, 1) else { return .None }
+    let .Some(s) = space_in(mut d, .Null, e, 1) else { return .None }
     if s.comps() != comps || s is .Pattern(_) || s is .Indexed { .. } { return .None }
     .Some(s.clone())
 }
@@ -180,10 +183,17 @@ fn load_under(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Option<co
         let k: u32 = if n == "DeviceGray" || n == "G" { 1 } else if n == "DeviceRGB" || n == "RGB" { 3 } else if n == "DeviceCMYK" || n == "CMYK" { 4 } else { 0 }
         if k != 0 { if default_space(mut d, res, k) is .Some(s) { return .Some(s.clone()) } }
     }
-    load_space(mut d, res, o, depth)
+    space_in(mut d, res, o, depth)
 }
 
 pub fn load_space(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Option<color.Space> needs { std.tasks.Tasks } {
+    let s = space_in(mut d, res, o, depth)
+    if d.plate == 0 { return move s }
+    match move s { .Some(q) => .Some(inked(d, move q)), .None => .None }
+}
+/// `s`, or the inks of its colors when those are what is being drawn.
+fn inked(d: cos.Doc, move s: color.Space) -> color.Space { if d.plate == 0 { s } else { color.Space.plated(move s, d.plate == 2) } }
+fn space_in(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Option<color.Space> needs { std.tasks.Tasks } {
     if depth > 8 { return .None }
     let c = d.resolve(o)
     if c is .Name(_) {
@@ -199,7 +209,7 @@ pub fn load_space(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Optio
         let list = d.get(res, "ColorSpace")
         let e = d.get(list, n)
         if e is .Null { return .None }
-        return load_space(mut d, res, e, depth + 1)
+        return space_in(mut d, res, e, depth + 1)
     }
     if !(c is .Arr(_)) { return .None }
     let head = d.at(c, 0)
@@ -225,7 +235,7 @@ pub fn load_space(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Optio
         let alt: color.Space = if k == 1 { .Gray } else if k == 4 { .Cmyk } else { .Rgb }
         let a = d.get(one, "Alternate")
         if !(a is .Null) {
-            if load_space(mut d, res, a, depth + 1) is .Some(s) { if k == 0 || s.comps().to_i64() == k { if !(s is .Pattern(_)) { alt = s.clone() } } }
+            if space_in(mut d, res, a, depth + 1) is .Some(s) { if k == 0 || s.comps().to_i64() == k { if !(s is .Pattern(_)) { alt = s.clone() } } }
         }
         let own = alt.comps()
         if own == 4 { return .Some(color.press_space(Box.new(move alt), press_of(mut d, one))) }
@@ -266,10 +276,10 @@ pub fn load_space(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, depth: u32) -> Optio
         return .Some(.Tint { n: count, alt: Box.new(move alt), func: Box.new(move f), none: none })
     }
     if n == "Pattern" {
-        if d.arr_len(c) > 1 { if load_space(mut d, res, one, depth + 1) is .Some(b) { return .Some(.Pattern(.Some(Box.new(b.clone())))) } }
+        if d.arr_len(c) > 1 { if space_in(mut d, res, one, depth + 1) is .Some(b) { return .Some(.Pattern(.Some(Box.new(b.clone())))) } }
         return .Some(.Pattern(.None))
     }
-    load_space(mut d, res, head, depth + 1)
+    space_in(mut d, res, head, depth + 1)
 }
 
 /// How many inputs a function takes; 0 when any will do.

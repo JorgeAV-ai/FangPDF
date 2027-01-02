@@ -27,4 +27,7 @@ pub enum Space {
     /// Separation and DeviceN. `none` = every colorant is /None (paints nothing).
     Tint { n: u32, alt: Box<Space>, func: Box<Func>, none: bool },
     Pattern { base: Option<Box<Space>> },
+    /// Not the color but the inks of it, as light: what each of cyan, magenta and yellow lets through, or three times what black does.
+    /// See [[Space.plated]].
+    Plate { of: Box<Space>, black: bool },
 }

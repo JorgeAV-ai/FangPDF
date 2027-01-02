@@ -97,3 +97,23 @@ test "a page does not depend on the GPU" {
     provide { Native, Metal, Failing, std.tasks.PoolTasks } { assert same_page(want, shared_page(src, 650)) }
     provide { Native, Metal, Never, std.tasks.PoolTasks } { assert same_page(want, shared_page(src, 650)) }
 }
+/// What the processor calls by address, from finding the GPU to reading what it has written.
+test "the GPU runs a job and its result comes back" {
+    if !std.os.macos() { return }
+    provide { Native, Metal } {
+        let source = std.bytes.of_str("#include <metal_stdlib>\nkernel void f(device uint* a [[buffer(0)]], constant uint* w [[buffer(1)]], uint i [[thread_position_in_grid]]) { a[i] = i * w[0] + w[1]; }")
+        let g = metal_start(source, std.bytes.of_str("f"))
+        while metal_state(g) == 0 {}
+        // A machine without one.
+        if metal_state(g) != 1 { return }
+        let (buffer, at) = metal_buffer(g, 1000 * 4)
+        assert at != 0
+        let job = metal_run(g, [buffer], [7u32, 5], 1000)
+        assert metal_poll(g, job, true) == 1
+        let out: [u32; 1000] = [0; 1000]
+        metal_take(at, mut out)
+        for i in 0..1000u32 { assert out[i.to_u64()] == i * 7 + 5 }
+        metal_release(g, job)
+        metal_release(g, buffer)
+    }
+}

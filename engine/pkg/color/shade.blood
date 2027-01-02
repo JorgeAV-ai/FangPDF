@@ -129,6 +129,18 @@ pub fn Shading.make_ramp(s: Shading) -> Option<Ramp> {
         _ => .None
     }
 }
+/// With fewer pixels than this each one works out its color, as a table takes more than two thousand.
+const RAMP_PIXELS: u64 = 512
+/// [[Shading.make_ramp]] for one that paints `pixels` in all and that nobody shares.
+pub fn Shading.ramp_for(s: Shading, pixels: u64) -> Option<Ramp> {
+    if pixels < RAMP_PIXELS && !(s.func is .Identity) {
+        match s.geometry {
+            .Axial { t0, t1, .. } | .Radial { t0, t1, .. } => return .Some(Ramp.bare(t0, t1))
+            _ => ()
+        }
+    }
+    s.make_ramp()
+}
 /// Limits of the first color value of the vertices.
 pub fn Mesh.parameter_range(m: Mesh) -> (f64, f64) {
     if m.stride > 0 { return (at_or(m.decode, 4, 0.0), at_or(m.decode, 5, 1.0)) }

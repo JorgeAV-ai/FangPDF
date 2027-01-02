@@ -187,14 +187,18 @@ fn load_font(mut d: cos.Doc, o: cos.Obj) -> Font needs { std.tasks.Tasks, std.sy
     }
     f.face = move real
     // One of the 14 standard fonts is itself, not a stand-in to be fitted into the widths of another.
-    let own = font.standard_width(name, "space") is .Some(_)
+    let slot = font.standard_slot(name)
+    let own = if slot is .Some(k) { font.slot_width(k, "space") is .Some(_) } else { false }
     let lacks = false
     if f.face is .Some(face) {
         let g = face.simple_gids(how)
         for c in 0..256u64 {
             f.gids[c] = if g[c] == 0 { MISSING } else { g[c] }
-            let a = if g[c] == 0 { 0.0 } else { face.advance(g[c]) ?? 0.0 }
-            if !given { f.widths[c] = (font.standard_width(name, if names[c].is_empty() || names[c] == ".notdef" { "space" } else { names[c] }) ?? a * 1000.0) / 1000.0 }
+            // To find out how wide a glyph is takes running it: only if somebody has to know.
+            let known: Option<f64> = if given { .None } else if slot is .None { .None } else { font.slot_width(slot ?? 0, if names[c].is_empty() || names[c] == ".notdef" { "space" } else { names[c] }) }
+            let asked = if given { !own && f.widths[c] > 0.0 } else { known is .None }
+            let a = if g[c] == 0 || !asked { 0.0 } else { face.advance(g[c]) ?? 0.0 }
+            if !given { f.widths[c] = (known ?? a * 1000.0) / 1000.0 }
             else if a > 0.0 && f.widths[c] > 0.0 && f.widths[c] < a * 0.98 && !own { f.squeeze[c] = f.widths[c] / a }
             if g[c] == 0 && !names[c].is_empty() && names[c] != "space" && names[c] != ".notdef" && font.name_to_unicode(names[c]) is .Some(_) { lacks = true }
         }
@@ -277,7 +281,7 @@ fn file_face(s: font.SystemFont) -> Option<font.Face> needs { std.sys.Fs } {
 }
 
 /// Outlines from which they are left in the file: a font of tens of thousands of letters lends a few to a page.
-const FAR_MIN: u64 = 4 << 20
+const FAR_MIN: u64 = 128 << 10
 /// Where the outlines of the font of a directory are in its file, and how many bytes they take.
 fn outlines_of(fd: std.os.Fd, dir: [u8]) -> (u64, u64) needs { std.sys.Fs } {
     let glyf = font.table_in(dir, 0x676C7966)

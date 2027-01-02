@@ -112,15 +112,21 @@ priv fn encoding_code(e: Encoding, i: u32) -> u32 {
 }
 
 /// Width (1/1000 em) of a standard-14 glyph by name, or `.None` when `base_font` is not one of them.
-pub fn standard_width(base_font: str, glyph: str) -> Option<f64> {
+pub fn standard_width(base_font: str, glyph: str) -> Option<f64> { if standard_slot(base_font) is .Some(slot) { slot_width(slot, glyph) } else { .None } }
+/// Which of the tables of widths a font has, for [[slot_width]], or `.None` when it is not one of the standard 14.
+pub fn standard_slot(base_font: str) -> Option<u64> {
     let .Some(s) = standard_font(base_font) else { return .None }
-    let slot: u64 = match s.family {
-        .Fixed => { return .Some(600.0) }
+    .Some(match s.family {
+        .Fixed => FIXED_SLOT,
         .Sans => if s.bold { 1 } else { 0 },
         .Serif => 2 + (if s.bold { 1 } else { 0 }) + (if s.italic { 2 } else { 0 }),
         .Symbol => 6,
         .Dingbats => 7,
-    }
+    })
+}
+priv const FIXED_SLOT: u64 = 8
+pub fn slot_width(slot: u64, glyph: str) -> Option<f64> {
+    if slot == FIXED_SLOT { return .Some(600.0) }
     let i = name_index(glyph)
     if i == NO_NAME { return .None }
     let lo = le16(WIDTH_AT, slot).to_u64()

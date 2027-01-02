@@ -39,6 +39,8 @@ pub struct Doc {
     priv nest: u32
     /// What the engine worked out of some streams and wants again, by a key of its own.
     pub worked: Map<u64, Vec<u8>>
+    /// Those keys, by where the stream begins, with its length.
+    pub keys: Map<u64, (u64, u64)>
     /// Room of a stream that nobody needs any longer, for the next one: pages may have thousands of small images.
     pub spare: Vec<u8> = []
     /// The same of a big picture, for another that takes as much.
@@ -47,6 +49,8 @@ pub struct Doc {
     priv fetched: Vec<(u64, Decoded)> = []
     /// Bytes of contents read as part of objects that never end: see [[LOST_MAX]].
     priv lost: u64 = 0
+    /// 0, or which inks colors are turned into now, 1 those of color, 2 black and 3 all of them: see `color.Space.plated`.
+    pub plate: u8 = 0
     /// One, when others draw pages of the same file at once: see [[Doc.stream_shared]].
     priv pool: Option<view Pool>
 }
@@ -73,7 +77,7 @@ pub fn Doc.twin(d: Doc, pool: Option<view Pool>) -> Doc {
     Doc {
         data: d.data, trailer: d.trailer, ar: d.ar.clone(), xr: twin_xref(d.xr), trailers: d.trailers.clone(), base: d.base, slots: d.slots.clone(),
         stms: d.stms.clone(), stm_index: d.stm_index.clone(), stm_bytes: d.stm_bytes, bursts: d.bursts, crypt: d.crypt.clone(), password: d.password.clone(), scan: d.scan.clone(),
-        repaired: d.repaired, tree: twin_tree(d.tree), oc: d.oc.clone(), end_from: d.end_from, end_at: d.end_at, nest: d.nest, worked: d.worked.clone(), pool,
+        repaired: d.repaired, tree: twin_tree(d.tree), oc: d.oc.clone(), end_from: d.end_from, end_at: d.end_at, nest: d.nest, worked: d.worked.clone(), keys: d.keys.clone(), pool,
     }
 }
 

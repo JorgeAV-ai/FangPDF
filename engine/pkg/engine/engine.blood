@@ -127,7 +127,7 @@ fn stage(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, due: color.
         c.most_edges = MOST_EDGES + size * 24
         c.book.deadline = due.with(MAX_DRAW_NS)
         c.settle_by = due.with(MAX_DRAW_NS - 5_000_000_000)
-        if all.is_empty() { c.run_page(mut d, p.obj, p.resources, s, due) } else {
+        if !plain && c.proof_page(mut d, p, s, due) {} else if all.is_empty() { c.run_page(mut d, p.obj, p.resources, s, due) } else {
             let f = Frame.new(s)
             let _ = c.take_defaults(mut d, p.resources)
             let _ = c.play_all(mut d, p.resources, [], mut f, move all, true, 0)
@@ -140,6 +140,35 @@ fn stage(mut d: cos.Doc, p: cos.Page, wpx: u32, hpx: u32, fine: u32, due: color.
     c.develop()
     c.book.clear = c.blended
     Staged { c: move c, scene: sc }
+}
+/// Draws the page in CMYK, when that is what it blends in and something does.
+fn Ctx.proof_page(mut c: Ctx, mut d: cos.Doc, p: cos.Page, s: State, due: color.Due) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    let group = d.get(p.obj, "Group")
+    let .Some(space) = group_space(mut d, p.resources, group) else { return false }
+    let seen: Set<u64> = Set.new()
+    if space.comps() != 4 || space is .Tint { .. } || !blends_within(mut d, p.resources, mut seen, 0) { return false }
+    let scenes: [u32; 2] = [NONE, NONE]
+    let veils: Vec<Veil> = []
+    let pulled: Vec<Pulled> = []
+    for i in 0..2u64 {
+        d.plate = i.to_u8() + 1
+        let q = c.beside(d)
+        if i == 1 { q.other_veils = std.mem.take(mut veils); q.other_pulled = std.mem.take(mut pulled) }
+        let s0 = s
+        s0.fill = q.reink(d, s0.fill)
+        s0.line = q.reink(d, s0.line)
+        q.run_page(mut d, p.obj, p.resources, s0, due)
+        let blends = q.mixes_any
+        veils = std.mem.take(mut q.plate_veils)
+        pulled = std.mem.take(mut q.pulled)
+        let left = q.leave()
+        scenes[i] = c.rejoin(move q)
+        if !blends { d.plate = 0; return false }
+        if i == 0 { scenes[1] = c.twin(mut d, scenes[0], move left); if scenes[1] != NONE { break } }
+    }
+    d.plate = 0
+    c.show_proof(Proof { plates: scenes, space: move space }, Item { op: .Image, box: s.clip_box })
+    true
 }
 fn Staged.draw(move st: Staged, wpx: u32, hpx: u32, fine: u32, due: color.Due, packed: bool, mut keep: Vec<Keep>, mut paper: Vec<u8>) -> Drawn needs { std.tasks.Tasks, color.Jit } {
     let Staged { c: ctx, scene: sc } = move st
@@ -167,11 +196,13 @@ const MOST_AHEAD: u64 = 1 << 26
 /// Compiles long functions and bins meshes once, before the bands share them.
 fn ready_shadings(mut b: Book) needs { std.tasks.Tasks, color.Jit } {
     let boxes: Vec<geo.IRect> = Vec.filled(b.sources.len(), geo.IRect {})
+    let pixels: Vec<u64> = Vec.filled(b.sources.len(), 0)
     for sc in b.scenes {
         for it in sc.items {
             if it.source == NONE || it.op is .Skip | .Text | .Chain | .Strips || it.box.is_empty() { continue }
             let k = it.source.to_u64()
             boxes[k] = if boxes[k].is_empty() { it.box } else { join_box(boxes[k], it.box) }
+            pixels[k] += it.box.w().to_u64() * it.box.h().to_u64()
         }
     }
     // Tables of colors take long to fill and do not depend on each other.
@@ -179,7 +210,7 @@ fn ready_shadings(mut b: Book) needs { std.tasks.Tasks, color.Jit } {
     for k in 0..boxes.len() {
         if !boxes[k].is_empty() && b.sources[k] is .Shade(u) { if !u.view().shading.is_ready(u.view().fwd, boxes[k]) { bare.push(k) } }
     }
-    let ramps: Vec<Option<color.Ramp>> = std.tasks.par_map_dynamic(bare, 1) { k => if b.sources[k] is .Shade(u) { u.view().shading.make_ramp() } else { .None } }
+    let ramps: Vec<Option<color.Ramp>> = std.tasks.par_map_dynamic(bare, 1) { k => if b.sources[k] is .Shade(u) { u.view().shading.ramp_for(pixels[k]) } else { .None } }
     let next: u64 = 0
     let ahead: u64 = 0
     for k in 0..boxes.len() {

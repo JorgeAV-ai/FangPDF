@@ -90,7 +90,7 @@ pub struct TileUse { pub texture: u32, pub inv: geo.Mat, pub taps: u32, pub bili
 pub struct SameUse { pub texture: u32, pub x: i32, pub y: i32 }
 
 /// `Film` is content drawn already (true: without its color), `Web` the lengths of a thin path, `Stamps` samples to be joined.
-pub enum Source { Texture(Box<Texture>), Shade(Box<ShadeUse>), Tile(TileUse), Cell(TileUse), Still(TileUse), Quad(TileUse), Same(SameUse), Fine(FineUse), Film(Box<Grid>, bool), Web(Web), Stamps(Vec<Stamp>), Frieze(Frieze), Picture(Box<Picture>), Mark(Mark) }
+pub enum Source { Proof(Box<Proof>), Texture(Box<Texture>), Shade(Box<ShadeUse>), Tile(TileUse), Cell(TileUse), Still(TileUse), Quad(TileUse), Same(SameUse), Fine(FineUse), Film(Box<Grid>, bool), Web(Web), Stamps(Vec<Stamp>), Frieze(Frieze), Picture(Box<Picture>), Mark(Mark) }
 
 /// A small stencil averaged for the pixels of `box`, which are in `Book.marks` from `at` on.
 @derive(Copy) pub struct Mark { pub box: geo.IRect, pub at: u64, pub ink: [f32; 3] }
@@ -247,19 +247,24 @@ fn Book.place_letter(mut b: Book, k: u32, m: u32, dx: f32, dy: f32) { b.spots.se
 /// Works out which clip masks can be updated in place: walking a chain of clips then costs one mask, not one per node.
 pub fn Book.plan_clips(mut b: Book, scene: u64) {
     let i: i64 = 0
+    // Only the nodes of this scene and those above them: a page may have one for each of its thousands of soft masks.
+    let low = b.clips.len()
+    let k: u64 = 0
     for it in b.scenes[scene].items {
         if it.clip != NONE {
-            let k = it.clip.to_u64()
-            b.clips[k].last = i
-            b.clips[k].need = i
+            let q = it.clip.to_u64()
+            low = std.num.min(low, q)
+            k = std.num.max(k, q + 1)
+            b.clips[q].last = i
+            b.clips[q].need = i
         }
         i += 1
     }
-    let k = b.clips.len()
-    while k > 0 {
+    while k > low {
         k -= 1
         let c = b.clips[k]
         if c.parent != NONE && c.last >= 0 {
+            low = std.num.min(low, c.parent.to_u64())
             let p = b.clips[c.parent.to_u64()]
             if p.heir == NONE {
                 p.heir = k.to_u32()

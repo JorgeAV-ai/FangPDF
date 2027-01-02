@@ -134,6 +134,18 @@ fn Unpacker.run(u: Unpacker, src: [u8], w: u64, h: u64, mut out: Vec<u8>) {
     }
 }
 
+/// Bytes of a JPEG 2000 image under which it takes one worker.
+const JPX_ALONE: u64 = 8192
+/// Less than this is done before another worker wakes up.
+const ROWS_ALONE: u64 = 16_384
+/// Every `line` numbers of `items` through `f`, with which row they are: on every worker if all the rows take `work` or so samples
+/// to make and that is enough to share.
+fn each_row<T: std.Portable>(mut items: [T], line: u64, work: u64, f: (u64, mut [T]) -> () from {}) needs { std.tasks.Tasks } {
+    if work >= ROWS_ALONE { std.tasks.par_for_chunks_mut(mut items, line, f); return }
+    if line == 0 { return }
+    for y in 0..items.len() / line { f(y, mut items[y * line..(y + 1) * line]) }
+}
+
 /// Averages blocks of about `fx` x `fy` into premultiplied float texels, spread evenly so that every texel is as big as the next.
 @overflow(wrap)
 fn reduce(p: Pixels, fx: u64, fy: u64, mut out: Vec<f32>) -> (u64, u64) needs { std.tasks.Tasks } {
@@ -145,7 +157,7 @@ fn reduce(p: Pixels, fx: u64, fy: u64, mut out: Vec<f32>) -> (u64, u64) needs { 
         let q = 1.0f32 / 255.0f32
         let tone: Vec<f32> = [(i * 255).to_f32() * q / 255.0f32 for i in 0..256u64]
         let k: u64 = if p.gray { 1 } else { 3 }
-        std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw * 4) { ty, mut row =>
+        each_row(mut out.view_of_mut(), tw * 4, p.w * p.h) { ty, mut row =>
             let line = p.rgb[ty * tw * k..(ty + 1) * tw * k]
             for tx in 0..tw {
                 for c in 0..3u64 { row[tx * 4 + c] = tone[line[if k == 1 { tx } else { tx * 3 + c }].to_u64()] }
@@ -154,7 +166,7 @@ fn reduce(p: Pixels, fx: u64, fy: u64, mut out: Vec<f32>) -> (u64, u64) needs { 
         }
         return (tw, th)
     }
-    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw * 4) { ty, mut row =>
+    each_row(mut out.view_of_mut(), tw * 4, p.w * p.h) { ty, mut row =>
         let y0 = ty * p.h / th
         let y1 = (ty + 1) * p.h / th
         for tx in 0..tw {
@@ -315,7 +327,10 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
             // The mean of two indexes says nothing when the colors between them have nothing to do with theirs.
             if out.space is .Some(.Indexed { .. }) && halves > 0 { if out.space is .Some(q) { if !is_ramp(q.lut8()) { halves = 0 } } }
             let colours: u64 = if out.space is .Some(s) { s.comps().to_u64() } else if info.comps > 5 { 3 } else { 0 }
-            let r = try jpx.decode_with(src.bytes(d.data), jpx.Options { max_pixels: MAX_JPX, reduce: halves, colours: colours, indexed: out.space is .Some(.Indexed { .. }) })
+            let how = jpx.Options { max_pixels: MAX_JPX, reduce: halves, colours: colours, indexed: out.space is .Some(.Indexed { .. }) }
+            let packed = src.bytes(d.data)
+            // A small one is done before the others wake up.
+            let r = if packed.len() < JPX_ALONE && w * h < JPX_ALONE * 8 { provide { std.tasks.Tasks.Deterministic } { try jpx.decode_with(packed, how) } } else { try jpx.decode_with(packed, how) }
             let .Ok(im) = move r else { return .None }
             out.w = im.w; out.h = im.h; out.bpc = 8; out.comps = im.comps
             let part = 1u64 << halves.to_u32()
@@ -333,7 +348,7 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
                 out.comps = c - 1
             } else { out.data = std.mem.take(mut im.data) }
             if out.space is .None {
-                out.space = .Some(if im.space is .Lab { color.Space.Lab { white: [0.9642, 1.0, 0.8249], range: [-128.0, 127.0, -128.0, 127.0] } } else if out.comps == 1 { color.Space.Gray } else if out.comps == 4 && !(im.space is .Rgb) { color.Space.Cmyk } else { color.Space.Rgb })
+                out.space = .Some(inked(d, if im.space is .Lab { color.Space.Lab { white: [0.9642, 1.0, 0.8249], range: [-128.0, 127.0, -128.0, 127.0] } } else if out.comps == 1 { color.Space.Gray } else if out.comps == 4 && !(im.space is .Rgb) { color.Space.Cmyk } else { color.Space.Rgb }))
             }
         },
         .Jbig2 { globals } => {
@@ -349,6 +364,8 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
             let q = p
             if q.rows == 0 { q.rows = h.to_i64() }
             if q.columns > MAX_PIXELS.to_i64() { return .None }
+            // All its room at once: as it grew there would be two of them.
+            out.data.reserve((w + 7) / 8 * h)
             let _ = codec.ccitt(src.bytes(d.data), q, (w + 7) / 8 * h + 65536, mut out.data)
             // What is missing gets filled in below, which must not hide that nearly all of it is.
             if out.data.len() < SCANT && w * h > SCANT_FOR { return .None }
@@ -371,10 +388,10 @@ fn samples(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: cos.Decoded, mask
     if out.space is .Some(s) {
         let c = s.comps().to_u64()
         if !(src.codec is .None) && c != out.comps && !(src.codec is .Jbig2 { .. }) && !(src.codec is .Fax(_)) {
-            out.space = .Some(if out.comps == 1 { color.Space.Gray } else if out.comps == 4 { color.Space.Cmyk } else { color.Space.Rgb })
+            out.space = .Some(inked(d, if out.comps == 1 { color.Space.Gray } else if out.comps == 4 { color.Space.Cmyk } else { color.Space.Rgb }))
         } else { out.comps = c }
     } else if !mask {
-        out.space = .Some(if out.comps == 1 { color.Space.Gray } else if out.comps == 4 { color.Space.Cmyk } else { color.Space.Rgb })
+        out.space = .Some(inked(d, if out.comps == 1 { color.Space.Gray } else if out.comps == 4 { color.Space.Cmyk } else { color.Space.Rgb }))
     }
     .Some(move out)
 }
@@ -478,20 +495,23 @@ fn to_plane(mut d: cos.Doc, o: cos.Obj, move s: Samples, stencil: bool) -> Vec<u
 }
 
 /// Were the inks of `o` mixed with a /Matte before they were stored? That is undone before they become a color (ISO 32000-1,
-/// 11.6.5.3); in gray and RGB, afterwards is as good.
+/// 11.6.5.3); in gray and RGB, afterwards is as good, unless what is drawn is a plate.
 fn inks_mixed(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, mask: cos.Obj) -> bool needs { std.tasks.Tasks } {
     let matte = numbers(mut d, mask, "Matte")
     if matte.is_empty() { return false }
     let cs = image_key(mut d, o, "ColorSpace", "CS")
     let .Some(space) = load_space(mut d, res, cs, 0) else { return false }
     let k = space.comps().to_u64()
-    k == matte.len() && (k == 4 || space is .Tint { .. })
+    k == matte.len() && (k == 4 || d.plate != 0 || space is .Tint { .. })
 }
 /// Takes the matte out of the samples of `s`, whose opacity is `mask`.
 fn unmix(mut d: cos.Doc, o: cos.Obj, mut s: Samples, mask: cos.Obj) needs { std.tasks.Tasks } {
     if s.bpc < 8 { return }
     let ms = read(mut d, mask, MAX_STREAM)
-    let .Some(q) = samples(mut d, .Null, mask, move ms, false, 1) else { return }
+    let plate = std.mem.replace(mut d.plate, 0)
+    let got = samples(mut d, .Null, mask, move ms, false, 1)
+    d.plate = plate
+    let .Some(q) = got else { return }
     let (w, h) = (q.w, q.h)
     let v = to_plane(mut d, mask, move q, false)
     let a = replane(v, w, h, s.w, s.h)
@@ -540,7 +560,7 @@ fn reduce_plane(v: [u8], w: u64, h: u64, fx: u64, fy: u64, mut out: Vec<f32>) ->
     let tw = std.num.max(1, w / fx)
     let th = std.num.max(1, h / fy)
     out = Vec.filled(tw * th, 0.0f32)
-    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw) { ty, mut row =>
+    each_row(mut out.view_of_mut(), tw, w * h) { ty, mut row =>
         let y0 = ty * h / th
         let y1 = (ty + 1) * h / th
         let sums: Vec<u64> = Vec.filled(tw, 0u64)
@@ -562,7 +582,7 @@ fn combine(move px: Vec<f32>, w: u64, h: u64, a: [f32], aw: u64, ah: u64, mut si
     let th = std.num.max(h, ah)
     let out: Vec<f32> = Vec.filled(tw * th * 4, 0.0f32)
     let src = px.view_of()
-    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw * 4) { y, mut row =>
+    each_row(mut out.view_of_mut(), tw * 4, tw * th) { y, mut row =>
         let r = (y * 2 + 1) * h / (th * 2) * w
         let q = (y * 2 + 1) * ah / (th * 2) * aw
         for x in 0..tw {
@@ -584,7 +604,7 @@ fn reduce_bits(src: [u8], w: u64, h: u64, fx: u64, fy: u64, zero: u8, one: u8, i
     let row = (w + 7) / 8
     let xs: Vec<u64> = [tx * w / tw for tx in 0..tw + 1]
     out = Vec.filled(tw * th * 4, 0.0f32)
-    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw * 4) { ty, mut dst =>
+    each_row(mut out.view_of_mut(), tw * 4, w * h / 8) { ty, mut dst =>
         let y0 = ty * h / th
         let y1 = (ty + 1) * h / th
         let sums: Vec<u32> = Vec.filled(tw, 0u32)
@@ -658,7 +678,7 @@ fn thinned_of(src: [u8], n: u64, w: u64, h: u64, fx: u64, fy: u64) -> Vec<u8> ne
     let tw = std.num.max(1, w / fx)
     let th = std.num.max(1, h / fy)
     let out: Vec<u8> = Vec.filled(tw * th * n, 0u8)
-    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), tw * n) { ty, mut row =>
+    each_row(mut out.view_of_mut(), tw * n, w * h * n) { ty, mut row =>
         let y0 = ty * h / th
         let y1 = (ty + 1) * h / th
         let sums: Vec<u64> = Vec.filled(tw * n, 0u64)
@@ -843,7 +863,7 @@ fn veiled_part(v: [u8], n: u64, w: u64, h: u64, have: [u64; 3], a: [u8], aw: u64
     let us: Vec<u32> = [((x * 2 + 1) * aw / (tw * 2)).to_u32() for x in x0..x1]
     let out: Vec<u8> = Vec.filled((x1 - x0) * (y1 - y0) * (if n == 1 { 2 } else { 4 }), 0u8)
     let g: u64 = if n == 3 { 1 } else { 0 }
-    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), (x1 - x0) * (if n == 1 { 2 } else { 4 })) { line, mut row =>
+    each_row(mut out.view_of_mut(), (x1 - x0) * (if n == 1 { 2 } else { 4 }), (x1 - x0) * (y1 - y0)) { line, mut row =>
         let y = y0 + line
         let r = ((y * 2 + 1) * h / (th * 2) - have[1]) * have[2] * n
         let q = ((y * 2 + 1) * ah / (th * 2) - down) * aw
@@ -990,7 +1010,7 @@ fn part_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, src: cos.Decoded, dw: f
     let mh = std.num.max(0, int_of(mut d, mask, "Height", 0)).to_u64()
     if mw == 0 || mh == 0 || mw > MAX_PIXELS / mh { return .None }
     let (kx, ky) = blocks(mw, mh, dw, dh)
-    if kx * ky == 1 || mw / kx == 0 || mh / ky == 0 || mh % ky != 0 { return .None }
+    if mw / kx == 0 || mh / ky == 0 || mh % ky != 0 { return .None }
     let (aw, ah) = (mw / kx, mh / ky)
     let (tw, th) = (std.num.max(f.w, aw), std.num.max(f.h, ah))
     let part = part_seen(seen, tw, th)
@@ -1140,7 +1160,10 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
             let ms = read(mut d, mask, MAX_STREAM)
             let (nx, ny) = blocks(std.num.max(0i64, int_of(mut d, mask, "Width", 0)).to_u64(), std.num.max(0i64, int_of(mut d, mask, "Height", 0)).to_u64(), dw, dh)
             let spare = std.num.min(nx, ny)
-            if samples(mut d, .Null, mask, move ms, hard, spare) is .Some(q) {
+            let plate = std.mem.replace(mut d.plate, 0)
+            let got = samples(mut d, .Null, mask, move ms, hard, spare)
+            d.plate = plate
+            if got is .Some(q) {
                 let mw = q.w
                 let mh = q.h
                 // An explicit mask's painted samples are the ones that show; its plane already says so.
@@ -1155,7 +1178,7 @@ fn load_raster(mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move src: Option<cos.De
                     grid = (std.num.max(1, mw / kx), std.num.max(1, mh / ky))
                     veil = thinned_bits(q.data, mw, mh, kx, ky, if flip { 0 } else { 255 }, if flip { 255 } else { 0 })
                 } else {
-                    let v = to_plane(mut d, mask, q.clone(), hard)
+                    let v = to_plane(mut d, mask, move q, hard)
                     let matte = if apart { [] } else { numbers(mut d, mask, "Matte") }
                     // Colors were mixed with the matte in proportion to the mask: undo that in the texels or, if the mask has other
                     // samples than the image, at full size.

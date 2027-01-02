@@ -14,6 +14,7 @@ pub fn Space.comps(s: Space) -> u32 {
         .Icc { n, .. } => n
         .Tint { n, .. } => n
         .Pattern(base) => match base { .Some(b) => b.view().comps(), .None => 0 }
+        .Plate { of, .. } => of.view().comps()
     }
 }
 
@@ -28,6 +29,7 @@ priv fn comp_range(s: Space, i: u64) -> (f64, f64) {
         }
         .Icc { model, .. } => if !(model is .Lab) { (0.0, 1.0) } else if i == 0 { (0.0, 100.0) } else { (-128.0, 127.0) }
         .Indexed { hival, .. } => (0.0, hival.to_f64())
+        .Plate { of, .. } => comp_range(of.view(), i)
         _ => (0.0, 1.0)
     }
 }
@@ -38,6 +40,7 @@ pub fn Space.initial(s: Space) -> Vec<f64> {
         .Cmyk => [0.0, 0.0, 0.0, 1.0]
         .Tint { n, .. } => Vec.filled(n.to_u64(), 1.0)
         .Pattern(base) => match base { .Some(b) => b.view().initial(), .None => [] }
+        .Plate { of, .. } => of.view().initial()
         _ => {
             let out: Vec<f64> = []
             for i in 0..s.comps().to_u64() {
@@ -69,6 +72,10 @@ pub fn Space.rgb_with(s: Space, c: [f64], mut ws: Work) -> [f32; 3] { rgb_at(s, 
 priv fn rgb_at(s: Space, c: [f64], mut ws: Work, depth: u32) -> [f32; 3] {
     if depth > MAX_NEST { return [0.0, 0.0, 0.0] }
     match s {
+        .Plate { of, black } => {
+            let v = if of.view().comps() == 4 { [unit(at_or(c, 0, 0.0)).to_f32(), unit(at_or(c, 1, 0.0)).to_f32(), unit(at_or(c, 2, 0.0)).to_f32(), unit(at_or(c, 3, 0.0)).to_f32()] } else { let w = rgb_at(of.view(), c, mut ws, depth + 1); inks_of(w[0], w[1], w[2]) }
+            if black { plate_of(v, true) } else { tuck(v) }
+        }
         .Gray => gray(at_or(c, 0, 0.0))
         .Rgb => rgb3(c)
         .Cmyk => cmyk(c)
@@ -349,6 +356,7 @@ pub fn Space.is_big(s: Space) -> bool {
         .Icc { model, .. } => model is .Press(_) | .Cube(_)
         .Indexed { base, .. } => base.view().is_big()
         .Tint { alt, .. } => alt.view().is_big()
+        .Plate { .. } => true
         _ => false
     }
 }
@@ -398,6 +406,15 @@ pub fn Space.rgb8_in(s: Space, src: [u8], n: u64, mut ws: Work, mut out: Vec<u8>
         return map_bytes(lut, src[0..n], mut dst)
     }
     match s {
+        .Plate { of, black, .. } if comps == 4 && !(of.view() is .Tint { .. }) => {
+            for i in 0..n { for c in 0..3u64 { dst[i * 3 + c] = 255 - src[i * 4 + if black { 3 } else { c }] } }
+        }
+        .Plate { of, black } if comps == 3 && !(of.view() is .Tint { .. }) => {
+            let mid: Vec<u8> = []
+            of.view().rgb8_in(src, n, mut ws, mut mid)
+            plate_bytes(mut mid, n, black)
+            let _ = dst.copy_from(mid[0..n * 3])
+        }
         .Rgb => { let _ = dst.copy_from(src[0..n * 3]) }
         .Cmyk => cmyk_bytes(src, n, mut dst)
         .Icc { n: k, model, .. } if k == 3 || k == 4 => {
@@ -671,6 +688,12 @@ priv const FEW: u64 = 512
         out[2 * n + i] = v[2]
     }
 }
+/// The color of four inks, cyan first and from 0 to 1, as plain CMYK has it: red, green, blue and nothing that counts.
+@inline(always) pub fn press_four(v: simd<f32, 4>) -> simd<f32, 4> {
+    let zero = std.simd.f32x4.splat(0.0)
+    let one = std.simd.f32x4.splat(1.0)
+    swop_four(std.simd.f32x4.select(v > zero, std.simd.f32x4.min(v, one), zero) * std.simd.f32x4.splat(255.0)) / std.simd.f32x4.splat(255.0)
+}
 /// Converts `n` colors in floating point. `xs` holds component 0 of every color, then component 1, ...; `out` becomes every
 /// red, then every green, then every blue, in 0..1.
 pub fn Space.rgb_many(s: Space, xs: [f32], n: u64, mut out: Vec<f32>) { let ws = Work.new(); s.rgb_many_with(xs, n, mut ws, mut out) }
@@ -698,6 +721,17 @@ pub fn Space.rgb_many_with(s: Space, xs: [f32], n: u64, mut ws: Work, mut out: V
             pad_zeros(mut mid, want)
             alt.view().rgb_many_with(mid, n, mut ws, mut out)
             ws.tint = move mid
+        }
+        .Plate { of, black } => {
+            if of.view().comps() == 4 {
+                for c in 0..3u64 { let from = if black { 3 * n } else { c * n }; for i in 0..n { out.push(1.0f32 - clamp01(xs[from + i])) } }
+                return
+            }
+            of.view().rgb_many_with(xs, n, mut ws, mut out)
+            for i in 0..n {
+                let (r, g, b) = (out[i], out[n + i], out[2 * n + i])
+                put(mut out, n, i, plate_of(inks_of(r, g, b), black))
+            }
         }
         .Gray => for _ in 0..3 { for i in 0..n { out.push(clamp01(xs[i])) } }
         .Icc { n: 4, model: .Press(t), .. } if t.len() >= PRESS_ROOM => {

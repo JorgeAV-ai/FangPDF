@@ -226,13 +226,14 @@ test "a big fax read row by row gives the averages of the whole image" {
     }
 }
 
-test "upright pictures are sampled as pixel by pixel" {
+test "upright pictures, and those a quarter of a turn away, are sampled as pixel by pixel" {
     let px: Vec<f32> = []
     for i in 0..13u64 * 9 { for c in 0..4u64 { px.push(((i * 37 + c * 11) % 101).to_f32() / 101.0f32) } }
     let t = Texture { w: 13, h: 9, px: move px, inv: geo.Mat.identity() }
     let box = geo.IRect { x0: -3, y0: -2, x1: 38, y1: 31 }
     // No sample falls right between two texels, where rounding would choose.
-    for m in [geo.Mat { a: 0.3719, d: 0.2923, e: 0.21037, f: 0.13051 }, geo.Mat { a: -0.4013, d: 1.7029, e: 12.91033, f: 0.50717 }] { for n in [1u64, 2, 4] { for smooth in [false, true] {
+    for m in [geo.Mat { a: 0.3719, d: 0.2923, e: 0.21037, f: 0.13051 }, geo.Mat { a: -0.4013, d: 1.7029, e: 12.91033, f: 0.50717 },
+        geo.Mat { a: 0.0, d: 0.0, b: 0.2619, c: 0.3917, e: 0.21037, f: 0.13051 }, geo.Mat { a: 0.0, d: 0.0, b: 0.2713, c: -0.4013, e: 12.91033, f: 0.50717 }] { for n in [1u64, 2, 4] { for smooth in [false, true] {
         let got: Vec<f32> = []
         sample(t, m, n.to_u32(), smooth, box, mut got)
         assert got.len() == area4(box)
@@ -384,6 +385,37 @@ test "rows that count whole weigh as the others" {
         b.settle()
         assert a.first == b.first && a.now == b.now && a.done == b.done && a.dots == b.dots
         assert a.first[0] == 255 * (4u64 << a.bits) * (a.ys[1] - a.ys[0])
+    }
+}
+
+test "rows added up together are those added one by one" {
+    provide { std.tasks.PoolTasks } {
+        let s: u64 = 5
+        // Wider than what is looked up at a time, and with every number of rows left at the end of a page row.
+        for (w, h, th) in [(5003u64, 14u64, 2u64), (5003, 23, 4), (40, 97, 9)] {
+            for bits in [0u64, 2, 4, 8] {
+                let n: u64 = if bits == 0 { 3 } else { 1 }
+                let stride = if bits == 0 { w * 3 } else { (w * bits + 7) / 8 }
+                let d: Vec<u8> = [(dice(mut s) * 255.9).to_u8() for _ in 0..stride * h]
+                let .Some(g) = even_grid(w, h, 9, th) else { assert false; return }
+                let space = color.Space.CalGray(1.7)
+                let both: Vec<Area> = []
+                for _ in 0..2u64 {
+                    both.push(if bits == 0 { Area.of(g, .Bytes, n, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]) } else {
+                        looked_up(g, Paints { space: space.clone(), comps: 1, bpc: bits, how: Unpacker.of(w, 1, bits, [0.0, 1.0], false), decode: [0.0, 1.0], lut: space.ready() }, 0)
+                    })
+                }
+                let b = both.try_pop() ?? Area.of(g, .Bytes, n, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0])
+                let a = both.try_pop() ?? Area.of(g, .Bytes, n, [0.0, 1.0, 0.0, 1.0, 0.0, 1.0])
+                assert a.many
+                b.many = false
+                area_piece(mut a, d, stride, 0, h)
+                for y in 0..h { b.add(y, y + 1, d[y * stride..(y + 1) * stride]) }
+                a.settle()
+                b.settle()
+                assert a.first == b.first && a.now == b.now && a.done == b.done && a.dots == b.dots
+            }
+        }
     }
 }
 

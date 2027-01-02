@@ -78,6 +78,19 @@ pub struct Ctx {
     looks: Looks = Looks {},
     /// The last soft masks read, and which of them goes next.
     veils: Vec<Veil> = [],
+    /// Those of the plate being drawn, and those of the one before, which are the same and in the same order: see [[Ctx.proof]].
+    plate_veils: Vec<Veil> = [],
+    other_veils: Vec<Veil> = [],
+    other_at: u64 = 0,
+    /// What the plate of black would need: see [[Ctx.twin]].
+    asks: Vec<Ask> = [],
+    /// Some color was worked out from pixels.
+    mixed_ink: bool = false,
+    /// And its pictures, whose black came out with the color: `blacks` has the source of each.
+    pulled: Vec<Pulled> = [],
+    other_pulled: Vec<Pulled> = [],
+    pulled_at: u64 = 0,
+    blacks: Map<u32, u32>,
     next_veil: u64 = 0,
     /// Shapes of `pending` with their lines worked out already.
     found: Vec<Found> = [],
@@ -167,6 +180,8 @@ pub struct Ctx {
     twin: [u64; 2] = [0, 0],
     /// The same of all of them.
     twins: Map<u64, u64>,
+    /// Texels' worth of copies drawn in place of each of them, while they are few: [[Ctx.strew]].
+    strewn: Map<u64, f64> = Map.new(),
     /// Tables of colors that several shadings have in common. None: only one so far.
     ramps: Map<((u64, u64), ((u64, u64), u64)), Option<u32>>,
     /// Painting the pattern of a stencil, whose edge is the only one that counts.
@@ -219,10 +234,15 @@ pub struct Ctx {
     measured: u64 = 0,
     /// The spaces that DeviceGray, DeviceRGB and DeviceCMYK stand for in the content being read.
     device: [u32; 3] = [0, 1, 2],
+    /// Where those three are in `spaces`.
+    plain: [u32; 3] = [0, 1, 2],
+    /// Something has been drawn with a blend mode, whatever group it is in; and how many groups went to [[Ctx.proof]].
+    mixes_any: bool = false,
+    proofs: u32 = 0,
 }
 fn Ctx.new() -> Ctx {
     Ctx {
-        grains: Grains { ink: Map.new() }, book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), starts: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), font_twins: Map.new(), cells: Map.new(), twins: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), parted: Set.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), inked: Map.new(), raw: [], shadings: Map.new(), once: Set.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
+        grains: Grains { ink: Map.new() }, blacks: Map.new(), book: Book.new(), items: [], spaces: [.Gray, .Rgb, .Cmyk], space_ids: Map.new(), starts: Map.new(), filled: Map.new(), fonts: [], font_ids: Map.new(), font_twins: Map.new(), cells: Map.new(), twins: Map.new(), softened: Map.new(), groups: Map.new(), mixes: Map.new(), rasters: Map.new(), parted: Set.new(), exact: Map.new(), kept: Again {}, ovens: [], levels: Map.new(), inked: Map.new(), raw: [], shadings: Map.new(), once: Set.new(), ramps: Map.new(), forms: Map.new(), tiles: Map.new(), echoes: Map.new(), echo_px: 0,
         faint: Map.new(), inlines: Map.new(), shades: Map.new(), keep: Keep.new(), base: geo.Mat.identity(), places: [], deadline: color.Due.after(std.perf.now_ns(), MAX_NS),
     }
 }
@@ -243,7 +263,7 @@ fn Ctx.push(mut c: Ctx, one: Item) {
     if c.grains.s is .Some(_) { c.grind() }
     let it = one
     it.box = c.seen_box(it.smask, it.box)
-    if c.items.len() < MAX_ITEMS && !it.box.is_empty() && c.hidden == 0 { c.items.push(it); if !(it.blend is .Normal) { c.blended = true } }
+    if c.items.len() < MAX_ITEMS && !it.box.is_empty() && c.hidden == 0 { c.items.push(it); if !(it.blend is .Normal) { c.blended = true; c.mixes_any = true } }
 }
 /// With this many items letters are gathered: one for each would take more memory than all the rest.
 const CROWDED: u64 = 1 << 14
@@ -422,6 +442,8 @@ const TOL: f64 = 0.05
 /// The visible area with room for anti-aliasing at its border.
 fn roomy(b: geo.IRect) -> geo.IRect { geo.IRect { x0: b.x0 - 4, y0: b.y0 - 4, x1: b.x1 + 4, y1: b.y1 + 4 } }
 const MAX_DIRECT: u64 = 6000
+/// With no more cells than these around what is painted, the ones that reach it are counted one by one.
+const MET_MOST: f64 = 64.0
 /// Most bytes of content run on a page for cells that blend with it.
 const MIXING_MOST: f64 = 4.0e6
 /// Does some graphics state of `res` blend?
@@ -464,11 +486,14 @@ fn Ctx.paint_with(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Item, 
         let own: Blend = if mode is .Name(_) { blend_of(d.name(mode)) ?? .Normal } else { .Normal }
         let whose = d.get_raw(p, "Shading")
         c.share_ramp(mut d, res, whose, mut g, m)
-        if g.ready is .None { ready_shade(mut g, inv, m) }
+        // On the page the colors wait for [[ready_shadings]], as those of `sh`: a few pixels do not take a table.
+        let waits = c.nest == 0 && (g.geometry is .Axial { .. } | .Radial { .. }) && !g.space.is_big()
+        if g.ready is .None && !waits { ready_shade(mut g, inv, m) }
         // Those that depend on the area painted stay apart.
         if key.0 != 0 && (own is .Normal) && !(g.geometry is .Plane { .. }) { c.filled.insert(key, (c.book.sources.len().to_u32(), k)) }
         c.book.sources.push(.Shade(Box.new(ShadeUse { shading: move g, inv: inv, fwd: m })))
         let at = (c.book.sources.len() - 1).to_u32()
+        c.ask(d, at, .Pattern(res, s, it, ink, depth))
         let seen = c.reached(at, m, it.box)
         c.push(Item { source: at, alpha: alpha * k, box: seen, blend: if it.blend is .Normal { own } else { it.blend }, ..it })
         return
@@ -498,17 +523,18 @@ fn Ctx.paint_with(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Item, 
     let (hx, hy) = m.vec(0.0, ys)
     let dw = (wx * wx + wy * wy).sqrt()
     let dh = (hx * hx + hy * hy).sqrt()
+    let motif = Motif { data: st.data, res: r, cell: cell, xs: xs, ys: ys, ink: ink, colored: colored, depth: depth }
     // Cells inside cells multiply, so nested patterns only get a handful of direct tiles each.
     // Many small ones are better from a texture too: drawn in place, the edges they share are mixed twice.
     let met = count
-    if count <= 16.0 {
+    if count <= MET_MOST {
         // Only the ones that are seen are drawn: with steps far longer than the cell, one or none.
         met = 0.0
         for j in 0..(j1 - j0 + 1.0).to_u64() { for i in 0..(i1 - i0 + 1.0).to_u64() {
             if !cell.transform(geo.Mat.translate((i0 + i.to_f64()) * xs, (j0 + j.to_f64()) * ys).then(m)).cover().meet(it.box).is_empty() { met += 1.0 }
         } }
     }
-    let few = if c.nest == 0 { !(count > 16.0 && dw < 64.0 && dh < 64.0) && met * (st.data.len() + 64).to_f64() < 4.0e5 } else if count > 400.0 || dw < 128.0 || dh < 128.0 { false } else {
+    let few = if c.nest == 0 { (count <= 16.0 || dw >= 64.0 || dh >= 64.0 || (met <= 16.0 && c.strew(mut d, motif, met, dw, dh))) && (met * (st.data.len() + 64).to_f64() < 4.0e5 || (met <= 1.0 && c.is_first(mut d, motif))) } else if count > 400.0 || dw < 128.0 || dh < 128.0 { false } else {
         // The count is of a box around the area, which turned patterns fill badly.
         let seen: u32 = 0
         for j in 0..(j1 - j0 + 1.0).to_u64() { for i in 0..(i1 - i0 + 1.0).to_u64() {
@@ -524,7 +550,7 @@ fn Ctx.paint_with(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Item, 
         // One on its own, in the page's content, is no more than any other drawing.
         if (met > 1.0 || c.nest > 0) && met < MAX_DIRECT.to_f64() { c.direct += met.to_u64() }
         // Few enough: run the cell once per tile, exactly where it goes.
-        let q = State { ctm: m, clip: s.clip, clip_box: s.clip_box }
+        let q = State { ctm: m, clip: s.clip, clip_box: s.clip_box, fill: c.first_ink(d), line: c.first_ink(d) }
         let e = rast.Edges.new()
         if !c.book.cast(it.shape, mut e) { let k = c.book.own(it.shape); e = std.mem.replace(mut c.book.edges[k], rast.Edges.new()) }
         c.add_clip(mut q, move e, it.even_odd)
@@ -552,7 +578,6 @@ fn Ctx.paint_with(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, it: Item, 
         if group { c.close_group(g) }
         return
     }
-    let motif = Motif { data: st.data, res: r, cell: cell, xs: xs, ys: ys, ink: ink, colored: colored, depth: depth }
     if (c.knock || c.under) && !(it.op is .Image) {
         // Here shape counts apart from opacity (ISO 32000-1, 11.4.6.2), and a texture only has one of them. So first goes the
         // shape, which leaves no color behind, and the pattern over it.
@@ -621,6 +646,7 @@ fn Ctx.seal(mut c: Ctx, move saved: Vec<Item>) -> u32 needs { std.tasks.Tasks, s
 
 fn Ctx.open_group(mut c: Ctx, s: State, isolated: bool, knockout: bool, alpha: f32, box: geo.IRect) -> u32 {
     c.grind()
+    if !(s.blend is .Normal) { c.mixes_any = true }
     // `push` leaves out what does not fit, but a group needs both its ends.
     if c.items.len() >= MAX_ITEMS { c.stopped = true }
     c.items.push(Item { op: .Push, blend: s.blend, isolated: isolated, knockout: knockout, clip: s.clip, smask: s.smask, alpha: alpha, box: c.seen_box(s.smask, box), even_odd: c.blended, smooth: c.knock })
@@ -796,20 +822,39 @@ struct VeilPlace {
 const VEILS: u64 = 16
 /// [[Ctx.load_smask]], but one asked for again in the same place is the same: masks whose groups use others twice, in a chain,
 /// would be read twice as many times at each step.
+/// Soft masks of a plate that the next one may use.
+const PLATE_VEILS: u64 = 512
 fn Ctx.veil_of(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, s: State, depth: u32) -> u32 needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
     let at = VeilPlace {
         ctm: s.ctm, base: c.base, box: page_box(s), size: c.size, grain: c.grain, depth: depth, device: c.device, sewing: c.sewing, nest: c.nest, proc: c.proc,
         flags: [c.dense, c.solid, c.locked, c.masked],
     }
     for v in c.veils { if v.o == o && v.res == res && v.at == at && v.within == c.within { return v.id } }
-    let id = c.load_smask(mut d, res, o, s, depth)
+    let id = NONE
+    let n = c.other_veils.len()
+    for i in 0..n {
+        let k = (c.other_at + i) % n
+        let v: view Veil = c.other_veils[k]
+        if v.o == o && v.res == res && v.at == at && v.within == c.within { id = v.id; c.other_at = k + 1; break }
+    }
+    if id == NONE { id = c.load_smask(mut d, res, o, s, depth) }
     if id == NONE || c.stopped { return id }
     let v = Veil { o: o, res: res, at: at, within: c.within.clone(), id: id }
+    if d.plate == 1 && c.plate_veils.len() < PLATE_VEILS { c.plate_veils.push(v.clone()) }
     if c.veils.len() < VEILS { c.veils.push(move v) } else { c.veils[c.next_veil] = move v; c.next_veil = (c.next_veil + 1) % VEILS }
     id
 }
 
 fn Ctx.load_smask(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, s: State, depth: u32) -> u32 needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    if d.plate != 0 {
+        // What a mask lets through has nothing to do with the inks of what is under it.
+        let plate = std.mem.replace(mut d.plate, 0)
+        let q = c.beside(d)
+        let id = q.load_smask(mut d, res, o, s, depth)
+        let _ = c.rejoin(move q)
+        d.plate = plate
+        return id
+    }
     let g = d.get(o, "G")
     if !(g is .Stream(_)) || depth > MAX_DEPTH { return NONE }
     let kind = d.get(o, "S")
@@ -866,12 +911,15 @@ fn join_box(a: geo.IRect, b: geo.IRect) -> geo.IRect {
 }
 
 /// `uses` counts direct expansions, `items` what one of them left in the display list, `pure` that nothing in it looks at the backdrop.
+/// `seen`, the pixels of its boxes that the clips left.
 @derive(Copy)
-struct FormUse { uses: u32 = 0, items: u64 = 0, pure: bool = false, work: u64 = 0, area: u64 = 0 }
+struct FormUse { uses: u32 = 0, items: u64 = 0, pure: bool = false, work: u64 = 0, area: u64 = 0, seen: u64 = 0 }
 
 /// A form drawn this many times at most this many pixels wide is worth keeping as a texture.
 const TILE_USES: u32 = 2
 const TILE_PX: f64 = 72.0
+/// What an object costs apart from its pixels, in pixels.
+const TILE_BASE: u64 = 2048
 
 /// Everything a form's content inherits and could show.
 fn inherited(s: State, c: Ctx) -> u64 {
@@ -928,6 +976,8 @@ fn Ctx.tile(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
     let z = QUAD_EDGE.to_f64()
     let to = geo.Mat { a: kw / (r.x1 - r.x0), d: kh / (r.y1 - r.y0), e: z - r.x0 * kw / (r.x1 - r.x0), f: z - r.y0 * kh / (r.y1 - r.y0) }
     let at = c.tiles.get_cloned(key) ?? NONE
+    // A texture has up to sixteen times the pixels of the form: not until drawing it in place has cost as much.
+    if at == NONE && use_.uses.to_u64() * TILE_BASE + use_.seen < TILE_BASE + sw.to_u64() * sh.to_u64() { return false }
     if at == NONE {
         c.grind()
         let saved = std.mem.take(mut c.items)
@@ -1088,6 +1138,7 @@ fn Ctx.form(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
     let own = alone && flag_of(mut d, gk, "K", false)
     let was = c.under
     let knock = own || c.knock || c.under
+    if !bare && c.hidden == 0 && isolated && !c.knock && !c.under && c.proof(mut d, res, f, outer, depth) { return }
     if !bare && c.hidden == 0 && isolated && !knock && (if c.dense { c.grouped(mut d, res, f, outer, depth) } else { c.fine(mut d, res, f, outer, depth) }) { return }
     if !bare && c.hidden == 0 && even && !knock && c.tile(mut d, res, f, outer, isolated, depth) { return }
     if !bare && c.hidden == 0 && even && !knock && c.echo(mut d, res, f, outer, isolated, depth) { return }
@@ -1131,13 +1182,15 @@ fn Ctx.form(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, 
         let u = c.forms.get_cloned(id) ?? FormUse {}
         let work = u.work
         let area = u.area
+        let cut = if bb.len() >= 4 { rect_of(bb).transform(s.ctm).cover().meet(outer.clip_box) } else { outer.clip_box }
+        let seen = if cut.is_empty() { 0u64 } else { cut.w().to_u64() * cut.h().to_u64() }
         if u.uses < ECHO_USES && c.pending.len() >= waiting && before <= c.items.len() {
             for q in c.pending.view_of()[waiting..c.pending.len()] { work += (if q.font == NONE { q.ops() } else { 32 }) }
             let box = geo.IRect {}
             for it in c.items.view_of()[before..c.items.len()] { if !it.box.is_empty() { box = if box.is_empty() { it.box } else { join_box(box, it.box) } } }
             area += box.w().to_u64() * box.h().to_u64()
         }
-        c.forms.insert(id, FormUse { work: work, area: area, uses: u.uses + 1, items: std.num.max(u.items, c.items.len() - std.num.min(before, c.items.len())), pure: !c.blended && (u.uses == 0 || u.pure) })
+        c.forms.insert(id, FormUse { work: work, area: area, seen: u.seen + seen, uses: u.uses + 1, items: std.num.max(u.items, c.items.len() - std.num.min(before, c.items.len())), pure: !c.blended && (u.uses == 0 || u.pure) })
     }
     c.blended = c.blended || blended
 }
@@ -1183,6 +1236,8 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     let box = e.box.meet(s.clip_box)
     if box.is_empty() || c.hidden > 0 || c.late() { return }
     let m = s.ctm
+    let inline = data is .Some(_)
+    let whole = c.parted.contains(ref_key(o))
     let dw = (m.a * m.a + m.b * m.b).sqrt()
     let dh = (m.c * m.c + m.d * m.d).sqrt()
     let stencil = is_stencil(mut d, o)
@@ -1245,6 +1300,7 @@ fn Ctx.image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, move data: Op
     let own = d.get(o, "SMask")
     let it = Item { op: .Image, blend: s.blend, shape: shape, clip: clip, smask: if own is .Stream(_) { NONE } else { s.smask }, alpha: s.fill_alpha, source: source, box: box }
     if s.fill.pattern is .Null || !stencil {
+        if !inline && !stencil && !c.blacks.contains(source) { c.ask(d, source, .Image(res, o, s, depth, whole)) }
         c.push(it)
         c.join_image(it, geo.Rect { x1: 1.0, y1: 1.0 }.transform(m), !stencil && own is .Null && d.get(o, "Mask") is .Null && int_of(mut d, o, "SMaskInData", 0) == 0)
         return
@@ -1605,7 +1661,7 @@ fn Ctx.stroke_path(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, s: State, move p: g
 /// Takes the default spaces of `res`, and answers the ones there were.
 fn Ctx.take_defaults(mut c: Ctx, mut d: cos.Doc, res: cos.Obj) -> [u32; 3] needs { std.tasks.Tasks } {
     let was = c.device
-    c.device = [0, 1, 2]
+    c.device = c.plain
     let list = d.get(res, "ColorSpace")
     if list is .Null { return was }
     for i in 0..3u64 {
@@ -1615,8 +1671,8 @@ fn Ctx.take_defaults(mut c: Ctx, mut d: cos.Doc, res: cos.Obj) -> [u32; 3] needs
         let k = (if raw is .Arr(a) { a.to_u64() ^ (1u64 << 63) } else { ref_key(raw) }) ^ (1u64 << 59)
         let v = c.space_ids.get_cloned(k) ?? NONE
         if v == NONE {
-            v = i.to_u32()
-            if default_space(mut d, res, [1u32, 3, 4][i]) is .Some(s) { c.spaces.push(s.clone()); v = (c.spaces.len() - 1).to_u32() }
+            v = c.plain[i]
+            if default_space(mut d, res, [1u32, 3, 4][i]) is .Some(s) { c.spaces.push(inked(d, s.clone())); v = (c.spaces.len() - 1).to_u32() }
             c.space_ids.insert(k, v)
         }
         c.device[i] = v
@@ -2097,6 +2153,7 @@ fn Ctx.exec(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, src: [u8], mut f: Frame, v
                         c.book.sources.push(.Shade(Box.new(ShadeUse { shading: move g, inv: inv, fwd: f.s.ctm })))
                         at = (c.book.sources.len() - 1).to_u32()
                         if id != 0 { c.shades.insert(id, (at, f.s.ctm)) }
+                        c.ask(d, at, .Shade(res, o, f.s.ctm))
                     }
                 }
             }

@@ -312,6 +312,25 @@ pub fn Kernel.place(k: Kernel, x: u32, mut mem: [f64], binds: [u32], temp: u64, 
 @inline(always) @overflow(wrap) priv fn map_each(mut mem: [f64], d: u64, a: u64, b: u64, len: u64, f: (f64, f64) -> f64) {
     for i in 0..len { mem[d + i] = f(mem[a + i], mem[b + i]) }
 }
+/// [[atan_deg]] of four at once, with the same steps.
+@inline(always) priv fn atan_four(num: simd<f64, 4>, den: simd<f64, 4>) -> simd<f64, 4> {
+    let zero = std.simd.f64x4.splat(0.0)
+    let (x, y) = (std.simd.f64x4.abs(den), std.simd.f64x4.abs(num))
+    let steep = x < y
+    let low = std.simd.f64x4.select(steep, x, y)
+    let high = std.simd.f64x4.select(steep, y, x)
+    let far = high * std.simd.f64x4.splat(T_EIGHTH) < low
+    let top = std.simd.f64x4.select(far, low - high, low)
+    let sum = std.simd.f64x4.select(far, low + high, high)
+    let z = top / std.simd.f64x4.select(sum == zero, std.simd.f64x4.splat(1.0), sum)
+    let s = z * z
+    let p = std.simd.f64x4.splat(ATAN_COEF[0])
+    for i in 1..12u64 { p = std.simd.f64x4.fma(p, s, std.simd.f64x4.splat(ATAN_COEF[i])) }
+    let a = std.simd.f64x4.fma(p, z, std.simd.f64x4.select(far, std.simd.f64x4.splat(45.0), zero))
+    let b = std.simd.f64x4.select(steep, std.simd.f64x4.splat(90.0) - a, a)
+    let c = std.simd.f64x4.select(den < zero, std.simd.f64x4.splat(180.0) - b, b)
+    std.simd.f64x4.select(num < zero, std.simd.f64x4.splat(360.0) - c, c)
+}
 /// One step over `len` lanes, a multiple of 4.
 @overflow(wrap) priv fn strip(op: u8, mut mem: [f64], d: u64, a: u64, b: u64, e: u64, len: u64) {
     let one = std.simd.f64x4.splat(1.0)
@@ -351,7 +370,7 @@ pub fn Kernel.place(k: Kernel, x: u32, mut mem: [f64], binds: [u32], temp: u64, 
         M_BITS => map_each(mut mem, d, a, b, len, { x, _ => std.f64.from_bits(x.to_i32().to_i64().to_u64()) })
         M_WHOLE => map_each(mut mem, d, a, b, len, { x, _ => x.to_bits().to_i64().to_f64() })
         M_SHIFT => map_each(mut mem, d, a, b, len, { x, y => bitshift(x, y) })
-        M_ATAN => map_each(mut mem, d, a, b, len, { x, y => atan_deg(x, y) })
+        M_ATAN => map2(mut mem, d, a, b, len, { x, y => atan_four(x, y) })
         M_POW => map_each(mut mem, d, a, b, len, { x, y => std.f64.pow(x, y) })
         M_LN => map_each(mut mem, d, a, b, len, { x, _ => std.f64.ln(x) })
         M_GAP => map2(mut mem, d, a, b, len, { x, y => std.simd.f64x4.abs(x - y) })

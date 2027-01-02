@@ -12,7 +12,13 @@ pub struct SimpleEncoding {
 }
 
 /// Finds the glyphs of the codes of a font one at a time: most pages use few of them.
-pub struct Coder { e: SimpleEncoding, named: Vec<u32>, post: PostNames = PostNames {} }
+pub struct Coder {
+    e: SimpleEncoding
+    named: Vec<u32>
+    post: PostNames = PostNames {}
+    /// Glyph of each of the strings that every CFF font has, when all the codes are asked for.
+    sids: Vec<u32> = []
+}
 pub fn Coder.new(move e: SimpleEncoding) -> Coder {
     let named: Vec<u32> = Vec.filled(256, NO_NAME)
     for k in 0..e.differences.len() { named[e.differences[k].0.to_u64()] = k.to_u32() }
@@ -24,7 +30,8 @@ pub fn Coder.gid(mut q: Coder, f: Face, c: u32) -> u32 {
     if k == NO_NAME && f.kind is .Cff && !f.cff.cid && q.e.base is .Some(b) {
         // The usual case, without going through the text of the name.
         let i = encoding_index(b, c.to_u8())
-        let g = if i == NO_NAME { 0 } else { cff_gid_by_sid(f.data, f.cff, le16(NAME_SID, i.to_u64())) }
+        let s: u32 = if i == NO_NAME { 0 } else { le16(NAME_SID, i.to_u64()) }
+        let g = if s.to_u64() < q.sids.len() { q.sids[s.to_u64()] } else { cff_gid_by_sid(f.data, f.cff, s) }
         if i == NO_NAME || g != 0 { return g }
     }
     let name = if k != NO_NAME { q.e.differences[k.to_u64()].1.clone() } else if q.e.base is .Some(b) { encoding_name(b, c.to_u8()) } else { "" }
@@ -38,6 +45,7 @@ pub fn Coder.gid(mut q: Coder, f: Face, c: u32) -> u32 {
 /// Glyph of each of the 256 codes, 0 (`.notdef`) for the ones without any.
 pub fn Face.simple_gids(f: Face, e: SimpleEncoding) -> Vec<u32> {
     let q = Coder.new(e.clone())
+    if f.kind is .Cff && !f.cff.cid && q.e.base is .Some(_) { q.sids = cff_usual_gids(f.data, f.cff) }
     [q.gid(f, c) for c in 0..256u32]
 }
 

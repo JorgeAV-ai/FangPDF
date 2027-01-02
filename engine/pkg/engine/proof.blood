@@ -1,0 +1,254 @@
+/// Isolated groups, and pages, that blend in a color space other than the one they are shown in (ISO 32000-1, 11.3.4): CMYK ones,
+/// which are drawn as two plates (`color/plate.blood`) that only become RGB when they are put together, and RGB ones inside those.
+namespace engine
+
+/// The pixels of two scenes, the plates of a CMYK group, as RGB; or those of one in RGB as one of the plates of the group around.
+pub struct Proof { pub plates: [u32; 2], pub space: color.Space, bins: Vec<Vec<Vec<u32>>> = [] }
+
+/// Most groups that are drawn so on a page; past them they blend in RGB.
+const PROOFS: u32 = 256
+
+/// Does anything that `f`, a form or a page, can draw blend? Its graphics states are looked at, and those of the forms in it.
+fn blends_within(mut d: cos.Doc, res: cos.Obj, mut seen: Set<u64>, level: u32) -> bool {
+    let gs = d.get(res, "ExtGState")
+    for i in 0..std.num.min(d.dict_len(gs), 4096) {
+        let (_, raw) = d.dict_at(gs, i)
+        let o = d.resolve(raw)
+        let m = d.get(o, "BM")
+        if m is .Arr(_) { m = d.at(m, 0) }
+        if m is .Name(_) { let n = d.name(m); if n != "Normal" && n != "Compatible" { return true } }
+    }
+    if level > 16 { return false }
+    for q in 0..2u64 {
+        let xs = d.get(res, if q == 0 { "XObject" } else { "Pattern" })
+        for i in 0..std.num.min(d.dict_len(xs), 4096) {
+            let (_, raw) = d.dict_at(xs, i)
+            let id = ref_key(raw)
+            if id == 0 || seen.len() > 20_000 || !seen.insert(id) { continue }
+            let o = d.resolve(raw)
+            let r = d.get(o, "Resources")
+            if !(r is .Null) && blends_within(mut d, r, mut seen, level + 1) { return true }
+        }
+    }
+    false
+}
+
+/// The color space that a group blends in, if it says so.
+fn group_space(mut d: cos.Doc, res: cos.Obj, group: cos.Obj) -> Option<color.Space> needs { std.tasks.Tasks } {
+    let cs = d.get(group, "CS")
+    if cs is .Null { return .None }
+    let plate = std.mem.replace(mut d.plate, 0)
+    let s = load_space(mut d, res, cs, 0)
+    d.plate = plate
+    move s
+}
+
+/// Another one to draw something on the same surface with other colors: nothing that one keeps and has a color in it will do for
+/// the other.
+fn Ctx.beside(mut c: Ctx, d: cos.Doc) -> Ctx needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    c.grind()
+    let q = Ctx.new()
+    q.book = std.mem.replace(mut c.book, Book.new())
+    q.fonts = std.mem.take(mut c.fonts)
+    q.font_ids = std.mem.replace(mut c.font_ids, Map.new())
+    q.font_twins = std.mem.replace(mut c.font_twins, Map.new())
+    q.spaces = [if d.plate == 0 { color.Space.bare(s.clone()) } else { inked(d, color.Space.bare(s.clone())) } for s in c.spaces]
+    // Whoever knows the first three takes them for the plain ones.
+    if d.plate != 0 {
+        let n = q.spaces.len().to_u32()
+        for i in 0..3u64 { q.spaces.push(q.spaces[i].clone()) }
+        q.plain = [n, n + 1, n + 2]
+    }
+    q.device = q.plain
+    for i in 0..3u64 { if c.device[i] != c.plain[i] { q.device[i] = c.device[i] } }
+    q.dashes = c.dashes.clone()
+    q.places = c.places.clone()
+    q.size = c.size
+    q.zoom = c.zoom
+    q.base = c.base
+    q.grain = c.grain
+    q.hair = c.hair
+    q.dense = c.dense
+    q.deadline = c.deadline
+    q.settle_by = c.settle_by
+    q.most_edges = c.most_edges
+    q.edge_bytes = c.edge_bytes
+    q.steps = c.steps
+    q.direct = c.direct
+    q.within = c.within.clone()
+    q.nest = c.nest
+    q.sewing = c.sewing
+    q.proofs = c.proofs
+    q.photos = c.photos
+    q.stamps = c.stamps
+    q.measured = q.book.dabs.len()
+    q.big_from = q.book.sources.len()
+    q
+}
+/// Ends what `q` drew, a scene, and takes back what it was lent.
+fn Ctx.rejoin(mut c: Ctx, move q: Ctx) -> u32 needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    let sc = q.seal([])
+    q.develop()
+    c.book = std.mem.replace(mut q.book, Book.new())
+    c.fonts = std.mem.take(mut q.fonts)
+    c.font_ids = std.mem.replace(mut q.font_ids, Map.new())
+    c.font_twins = std.mem.replace(mut q.font_twins, Map.new())
+    c.stopped = c.stopped || q.stopped
+    c.edge_bytes = q.edge_bytes
+    c.steps = q.steps
+    c.direct = q.direct
+    c.proofs = q.proofs
+    sc
+}
+/// An ink as one of the plates has it. What its numbers were is not known any longer.
+fn Ctx.reink(c: Ctx, d: cos.Doc, k: Ink) -> Ink { Ink { rgb: if d.plate == 0 { k.rgb } else { c.spaces[c.plain[1].to_u64()].rgb([k.rgb[0].to_f64(), k.rgb[1].to_f64(), k.rgb[2].to_f64()]) }, ..k } }
+
+/// What anything starts with: black, which on a plate is not that of every ink.
+fn Ctx.first_ink(c: Ctx, d: cos.Doc) -> Ink { c.reink(d, Ink {}) }
+
+/// Draws form `f`, an isolated group, in the space it blends in. False when that is the one of what is around it, or nothing blends.
+fn Ctx.proof(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, depth: u32) -> bool needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    let group = d.get(f, "Group")
+    let .Some(space) = group_space(mut d, res, group) else { return false }
+    let inks = space.comps() == 4 && !(space is .Tint { .. })
+    if inks == (d.plate != 0) || space is .Pattern(_) || c.proofs >= PROOFS { return false }
+    let own = d.get(f, "Resources")
+    let seen: Set<u64> = Set.new()
+    if !blends_within(mut d, if own is .Null { res } else { own }, mut seen, 0) { return false }
+    let bb = box_of_dict(mut d, f)
+    let box = outer.clip_box
+    if bb.len() >= 4 { box = box.meet(rect_of(bb).transform(matrix_of(mut d, f, "Matrix").then(outer.ctm)).cover()) }
+    if box.is_empty() { return true }
+    c.proofs += 1
+    let plate = d.plate
+    let scenes: [u32; 2] = [NONE, NONE]
+    let veils: Vec<Veil> = []
+    let pulled: Vec<Pulled> = []
+    for i in 0..(if inks { 2u64 } else { 1 }) {
+        d.plate = if inks { i.to_u8() + 1 } else { 0 }
+        let q = c.beside(d)
+        if i == 1 { q.other_veils = std.mem.take(mut veils); q.other_pulled = std.mem.take(mut pulled) }
+        let s = plain_state(outer, outer.ctm, box)
+        s.fill = q.reink(d, s.fill)
+        s.line = q.reink(d, s.line)
+        q.form(mut d, res, f, s, depth, false)
+        let blends = q.mixes_any
+        veils = std.mem.take(mut q.plate_veils)
+        pulled = std.mem.take(mut q.pulled)
+        let left = q.leave()
+        scenes[i] = c.rejoin(move q)
+        if !blends { d.plate = plate; return false }
+        if i == 0 && inks { scenes[1] = c.twin(mut d, scenes[0], move left); if scenes[1] != NONE { break } }
+    }
+    d.plate = plate
+    c.show_proof(Proof { plates: scenes, space: if inks { space } else { inked(d, .Rgb) } }, Item { op: .Image, blend: outer.blend, clip: outer.clip, smask: outer.smask, alpha: outer.fill_alpha, box: box })
+    true
+}
+fn Ctx.show_proof(mut c: Ctx, move p: Proof, it: Item) {
+    for k in p.plates {
+        if k == NONE { break }
+        c.book.fold_repeats(k)
+        p.bins.push(bin(c.book.scenes[k.to_u64()].items, c.size[1]))
+    }
+    c.book.sources.push(.Proof(Box.new(move p)))
+    c.push(Item { source: (c.book.sources.len() - 1).to_u32(), ..it })
+}
+
+/// Draws one of the plates on `l`, from the last item that hides the rest.
+fn plate_rows(book: Book, u: Proof, i: u64, mut l: Layer, mut w: Worker) needs { color.Jit } {
+    let scene = u.plates[i]
+    let k = std.num.max(0, l.box.y0).to_u64() / BAND
+    let bins: [Vec<u32>] = u.bins[i]
+    if l.box.y0 >= 0 && k < bins.len() && l.box.y1.to_u64() <= (k + 1) * BAND {
+        if bins[k].is_empty() { return }
+        let from = if w.shares.is_empty() { buried(book, scene, bins[k], true, l.box) } else { 0u64 }
+        replay(book, scene, bins[k][from..], mut l, mut w)
+        return
+    }
+    let every: Vec<u32> = []
+    let from = if w.shares.is_empty() { buried(book, scene, every, false, l.box) } else { 0u64 }
+    if from > 0 { for j in from..book.scenes[scene.to_u64()].items.len() { every.push(j.to_u32()) } }
+    replay(book, scene, every, mut l, mut w)
+}
+/// `n` pixels of the plates `p` and `q` in plain CMYK, each run of them alike worked out only once.
+@overflow(wrap)
+fn press_rows(p: [f32], q: [f32], n: u64, mut out: [f32]) {
+    let one = std.simd.f32x4.splat(1.0)
+    let colors = std.simd.f32x4.from_array([1.0, 1.0, 1.0, 0.0])
+    let x: u64 = 0
+    while x < n {
+        let v = std.simd.f32x4.load_slice(p, x * 4)
+        let s = std.simd.f32x4.load_slice(q, x * 4)
+        let t = p[x * 4 + 3]
+        let w = std.simd.f32x4.splat(0.0)
+        if t > 0.0f32 {
+            let g = q[x * 4 + 3]
+            let k = if g > 0.0f32 { 1.0f32 - q[x * 4] / g } else { 0.0f32 }
+            // What is opaque leaves no ink in the fourth place, so that of black only has to be added.
+            let inks = (one - v / std.simd.f32x4.splat(t)) * colors + std.simd.f32x4.from_array([0.0, 0.0, 0.0, k])
+            w = color.press_four(inks) * colors * std.simd.f32x4.splat(t) + std.simd.f32x4.from_array([0.0, 0.0, 0.0, t])
+        }
+        std.simd.f32x4.store_slice(w, mut out, x * 4)
+        x += 1
+        while x < n && std.simd.boolx4.all(std.simd.f32x4.load_slice(p, x * 4) == v) && std.simd.boolx4.all(std.simd.f32x4.load_slice(q, x * 4) == s) { std.simd.f32x4.store_slice(w, mut out, x * 4); x += 1 }
+    }
+}
+/// The pixels of `box`.
+@overflow(wrap)
+fn paint_proof(book: Book, u: Proof, box: geo.IRect, mut out: Vec<f32>, mut w: Worker) needs { color.Jit } {
+    grow(mut out, area4(box))
+    let a = Layer.clear(box)
+    plate_rows(book, u, 0, mut a, mut w)
+    let two = u.plates[1] != NONE
+    let b = Layer.clear(if two { box } else { geo.IRect {} })
+    if two { plate_rows(book, u, 1, mut b, mut w) }
+    let wide = box.w().to_u64()
+    let comps: u64 = if two { 4 } else { 3 }
+    if two && u.space is .Cmyk { press_rows(a.px, b.px, wide * box.h().to_u64(), mut out); return }
+    // The colors of a row, each run of pixels alike only once, and where each run ends. Clear ones have no color.
+    let xs: Vec<f32> = Vec.filled(wide * comps, 0.0f32)
+    let ends: Vec<(u32, bool)> = Vec.with_capacity(wide)
+    let rgb: Vec<f32> = []
+    let ws = color.Work.new()
+    for y in 0..box.h().to_u64() {
+        let from = y * wide * 4
+        let p: [f32] = a.px[from..from + wide * 4]
+        let q: [f32] = if two { b.px[from..from + wide * 4] } else { [] }
+        let n: u64 = 0
+        ends.clear()
+        let x: u64 = 0
+        while x < wide {
+            let v = std.simd.f32x4.load_slice(p, x * 4)
+            let s = if two { std.simd.f32x4.load_slice(q, x * 4) } else { v }
+            let t = p[x * 4 + 3]
+            let e = x + 1
+            if two { while e < wide && std.simd.boolx4.all(std.simd.f32x4.load_slice(p, e * 4) == v) && std.simd.boolx4.all(std.simd.f32x4.load_slice(q, e * 4) == s) { e += 1 } }
+            else { while e < wide && std.simd.boolx4.all(std.simd.f32x4.load_slice(p, e * 4) == v) { e += 1 } }
+            let seen = t > 0.0f32
+            if seen {
+                for c in 0..3u64 { let u = p[x * 4 + c] / t; xs[c * wide + n] = if two { 1.0f32 - u } else { u } }
+                if two { let g = q[x * 4 + 3]; xs[3 * wide + n] = if g > 0.0f32 { 1.0f32 - q[x * 4] / g } else { 0.0f32 } }
+                n += 1
+            }
+            ends.push((e.to_u32(), seen))
+            x = e
+        }
+        // All together, the ones of each ink in a row.
+        if n > 0 {
+            for c in 1..comps { for i in 0..n { xs[c * n + i] = xs[c * wide + i] } }
+            u.space.rgb_many_with(xs[0..comps * n], n, mut ws, mut rgb)
+        }
+        let to = out.view_of_mut()
+        let k: u64 = 0
+        x = 0
+        for (e, seen) in ends {
+            let v = std.simd.f32x4.splat(0.0)
+            if seen {
+                let t = p[x * 4 + 3]
+                v = std.simd.f32x4.from_array([rgb[k] * t, rgb[n + k] * t, rgb[2 * n + k] * t, t])
+                k += 1
+            }
+            while x < e.to_u64() { std.simd.f32x4.store_slice(v, mut to, from + x * 4); x += 1 }
+        }
+    }
+}
