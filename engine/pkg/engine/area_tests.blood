@@ -408,3 +408,11 @@ test "colors lose their matte in bytes as they do in texels" {
         }
     }
 }
+
+test "a page of many pixels still takes an image row by row, up to a limit" {
+    let at = Place { m: geo.Mat { a: 5000.0, d: 5000.0 }, box: geo.IRect { x0: 0, y0: 0, x1: 5000, y1: 5000 } }
+    let .Some(g) = grid_of(at, 12000, 12000, 12000.0, 12000.0, 0.0) else { assert false; return }
+    assert g.out_w == 5000 && g.out_h == 5000 && g.xs.len() == 5001
+    let big = Place { m: geo.Mat { a: 8000.0, d: 8000.0 }, box: geo.IRect { x0: 0, y0: 0, x1: 8000, y1: 8000 } }
+    assert grid_of(big, 32000, 32000, 32000.0, 32000.0, 0.0) is .None
+}

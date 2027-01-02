@@ -18,7 +18,7 @@ test "softening keeps the mean whatever the footprint" {
         let t = noise(24, 16)
         let prints: Vec<geo.Mat> = [geo.Mat { a: 3.0, b: 1.0, c: -1.0, d: 3.0 }, geo.Mat { a: 40.0, b: 7.0, c: -7.0, d: 40.0 }, geo.Mat { a: 0.3, d: 0.3 }, geo.Mat { a: 0.0, b: 5.0, c: -5.0, d: 0.0 }]
         for e in prints {
-            let f = soften(t, 24, 16, (e.a, e.b), (e.c, e.d), (0.5, 0.5), false)
+            let f = soften(t.clone(), 24, 16, (e.a, e.b), (e.c, e.d), (0.5, 0.5), false)
             // Without the column and row added at the end.
             let sum = 0.0
             for y in 0..16u64 { for x in 0..24u64 { sum += f[(y * 25 + x) * 4 + 3].to_f64() } }
@@ -35,7 +35,7 @@ test "pixels of whole texels get the exact mean of those texels, at any phase an
             assert aligned((m.a, m.b), (m.c, m.d))
             let (u, v) = m.apply(0.5, 0.5)
             let p = (u - std.f64.floor(u), v - std.f64.floor(v))
-            let f = soften(t, w, h, (m.a, m.b), (m.c, m.d), p, true)
+            let f = soften(t.clone(), w, h, (m.a, m.b), (m.c, m.d), p, true)
             let tex = Texture { w: 16, h: 16, px: move f, inv: geo.Mat.identity(), wrap: true }
             let mask = rast.Mask.new()
             solid_mask(geo.IRect { x0: 0, y0: 0, x1: 6, y1: 5 }, mut mask)

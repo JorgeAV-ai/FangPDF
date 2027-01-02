@@ -14,6 +14,9 @@ struct SampleGrid { xs: Vec<u64>, ys: Vec<u64>, bits: u32, swap: bool, flip_x: b
 /// Most page pixels in one exact picture, and samples in one: past these the ordinary way copes better.
 const AREA_CELLS: u64 = 1 << 22
 const AREA_SPAN: u64 = 1 << 20
+/// The same for images with [[AREA_TIMES]] samples for each of those pixels: they would take more room than the picture.
+const AREA_MOST: u64 = 1 << 25
+const AREA_TIMES: f64 = 4.0
 
 /// Sample `real * (p - o) / k + lead` for every page pixel edge `p` from `from` to `to`, in the order of the samples.
 fn cuts(o: f64, k: f64, real: f64, lead: f64, n: u64, from: i32, to: i32, bits: u32) -> Vec<u64> {
@@ -35,7 +38,7 @@ fn grid_of(at: Place, w: u64, h: u64, rw: f64, rh: f64, lead: f64) -> Option<Sam
     let m = at.m
     let nx = at.box.w().to_u64()
     let ny = at.box.h().to_u64()
-    if nx == 0 || ny == 0 || nx > AREA_CELLS / ny || w == 0 || h == 0 || w > AREA_SPAN || h > AREA_SPAN { return .None }
+    if nx == 0 || ny == 0 || nx > AREA_MOST / ny || w == 0 || h == 0 || w > AREA_SPAN || h > AREA_SPAN { return .None }
     let straight = std.f64.abs(m.b) < 0.02 && std.f64.abs(m.c) < 0.02
     let turned = std.f64.abs(m.a) < 0.02 && std.f64.abs(m.d) < 0.02
     if straight == turned { return .None }
@@ -1273,6 +1276,13 @@ fn fine_mask(mut d: cos.Doc, o: cos.Obj, dw: f64, dh: f64) -> bool {
     if !(mk is .Stream(_)) { return false }
     image_int(mut d, mk, "Width", "W", 0).to_f64() >= dw * 2.0 && image_int(mut d, mk, "Height", "H", 0).to_f64() >= dh * 2.0
 }
+/// A fax is read by one worker, and all of them can average it only when it is in memory: for a big page that is worth the room.
+fn is_fax(mut d: cos.Doc, o: cos.Obj) -> bool {
+    let f = image_key(mut d, o, "Filter", "F")
+    if f is .Arr(_) { let n = d.arr_len(f); if n == 0 { return false }; f = d.at(f, n - 1) }
+    let name = d.name(f)
+    name == "CCITTFaxDecode" || name == "CCF"
+}
 /// How often an image had an exact picture, and the last one: where it was, and for which pixels.
 @derive(Copy) struct Exact { times: u32 = 0, m: geo.Mat, tint: [f32; 3], box: geo.IRect = geo.IRect {}, source: u32 = NONE }
 /// Do they put things in the same place, but for a hundredth of a pixel?
@@ -1283,11 +1293,12 @@ fn same_place_of(a: geo.Mat, b: geo.Mat) -> bool {
 /// drawn again, which are better off with texels that serve every place.
 fn Ctx.exact_image(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, o: cos.Obj, data: Option<cos.Decoded>, m: geo.Mat, box: geo.IRect, ink: [f32; 3], id: u64) -> u32 needs { std.tasks.Tasks } {
     let cells = box.w().to_u64() * box.h().to_u64()
-    if cells > AREA_CELLS { return NONE }
+    if cells > AREA_MOST { return NONE }
     let dw = (m.a * m.a + m.b * m.b).sqrt()
     let dh = (m.c * m.c + m.d * m.d).sqrt()
     let w = std.num.clamp(image_int(mut d, o, "Width", "W", 0), 1, AREA_SPAN.to_i64()).to_f64()
     let h = std.num.clamp(image_int(mut d, o, "Height", "H", 0), 1, AREA_SPAN.to_i64()).to_f64()
+    if cells > AREA_CELLS && (w * h < cells.to_f64() * AREA_TIMES || is_fax(mut d, o)) { return NONE }
     // With a lot of them on the page, only those whose texels would take even more.
     if c.exact_bytes > EXACT_MAX && w * h < (cells * 4).to_f64() { return NONE }
     let tint = if is_stencil(mut d, o) { ink } else { [0.0f32, 0.0, 0.0] }

@@ -6,6 +6,9 @@ const MAX_DEPTH: u32 = 640
 /// at some 790 forms.
 const STEEP: u32 = 2
 const MAX_ITEMS: u64 = 24_000_000
+/// Most shapes with lines of their own, some 400 bytes each, before one more form is drawn: those that double at every level
+/// make millions of clips.
+const MAX_EDGES: u64 = 2_000_000
 const MAX_STATES: u64 = 65_536
 /// Interpretation stops here and the page shows what it has: better late than never. Content that is really there, byte by
 /// byte, gets more time, up to twice as much.
@@ -1072,6 +1075,7 @@ struct Echo { source: u32 = NONE, x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0
 
 /// Draws form XObject `f` (Matrix, BBox and Group applied) with state `s`.
 fn Ctx.form(mut c: Ctx, mut d: cos.Doc, res: cos.Obj, f: cos.Obj, outer: State, depth: u32, bare: bool) needs { std.tasks.Tasks, std.sys.Fs, color.Jit } {
+    if c.book.edges.len() >= MAX_EDGES { c.stopped = true }
     if depth > MAX_DEPTH || c.late() { return }
     let gk = d.get(f, "Group")
     let gs = d.get(gk, "S")

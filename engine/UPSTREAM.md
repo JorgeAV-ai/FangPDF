@@ -90,5 +90,8 @@ Changes made here:
 - `pkg/color/shade.blood`: the pixels of a gradient whose colors are not in its table are worked out together, a row at a time.
 - `pkg/engine/band.blood`: where pages are drawn big and then averaged, only what was drawn is averaged, eight samples at a time.
 - `pkg/engine/tape.blood`, `lex.blood`: endless words of one repeated byte are skipped 64 bytes at a time.
+- `pkg/engine/cell.blood`: the texture of a pattern is let go of halfway through softening it.
+- `pkg/engine/area.blood`: on pages of up to 33 million pixels, images with four samples or more for each are averaged row by row.
+- `pkg/engine/interp.blood`: no more forms are drawn once a page has two million shapes with lines of their own.
 
 The list is not complete: `git log -- engine` has every change since the copy.

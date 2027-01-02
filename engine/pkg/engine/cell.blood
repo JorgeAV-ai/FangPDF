@@ -184,8 +184,9 @@ fn on_grid(v: f64) -> bool { std.f64.abs(v - std.f64.round(v)) < 1.0e-6 }
 
 /// The texture averaged over the parallelogram `ex`, `ey` (texels) a pixel covers, at points `p` from the start of each texel.
 /// The texels are means themselves and the look-up is linear, which blurs a little more: the parallelogram shrinks to make up
-/// for it, keeping the second moment of the whole filter that of the exact one.
-fn soften(src: [f32], w: u64, h: u64, ex: (f64, f64), ey: (f64, f64), p: (f64, f64), exact: bool) -> Vec<f32> needs { std.tasks.Tasks } {
+/// for it, keeping the second moment of the whole filter that of the exact one. Lets go of `src` halfway: three of them at once
+/// are most of the memory of a small page.
+fn soften(move src: Vec<f32>, w: u64, h: u64, ex: (f64, f64), ey: (f64, f64), p: (f64, f64), exact: bool) -> Vec<f32> needs { std.tasks.Tasks } {
     let kx = 1.0
     let ky = 1.0
     if !exact {
@@ -195,6 +196,7 @@ fn soften(src: [f32], w: u64, h: u64, ex: (f64, f64), ey: (f64, f64), p: (f64, f
     // Each pass brings the start along its own axis, or its samples would fall between the texels of the other.
     let flat = std.f64.abs(ex.0) >= std.f64.abs(ex.1)
     let half = gather(src, w, h, taps_along((ex.0 * kx, ex.1 * kx), if flat { (p.0, 0.5) } else { (0.5, p.1) }, w, h), 0)
+    src = []
     gather(half, w, h, taps_along((ey.0 * ky, ey.1 * ky), if flat { (0.5, p.1) } else { (p.0, 0.5) }, w, h), 1)
 }
 /// Second moment (texels squared) the texture and its look-ups add.
@@ -513,7 +515,7 @@ fn Ctx.repeat(mut c: Ctx, mut d: cos.Doc, it: Item, g: Motif, inv: geo.Mat, dw: 
         }
         if fresh.is_empty() { if c.book.sources[at.to_u64()] is .Texture(tb) { let t = tb.view(); fresh = if t.px.is_empty() { widened(t.thin) } else { t.px.clone() } } }
         let px: Vec<f32> = []
-        if !fresh.is_empty() { px = soften(fresh, tw.to_u64(), th.to_u64(), ex, ey, p, exact) }
+        if !fresh.is_empty() { px = soften(move fresh, tw.to_u64(), th.to_u64(), ex, ey, p, exact) }
         c.cell_px += px.len() / 4
         c.book.sources.push(.Texture(Box.new(Texture { w: tw, h: th, px: [], thin: halved(px), inv: geo.Mat.identity(), wrap: true })))
         k = (c.book.sources.len() - 1).to_u32()
